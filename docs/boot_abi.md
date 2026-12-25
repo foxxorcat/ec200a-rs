@@ -185,10 +185,12 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
 ### 6.5 embassy 运行时（`crates/ec200a-rt/src/embassy.rs`，feature `embassy`，默认关闭）
 
 * **Executor**：`embassy_executor::raw::Executor`（`!Sync`、`new()` 非 const → 放入 `UnsafeCell<MaybeUninit<Executor>>`
-  静态单元，由 `init()` 写入；`init()` 同时 `ql_rtos_semaphore_create(&mut sem, 0)` 建二值唤醒信号量）。
-* **pender**：`#[unsafe(export_name = "__pender")] fn pender(_: *mut ())` → `ql_rtos_semaphore_release(sem)`
-  （仅释放信号量，不重入 `poll()`；未初始化时安全跳过）。
-* **时间驱动**：`embassy_time_driver::Driver`（`now()` = 64-bit 毫秒计数 = `ql_rtos_get_systicks()` 回绕扩展 ×5；
+  静态单元，由 `init()` 写入；`init()` 同时用 `ec200a_os::Semaphore::new(0)` 建唤醒信号量
+  （`ql_rtos_semaphore_create`，计数 0 → 上限 `0xFFFF_FFFE`），句柄镜像到 `AtomicU32` 供 `__pender` 使用）。
+* **pender**：`#[unsafe(export_name = "__pender")] fn pender(_: *mut ())` → `ec200a_os::Semaphore::release_raw(handle)`
+  （内联为 `ql_rtos_semaphore_release`；仅释放信号量，不重入 `poll()`；未初始化时安全跳过）。
+* **时间驱动**：`embassy_time_driver::Driver`（`now()` = 64-bit 毫秒计数 = `ec200a_os::systicks()`
+  （内联 `ql_rtos_get_systicks()`）回绕扩展 ×5；
   `schedule_wake(at, waker)` 入 `embassy_time_queue_utils::Queue`（容量 32，`generic-queue-32`）并立即唤醒已到期 waker；
   `embassy_time_driver::time_driver_impl!` 导出 `_embassy_time_now` / `_embassy_time_schedule_wake`；
   `embassy-time-driver/tick-hz-1_000` 由 rt 的 `embassy` feature 打开，消费方 `embassy-time` 必须同 tick 率）。
@@ -197,10 +199,66 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
   → 若 `next <= now` 立即 `continue` 再 `poll()` → 否则 `timeout_ms = max(next - now, 5)`（1 ms tick；
   下限 5 ms = 一个 OS tick，避免 ms→tick 的 /5 截断与 0 等待空转；无定时器 `next == u64::MAX` →
   `0xFFFFFFFF` = 等待唤醒）→ **在临界区之外**调用
-  `ql_rtos_semaphore_wait(sem, timeout_ms)` → 返回后继续循环。**无 WFE/WFI 空转**（`check_image.py` 有断言）。
+  `ec200a_os::Semaphore::wait(timeout_ms)`（内联 `ql_rtos_semaphore_wait`）→ 返回后继续循环。
+  **无 WFE/WFI 空转**（`check_image.py` 有断言）。唤醒对象（`Semaphore`）由 `static` 单元持有，
+  `run()` 只读取不可变引用；`ec200a-os` 为 rt 的依赖（复用 `Semaphore`/`systicks`/`Task::sleep_ms`）。
 * 唤醒语义：`__pender` 释放信号量 → `wait` 返回 → `poll()`；定时器到期 → `wait` 超时返回（≥1 个 OS tick，
   不会早醒；周期粒度 5 ms）→ `next_deadline()` 唤醒 waker → 再 `poll()`。
-* 失败语义：`init()` 失败时应用记录 `TASK_RC` 并 `ql_rtos_task_sleep_ms(1000)` 空转，**不复位**（OSLO/AT 存活）。
+* 失败语义：`init()` 失败时应用记录 `TASK_RC` 并 `Task::sleep_ms(1000)`（`ql_rtos_task_sleep_ms`）空转，
+  **不复位**（OSLO/AT 存活）。
+
+### 6.6 Mutex / Queue / Event flag / Task 删除与优先级（IDA 核对）
+
+证据：`tools/scratch/os_abi_findings.md`、`tools/scratch/ida_abi_*.out.txt`（IDA 反编译/反汇编，p3/p4/p5 只读副本）。
+调用链：`ql_rtos_*` 导出（`0x06A53E85..0x06A53F43`，奇数地址 = Thumb 指针，`b.w` 桩在 `&~1`）→ `0x06A85xxx/0x06A86xxx`
+适配层 → OSA 层（`0x0675xxxx`/`0x0683xxxx`/`0x0693xxxx`）→ ThreadX（最终经低 RAM shim，见文末"未证实"）。
+适配层把 OSA/ThreadX 状态用 38 项 `tbb` 跳表统一映射为 ql 负码（见下表后的映射表）。
+
+| 导出 | 地址（桩） | Rust 声明 | 语义（由反汇编确认） |
+|---|---|---|---|
+| `ql_rtos_mutex_create` | `0x06A53EC9`（`0x06A53EC8: b.w 0x6A85246`） | `fn(mtx: *mut *mut u8) -> i32` | 适配器 → `0x675EB7A(out, 11)` → `0x683935E` → `OsaSemaphoreCreate` 核 `0x683911A`，参数块 `{initial=1, max=1, type=11}`：**是 initial=1/max=1 的二值信号量对象，不是递归 ThreadX mutex**。句柄写 `*mtx`；**无 count 参数**；分配 44 B OSA 对象 + 9 B 对象名；`0` 成功，负码见映射表（分配失败 `-6728`） |
+| `ql_rtos_mutex_lock` | `0x06A53ECD`（`0x06A53ECC: b.w 0x6A85512`） | `fn(mtx: *mut u8, timeout_ms: u32) -> i32` | 与 `semaphore_wait` **同一核**：`0x693C130: b.w 0x680AE54`。`timeout_ms` 为**毫秒**：`0xFFFFFFFF`（forever）/`0`（try）原样传递，其余 `UDIV /5` 成 5 ms tick（1–4 ms → 0 tick）；`mtx == NULL` → 适配器直接返回 **`-6737`**；`0` = 取得；**超时/忙 → `-6711`**（`TX_NO_INSTANCE` → OSA 12）；ISR 中非 0 超时 → `-6737`。**非递归**：同一任务再次 lock 会阻塞/超时；成功后仅把当前任务 ref 写入 `*(u32*)(mtx+40)`（只记录、不校验） |
+| `ql_rtos_mutex_try_lock` | `0x06A53ED1`（`0x06A53ED0: b.w 0x6A86A1C`） | `fn(mtx: *mut u8) -> i32` | 以 ticks=0 调 `0x693C130(mtx, 0, 0)`；`0` = 取得；**已持有/无效句柄 → `-6711`**；不做 NULL 检查（`NULL` 走魔数校验失败 → `-6711`） |
+| `ql_rtos_mutex_unlock` | `0x06A53ED5`（`0x06A53ED4: b.w 0x6A85346`） | `fn(mtx: *mut u8) -> i32` | `0x693C134: b.w 0x680AECE`（= `semaphore_release` 核）：计数已达 max（`count >= max`，无符号）→ **`-1`**（已解锁再 unlock）；否则 put；**无 owner 检查**（不读 `+40`），任意任务可 unlock；无效句柄 → `-6711` |
+| `ql_rtos_mutex_delete` | `0x06A53ED9`（`0x06A53ED8: b.w 0x6A86AD6`） | `fn(mtx: *mut u8) -> i32` | `0x68393A0: b 0x68392F8`（= `semaphore_delete` 核）：删除 + 释放 44 B 对象；ISR → `-6726`；无效 → `-6711` |
+| `ql_rtos_queue_create` | `0x06A53EDD`（`0x06A53EDC: b.w 0x6A86160`） | `fn(q: *mut *mut u8, msg_size: u32, max_msgs: u32) -> i32` | 适配器生成 `"queue_%d"` 名（全局计数 `[0x6B546C4]`）→ `0x675EB92(out, name, msg_size, max_msgs, 11)` → `0x68394C4`：`words = (msg_size+3)>>2`；分配 **`(msg_size+4) * max_msgs`** 字节（每消息多 1 个 32-bit 头字，ThreadX 队列）→ 容量恰为 `max_msgs`；**`msg_size > 256` → raw 9 → `-6743`**；分配失败 → `-6728`；`max_msgs` 无显式上限（只受分配大小约束）；OSA 对象名 `"queue_%d"` |
+| `ql_rtos_queue_wait` | `0x06A53EE1`（`0x06A53EE0: b.w 0x6A85D5E`） | `fn(q: *mut u8, buf: *mut u8, size: u32, timeout_ms: u32) -> i32` | 超时同上（`0xFFFFFFFF`/`0` 直通，其余 `/5`）→ `blx 0x612F5B0`（p0 veneer `ldr pc,[pc,#-4]` → 低 RAM `0x27EA`）；**按值拷贝**（OSA 为队列分配值存储、ThreadX 队列语义；不是传指针）；`size` 原样传给 shim，**是否必须等于 `msg_size` 未静态证实**（按 `msg_size` 传）；`0` = 收到；超时/空 → **`-6711`** |
+| `ql_rtos_queue_release` | `0x06A53EE5`（`0x06A53EE4: b.w 0x6A86458`） | `fn(q: *mut u8, size: u32, buf: *const u8, timeout_ms: u32) -> i32` | 同上，`blx 0x612F5D0` → 低 RAM `0x3ADC`；从 `buf` 按值拷入；`0` = 入队；满/超时 → **`-6711`**；`size` 同上 |
+| `ql_rtos_queue_get_cnt` | `0x06A53EE9`（`0x06A53EE8: b.w 0x6A86B8A`） | `fn(q: *mut u8, cnt: *mut u32) -> i32` | `0x675EE00`：`*cnt = *(u32*)(q+16)`（当前排队消息数），返回 `0`；`q == NULL` → 适配器直接返回 **`-1`**；**无阻塞、无任务上下文检查**（ISR 可调）；`cnt == NULL` 触发 OSA assert |
+| `ql_rtos_queue_delete` | `0x06A53EED`（`0x06A53EEC: b.w 0x6A85FE0`） | `fn(q: *mut u8) -> i32` | `0x6839608`：删除队列 + 释放 OSA 对象 |
+| `ql_rtos_flag_create` | `0x06A53F1B`（`0x06A53F1A: b.w 0x6A86CDA`） | `fn(flag: *mut *mut u8) -> i32` | `0x6839774(out, 0)`：44 B OSA ref + 9 B 名 `"Flag-%d"` + **ThreadX event flags group**（组首字 magic `0x4456444E`）；**只有 1 个参数**（无 name/type） |
+| `ql_rtos_flag_wait` | `0x06A53F1F`（**直接函数** `0x06A53F1E`，无 `b.w` 桩） | `fn(flag: *mut u8, bits: u32, option: u32, out_bits: *mut u32, timeout_ms: u32) -> i32` | **5 参**：`r0..r3` + **栈上第 5 参 = `timeout_ms`**（`0x6A53F1E` 把 `[sp]` 搬给 `0x6A86D90`；`0x6A86D90` 对第 5 参做 `0xFFFFFFFF`/`0` 直通、其余 `/5`）→ `blx 0x612F5D8` → 低 RAM `0x2814`。形状对应 `tx_event_flags_get(group, flags, get_option, &actual, wait)`：`bits` = 请求位、`option` = get 选项（ThreadX：`TX_AND`=0、`TX_AND_CLEAR`=1、`TX_OR`=2、`TX_OR_CLEAR`=3）、`out_bits` = 满足的标志输出；`0` = 满足，超时 → `-6711` |
+| `ql_rtos_flag_release` | `0x06A53F2F`（`0x06A53F2E: b.w 0x6A86E60`） | `fn(flag: *mut u8, bits: u32, option: u32) -> i32` | `0x693BE3C`：校验 `*flag == 0x4456444E`；**`option == 5` → ThreadX `TX_OR`(0)**（置位），**其它值 → `TX_AND`(2)** → ARM 核 `0x6940A08`（`TST r2,#2`：bit1=AND 模式，否则 OR 模式）；`0` 成功；无效句柄 → `-6711` |
+| `ql_rtos_flag_delete` | `0x06A53F43`（`0x06A53F42: b.w 0x6A86F16`） | `fn(flag: *mut u8) -> i32` | `0x6839842`：删除事件标志组 + 释放 OSA ref |
+| `ql_rtos_task_delete` | `0x06A53E85`（`0x06A53E84: b.w 0x6A86522`） | `fn(handle: *mut u8) -> i32` | 适配器：`get_current_ref(&cur)`；`handle == NULL` → 取 `cur`；`self = (handle == cur)`；self 时跳过校验，否则 `0x6A859FA(handle)`（任务句柄校验，失败 `-67xx`）；把 8 字节 `{u8 self,0,0,0, u32 handle}` 发到 OSA 任务命令队列 `[0x6B546CC]`（`wait = 0`，不阻塞）；成功后若 self → `0x6A8644E(sleep_s)`：`r0*200` → `0x6A868A4`（`/5`）→ `tx_thread_sleep(0)` 让出一次；**返回 `0`**。真正删除由 OSA worker 异步完成 |
+| `ql_rtos_task_get_current_ref` | `0x06A53E8D`（`0x06A53E8C: b.w 0x6A85AB2`） | `fn(out_ref: *mut *mut u8) -> i32` | `0x675ED70(out)`：`*out = [0x6B47A8C]`（当前任务 OSA ref）；若为 0 或 `*(u32*)(ref+44) <= 2`（系统任务）→ 写 `NULL`；返回 `0`；`out == NULL` 触发 OSA assert。**不是 `void *(void)`** |
+
+**统一错误码映射**（适配层 38 项 `tbb` 表，所有 `mutex_*`/`queue_*`/`flag_*`/`task_*` 适配器相同）：
+OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 → -6729`；`4/7/8/23 → -6737`；`5 → -6740`；
+`6 → -6775`；`9 → -6743`；`10/11 → -6701`；`12 → -6711`；`14 → -6763`；`16 → -6728`；`17..22 → -6726`；
+`24..32 → -6727`；`33 → -6767`；`34 → -6735`；`36 → -6730`；`37 → -6705`；其它 → `-6700`。
+常用：`-1` 通用失败/已达上限；`-6711` 超时或无效句柄（`TX_NO_INSTANCE`/魔数不符）；`-6726` 非任务上下文；
+`-6728` 分配失败；`-6737` 非 0 超时在 ISR/系统任务；`-6740` 栈太小；`-6743` msg_size 超限；`-6729` 优先级/池错误。
+
+**`ql_rtos_task_create` 的优先级与栈（`0x06A53E60` → `0x06A8574A` → `0x675EB1C` → `0x6838BEA` → `0x693D430`）**：
+* 优先级：wrapper 先 `min(prio, 0xFC)`（252，无符号比较，`>252` 钳到 252）；`OsaTaskCreate` 以 `prio + 3` 建线程
+  （OSA 保留 0..2 给系统任务）；线程核 `0x693D430`：`prio+3 >= 0x100` → raw 15 → `-6729`。**有效用户优先级 0..252**，
+  实际 ThreadX 优先级 3..255；`>252` 被钳位而非报错。`task_get_current_ref` 对 `+44 <= 2` 返回 NULL 与此保留区一致。
+* 栈：`ql` 层 `malloc(stack_size)` 提供栈缓冲；`OsaTaskCreate` 把栈指针向上对齐到 4 字节并扣减 1..3 字节
+  （`v10=(p+3)&~3; size -= v10-p`），随后线程核要求**调整后栈 ≥ `0xC8`（200）字节**，否则 raw 5 → **`-6740`**；
+  另用 `0xA5` 填充栈。失败时 `*handle` 被清 0。
+* 入口：`entry` 经 `r0` 收到 `arg`（`void *`，ThreadX 线程入口参数）；`name` 为空用 `"Task-%d"` 自动名。
+* 其它：创建全程持有全局 mutex `[0x6B546C0]`（forever）；`[0x6B546A8] == 0`（RTOS 未起）时直接返回错误。
+
+**ISR 安全汇总**：OSA 层无任务上下文检查、可直接在 ISR 调用的有 `ql_rtos_semaphore_release`、`ql_rtos_queue_get_cnt`
+（以及只读的 `ql_rtos_get_systicks`、`ql_rtos_task_get_current_ref`）；`mutex_lock`/`queue_wait`/`flag_wait` 的非 0 超时
+在 ISR → `-6737`（`mutex_lock` 已由 `0x68483D0` 证实；queue/flag 的底层 shim 在低 RAM，未静态证实）；`*_create`/`*_delete`
+在 ISR → `-6726`；`mutex_unlock`/`queue_release`/`flag_release` 无上下文检查（是否可 ISR 取决于底层 put/set 原语）。
+
+**未证实（静态）**：`queue_wait`/`queue_release`/`flag_wait` 最终经低 RAM shim（`0x27EA`/`0x3ADC`/`0x2814`，
+以及 semaphore 的 `0x7398`/`0x7484`）；低页在归档 `ntim_ddr.bin`（TIMH，装载于 `0x0`）中为 `0xFF`，运行期才填入，
+故其 `size` 校验、ISR 错误码与 `flag_wait` 的 `a2..a4` 角色只能按 ThreadX 形状推断；`[0x06B546CC]` 任务命令队列的
+创建点与消费 worker 未定位；`ref+44 <= 2` 字段含义未定（按"系统任务"推断）。
 
 ## 7. 真机验证记录与构建检查
 
@@ -211,7 +269,14 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
 * 构建产物检查（`tools/build.ps1`）：
   * `-App bringup`：`check.txt` 32/32、`verify.txt` 23/23、`verify_orig_roundtrip.txt` 22/22 全部 PASS；
   * `-App embassy_demo`：`check.txt` 40/40、`verify.txt` 23/23、`verify_orig_roundtrip.txt` 22/22 全部 PASS。
-* `embassy_demo` 尚**未上真机**：`ql_rtos_get_systicks`/5 ms tick、`ql_rtos_semaphore_*` 运行期返回码、
-  `__pender` 唤醒与 `Timer::after_secs(1)` 的实际周期需上机核对（预期串口：每秒
-  `pure rust alive #<n> tick=<n> elapsed_ms=<1000n..1000n+5> alloc_len=.. probe_ok=true heap_used=.. heap_free=..`；
-  `PING`→`PONG`，`MEM`→`MEM start=0x07333610 end=0x07470000 total=1296880 used=.. free=..`，`BOOT`→下载）。
+* `embassy_demo` **真机验证通过**（`96d69b2` 构建：raw 13,016 B / heap 1,296,880 B）：`Timer::after_secs(1)`
+  1000 ms 节拍精准（`elapsed_ms` 落在 `1000n..1000n+5`）、每次心跳 `alloc::format!` 动态分配无泄漏、
+  1.24 MiB 堆健康（`MEM` 实测 `start=0x07333610 end=0x07470000 total=1296880 used=.. free=..`）；`PING`→`PONG`、
+  `BOOT`→下载。
+  当前构建（rt 复用 `ec200a-os` + 29 个 FFI stub）raw 13,232 B / heap 1,296,656 B，`MEM` 预期
+  `start=0x073336F0 end=0x07470000 total=1296656`；静态校验 40/40，待再次上机复核。
+* `os_demo` 尚**未上真机**（静态校验 34/34）：预期 port 3 每秒
+  `os stats: mutex_val=<n> queue_rx=<n> block_on_cnt=<n> queue_tx=<n> main_adds=<n> bg_adds=<n> pending=<n> last_rx=<n>`，
+  其中 `mutex_val` ≈15/s（主线程 10/s + 后台线程 5/s）、`block_on_cnt` ≈5/s（`block_on(Timer::after_millis(200))`）、
+  `block_on(Timer)` 每次后台阻塞 200 ms（主线程与后台线程互相争抢 `Mutex<u32>` 的锁）；`PING`→`PONG`、`STATS`→立即打印、
+  `BOOT`→下载。后台线程优先级 100（与主任务同级）、栈 `0x2000`。

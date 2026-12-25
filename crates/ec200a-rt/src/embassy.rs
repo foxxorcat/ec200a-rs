@@ -6,14 +6,15 @@
 //! # Design
 //!
 //! * **Executor** — `embassy_executor::raw::Executor`.  Its pender
-//!   ([`__pender`]) releases a ThreadX counting semaphore
-//!   (`ql_rtos_semaphore_release`, ISR-safe, non-blocking); the main loop
-//!   ([`run`]) polls the executor and then blocks in `ql_rtos_semaphore_wait`
-//!   (called outside any critical section) for the next deadline or wake-up.
-//!   No bare `WFE` loop.
+//!   ([`__pender`]) releases a ThreadX counting semaphore through
+//!   [`ec200a_os::Semaphore::release_raw`] (`ql_rtos_semaphore_release`,
+//!   ISR-safe, non-blocking); the main loop ([`run`]) polls the executor and
+//!   then blocks in [`ec200a_os::Semaphore::wait`] (called outside any critical
+//!   section) for the next deadline or wake-up.  No bare `WFE` loop.
 //! * **Time driver** — `embassy_time_driver::Driver` on the **ThreadX tick**
-//!   read through `ql_rtos_get_systicks()` (`*(u32*)0x06B47AB8`, read under an
-//!   IRQ-disabled critical section; **1 tick = 5 ms**, 200 Hz).  The 32-bit
+//!   read through [`ec200a_os::systicks`] (`ql_rtos_get_systicks`,
+//!   `*(u32*)0x06B47AB8`, read under an IRQ-disabled critical section;
+//!   **1 tick = 5 ms**, 200 Hz).  The 32-bit
 //!   tick count is extended to a monotonic 64-bit tick count (wrap after
 //!   `2^32` ticks ≈ 248.5 days is therefore transparent) and multiplied by 5 to
 //!   give the embassy tick: `TICK_HZ = 1_000` → **1 embassy tick = 1 ms**.
@@ -60,10 +61,7 @@ use embassy_executor::Spawner;
 use embassy_time_driver::Driver;
 use embassy_time_queue_utils::Queue;
 
-use ec200a_sys::ffi::{
-    ql_rtos_get_systicks, ql_rtos_semaphore_create, ql_rtos_semaphore_release, ql_rtos_semaphore_wait,
-    ql_rtos_task_sleep_ms,
-};
+use ec200a_os::{Semaphore, Task};
 
 // ===========================================================================
 // Time base: ThreadX tick via ql_rtos_get_systicks()
@@ -86,10 +84,10 @@ pub const WAIT_FOREVER_MS: u32 = 0xFFFF_FFFF;
 /// critical section; wraps every `2^32 * 5 ms ≈ 248.5 days`; extended below.
 #[inline(always)]
 fn raw_systicks() -> u32 {
-    // Safe after the hand-off (OS tick timer is already running);
-    // `ql_rtos_get_systicks` itself takes no locks and can be called from any
-    // context.
-    unsafe { ql_rtos_get_systicks() }
+    // `ec200a_os::systicks()` wraps `ql_rtos_get_systicks()` (inline): the OS
+    // tick timer already runs after the hand-off, and the read is lock-free /
+    // takes no OS calls, so it is safe from any context.
+    ec200a_os::systicks()
 }
 
 struct TimeInner {
@@ -185,6 +183,15 @@ static EXECUTOR: ExecutorCell = ExecutorCell(UnsafeCell::new(MaybeUninit::uninit
 /// created yet).  Stored as `u32` for atomic access from `__pender`.
 static PEND_SEM: AtomicU32 = AtomicU32::new(0);
 
+/// Owning handle of the wake-up semaphore for the executor loop.  Only the
+/// application task touches this cell; `__pender` goes through the atomic
+/// handle mirror above and [`Semaphore::release_raw`] (ISR-safe).
+struct PenderSem(UnsafeCell<Option<Semaphore>>);
+// SAFETY: written once in `init()` before any `__pender`/`run` access; `run`
+// only reads the immutable `Semaphore`; `__pender` never touches this cell.
+unsafe impl Sync for PenderSem {}
+static PEND_SEM_OBJ: PenderSem = PenderSem(UnsafeCell::new(None));
+
 /// `__pender` — called by the embassy executor (from any context: task, or
 /// synchronously inside `poll()` when a waker fires).  It only releases the
 /// ThreadX semaphore; the actual `poll()` happens in [`run`] (never reentrant).
@@ -194,7 +201,7 @@ fn pender(_context: *mut ()) {
     if h != 0 {
         // ISR-safe, non-blocking ThreadX put; never blocks.
         unsafe {
-            let _ = ql_rtos_semaphore_release(h as *mut u8);
+            let _ = Semaphore::release_raw(h as *mut u8);
         }
     }
 }
@@ -212,12 +219,16 @@ fn executor() -> &'static Executor {
 /// application task before spawning tasks / calling [`run`].  Returns `0` on
 /// success or the `ql_rtos_semaphore_create` error code.
 pub unsafe fn init() -> i32 {
-    let mut sem: *mut u8 = null_mut();
-    let rc = unsafe { ql_rtos_semaphore_create(&mut sem, 0) };
-    if rc != 0 {
-        return rc;
+    let sem = match Semaphore::new(0) {
+        Ok(sem) => sem,
+        Err(e) => return e.code(),
+    };
+    let handle = sem.handle() as u32;
+    unsafe {
+        // publish the owning handle first, then the atomic mirror used by __pender
+        *PEND_SEM_OBJ.0.get() = Some(sem);
     }
-    PEND_SEM.store(sem as u32, Ordering::Release);
+    PEND_SEM.store(handle, Ordering::Release);
     unsafe {
         (*EXECUTOR.0.get()).write(Executor::new(null_mut()));
     }
@@ -245,15 +256,16 @@ pub fn spawner() -> Spawner {
 /// }
 /// ```
 pub unsafe fn run() -> ! {
-    let sem = PEND_SEM.load(Ordering::Acquire) as *mut u8;
-    if sem.is_null() {
-        // `init()` was not called / failed: do not spin, just idle.
-        loop {
-            unsafe {
-                let _ = ql_rtos_task_sleep_ms(1000);
+    // SAFETY: `init()` stored the owning `Semaphore` before any call to `run()`.
+    let sem: &Semaphore = match unsafe { (*PEND_SEM_OBJ.0.get()).as_ref() } {
+        Some(sem) => sem,
+        None => {
+            // `init()` was not called / failed: do not spin, just idle.
+            loop {
+                let _ = Task::sleep_ms(1000);
             }
         }
-    }
+    };
     loop {
         // 1) poll ready tasks
         unsafe {
@@ -286,8 +298,6 @@ pub unsafe fn run() -> ! {
 
         // 4) block until woken by __pender (semaphore release) or timeout.
         //    Called outside any critical section (may sleep in ThreadX).
-        unsafe {
-            let _ = ql_rtos_semaphore_wait(sem, timeout_ms);
-        }
+        let _ = sem.wait(timeout_ms);
     }
 }

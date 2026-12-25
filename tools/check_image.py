@@ -76,12 +76,28 @@ TASK_NAME = b'rust_main\x00'
 # name -> absolute target (Thumb |1 / ARM even); independent copy of ec200a_sys::addr
 FFI = {
     'ql_rtos_task_create': 0x06A53E61,
+    'ql_rtos_task_delete': 0x06A53E85,
+    'ql_rtos_task_get_current_ref': 0x06A53E8D,
     'ql_rtos_task_sleep_ms': 0x06A53EA7,
     'ql_rtos_semaphore_create': 0x06A53EB5,
     'ql_rtos_semaphore_wait': 0x06A53EB9,
     'ql_rtos_semaphore_release': 0x06A53EBD,
     'ql_rtos_semaphore_delete': 0x06A53EC5,
+    'ql_rtos_mutex_create': 0x06A53EC9,
+    'ql_rtos_mutex_lock': 0x06A53ECD,
+    'ql_rtos_mutex_try_lock': 0x06A53ED1,
+    'ql_rtos_mutex_unlock': 0x06A53ED5,
+    'ql_rtos_mutex_delete': 0x06A53ED9,
+    'ql_rtos_queue_create': 0x06A53EDD,
+    'ql_rtos_queue_wait': 0x06A53EE1,
+    'ql_rtos_queue_release': 0x06A53EE5,
+    'ql_rtos_queue_get_cnt': 0x06A53EE9,
+    'ql_rtos_queue_delete': 0x06A53EED,
     'ql_rtos_get_systicks': 0x06A53F15,
+    'ql_rtos_flag_create': 0x06A53F1B,
+    'ql_rtos_flag_wait': 0x06A53F1F,
+    'ql_rtos_flag_release': 0x06A53F2F,
+    'ql_rtos_flag_delete': 0x06A53F43,
     'ql_power_reset': 0x06AB64A3,
     'ql_uart_open': 0x06A54BE5,
     'ql_uart_write': 0x06A55293,
@@ -790,13 +806,201 @@ def checks_embassy_demo(img, ck):
     ck.check(wfe == 0, 'B14 全镜像无 WFE/WFI 指令（等待由 ql_rtos_semaphore_wait 完成）', 'count=%d' % wfe)
 
 
+
+def checks_os_demo(img, ck):
+    ck.emit('')
+    ck.emit('--- O. os_demo: zero-alloc / Mutex+Queue contention / background ThreadX task / cross-thread block_on / stats shell ---')
+    raw = img.raw
+    rodata_off = img.addr('__rodata_start') - BASE
+    rodata_end = img.addr('__rodata_end') - BASE
+    rodata = raw[rodata_off:rodata_end]
+    syms = img.syms
+
+    def dest_name(target):
+        nm = None
+        for n, (a, s, t) in syms.items():
+            if a == target and t in 'tT':
+                nm = n
+                break
+        if nm and 'Thunk' in nm:
+            tins = img.disasm(nm)
+            mv = img.movw_movt(tins)
+            if mv:
+                a2 = mv[0][2] & ~1
+                for n2, (aa, ss, tt) in syms.items():
+                    if aa == a2 and tt in 'tT':
+                        return n2
+        return nm or ''
+
+    def target_info(ins):
+        ct = [t for (_, _, t) in img.calls(ins)]
+        bt = [t for (_, _, t) in img.branches(ins)]
+        ts = set(ct) | set(bt)
+        return ts, [dest_name(t) for t in ct] + [dest_name(t) for t in bt]
+
+    # O1: zero-alloc + no bare WFE/WFI
+    bad_syms = [n for n in syms if any(k in n for k in (
+        '__rust_alloc', '__rust_dealloc', '__rust_realloc', 'GlobalAlloc', 'LlffHeap',
+        'alloc3fmt', '5alloc', 'raw_vec', '__rdl_', 'handle_alloc_error'))]
+    wfe = 0
+    for _n, ins2 in img.text_disasm():
+        wfe += sum(1 for i in ins2 if i.mnem in ('wfe', 'wfi'))
+    ck.check(not bad_syms and wfe == 0,
+             'O1 os_demo 零分配：无 alloc/GlobalAlloc/LlffHeap 符号；全镜像无 WFE/WFI',
+             'alloc_syms=%s wfe=%d' % (bad_syms[:6], wfe))
+
+    # O2 rust_main: uart gate/open + mutex/queue create + ThreadX bg task + embassy::run
+    rm = img.disasm('rust_main')
+    rm_calls = set(t for (_, _, t) in img.calls(rm))
+    rm_vals = [v for (_, _, _, _, v) in img.ldr_literals(rm)]
+    rm_imms = [v for (_, _, v) in img.mov_imms(rm)]
+    bg_name = 'os_bg_entry' if 'os_bg_entry' in syms else img.find('os_bg_entry')
+    bg_addr = img.addr(bg_name) if bg_name else None
+    name_off = raw.find(b'os_bg\x00')
+    name_addr = BASE + name_off if name_off >= 0 else None
+    run_name = img.find('ec200a_rt', 'embassy', '3run')
+    run_addr = img.addr(run_name) if run_name else None
+    need = {
+        'uart_open': img.addr('ql_uart_open'),
+        'mutex_create': img.addr('ql_rtos_mutex_create'),
+        'queue_create': img.addr('ql_rtos_queue_create'),
+        'task_create': img.addr('ql_rtos_task_create'),
+        'run': run_addr,
+    }
+    call_ok = all(a is not None and a in rm_calls for a in need.values())
+    spawn_ok = (bg_addr is not None and bg_addr in rm_vals and name_addr is not None and name_addr in rm_vals
+                and 0x2000 in rm_imms and 0x64 in rm_imms and GATE_ADDR in rm_vals
+                and any(0x07C7F100 <= v < 0x07C7F120 for v in rm_vals))
+    ck.check(call_ok and spawn_ok,
+             'O2 rust_main: ql_uart_open + ql_rtos_mutex_create + ql_rtos_queue_create + ql_rtos_task_create'
+             '（entry=os_bg_entry, stack=0x2000, prio=0x64, name="os_bg"）+ embassy::run',
+             'missing=%s spawn=%s imm=%s name=%s' % (
+                 [k for k, v in need.items() if not v or v not in rm_calls], spawn_ok,
+                 ['%#x' % v for v in rm_imms if v in (0x2000, 0x64)], hex(name_addr) if name_addr else None))
+
+    # O3 background ThreadX thread: mutex lock (contention) + queue send + Timer + block_on (local Semaphore + wait)
+    ins = img.disasm(bg_name)
+    ts, names = target_info(ins)
+    mutex_lock = img.find('ec200a_os', 'mutex', '4lock')
+    queue_send = img.find('ec200a_os', '5queue', '4send')
+    sem_new = img.find('ec200a_os', 'semaphore', '3new')
+    sem_drop = img.find('ec200a_os', 'semaphore', 'drop')
+    guard_drop = img.find('MutexGuard', 'drop_glue')
+    timerish = [n for n in names if 'embassy_time' in n and 'timer' in n]
+    req = {
+        'mutex_lock': img.addr(mutex_lock) if mutex_lock else None,
+        'queue_send': img.addr(queue_send) if queue_send else None,
+        'sem_new': img.addr(sem_new) if sem_new else None,
+        'sem_drop': img.addr(sem_drop) if sem_drop else None,
+        'guard_drop': img.addr(guard_drop) if guard_drop else None,
+        'sem_wait': img.addr('ql_rtos_semaphore_wait'),
+    }
+    ck.check(all(a is not None and a in ts for a in req.values()) and timerish
+             and img.addr('ql_power_reset') not in ts,
+             'O3 后台 ThreadX 线程 os_bg_entry: Mutex::lock + Queue::send + Timer（block_on 跨线程）'
+             ' + Semaphore::new/wait/drop + MutexGuard drop（均经 ec200a-os 封装）',
+             'missing=%s timer=%s' % ([k for k, v in req.items() if not v or v not in ts], [n[:44] for n in timerish[:3]]))
+
+    # O4 block_on waker: RawWaker hierarchy (clone/wake_by_ref/drop_waker/VTABLE) + Semaphore create/release/delete wiring
+    clone = img.find('ec200a_os', 'block_on', '5clone')
+    wake = img.find('ec200a_os', 'block_on', '11wake_by_ref')
+    wake_raw = img.find('ec200a_os', 'block_on', '4wake')  # optional: merged into wake_by_ref
+    dropw = img.find('ec200a_os', 'block_on', '10drop_waker')
+    vtab = img.find('ec200a_os', 'block_on', 'VTABLE')
+    vt_ok = False
+    vt_vals = []
+    if clone and wake and dropw and vtab:
+        vt_vals = [img.u32(img.addr(vtab) + 4 * i) for i in range(4)]
+        w1 = img.addr(wake_raw) if wake_raw else img.addr(wake)
+        vt_ok = vt_vals == [img.addr(clone), w1, img.addr(wake), img.addr(dropw)]
+    w_ts, w_names = target_info(img.disasm(wake)) if wake else (set(), [])
+    rel_addr = img.addr('ql_rtos_semaphore_release')
+    wake_ok = rel_addr in w_ts or any('ql_rtos_semaphore_release' in n for n in w_names)
+    clone_refs_vt = bool(clone and vtab and img.addr(vtab) in [v for (_, _, _, _, v) in img.ldr_literals(img.disasm(clone))])
+    # Semaphore::new -> semaphore_create; Semaphore::drop -> semaphore_delete; __pender -> semaphore_release (thunk)
+    new_ts, new_names = target_info(img.disasm(sem_new)) if sem_new else (set(), [])
+    drop_ts, drop_names = target_info(img.disasm(sem_drop)) if sem_drop else (set(), [])
+    p_ts, p_names = target_info(img.disasm('__pender'))
+    pend_ok = rel_addr in p_ts or any('ql_rtos_semaphore_release' in n for n in p_names)
+    poll_bad = any('poll' in n for n in p_names)
+    new_ok = img.addr('ql_rtos_semaphore_create') in new_ts or any('ql_rtos_semaphore_create' in n for n in new_names)
+    drop_ok = img.addr('ql_rtos_semaphore_delete') in drop_ts or any('ql_rtos_semaphore_delete' in n for n in drop_names)
+    ck.check(vt_ok and wake_ok and clone_refs_vt and pend_ok and not poll_bad and new_ok and drop_ok,
+             'O4 block_on 零堆唤醒: VTABLE=[clone,wake,wake_by_ref,drop]；wake_by_ref→ql_rtos_semaphore_release；'
+             'Semaphore::new→create / Drop→delete；__pender→release 且不 poll',
+             'vt=%s vt_ok=%s wake_ok=%s clone_vt=%s pend=%s create=%s delete=%s' % (
+                 ['%#x' % v for v in vt_vals], vt_ok, wake_ok, clone_refs_vt, pend_ok, new_ok, drop_ok))
+
+    # O5 stats_task (main-thread embassy task): Mutex lock + Queue send + try_recv (ql_rtos_queue_wait) + print_stats + Timer
+    sp = img.find('stats_task', 'poll')
+    ins = img.disasm(sp)
+    ts, names = target_info(ins)
+    ps = img.find('os_demo', '11print_stats')
+    req = {
+        'mutex_lock': img.addr(mutex_lock) if mutex_lock else None,
+        'queue_send': img.addr(queue_send) if queue_send else None,
+        'queue_wait': img.addr('ql_rtos_queue_wait'),
+        'print_stats': img.addr(ps) if ps else None,
+    }
+    timerish = [n for n in names if 'embassy_time' in n and 'timer' in n]
+    ck.check(all(a is not None and a in ts for a in req.values()) and timerish,
+             'O5 stats_task: 主线程同样 Mutex::lock + Queue::send（与后台线程争抢）+ try_recv→ql_rtos_queue_wait'
+             ' + print_stats + Timer',
+             'missing=%s timer=%s' % ([k for k, v in req.items() if not v or v not in ts], [n[:40] for n in timerish[:2]]))
+
+    # O6 print_stats: mutex read + queue_get_cnt + write_all + push_u32 + all stats field strings
+    ins = img.disasm(ps)
+    ts, _names = target_info(ins)
+    wa = img.find_addr('write_all')
+    pu = img.find('os_demo', '8push_u32')
+    req = {
+        'mutex_lock': img.addr(mutex_lock) if mutex_lock else None,
+        'queue_get_cnt': img.addr('ql_rtos_queue_get_cnt'),
+        'write_all': wa,
+        'push_u32': img.addr(pu) if pu else None,
+    }
+    fields = (b'os stats: mutex_val=', b' queue_rx=', b' block_on_cnt=', b' queue_tx=',
+              b' main_adds=', b' bg_adds=', b' pending=', b' last_rx=')
+    str_ok = all(f in rodata for f in fields)
+    ck.check(all(a is not None and a in ts for a in req.values()) and str_ok,
+             'O6 print_stats: Mutex 读 + ql_rtos_queue_get_cnt + push_u32 + write_all；字段 '
+             'mutex_val/queue_rx/block_on_cnt/queue_tx/main_adds/bg_adds/pending/last_rx',
+             'missing=%s strings=%s' % ([k for k, v in req.items() if not v or v not in ts], str_ok))
+
+    # O7 dispatch: PING/STATS/BOOT tokens -> PONG / stats / enter_download; PONG + ERR strings
+    disp = img.find('os_demo', '8dispatch')
+    ins = img.disasm(disp)
+    ts, _names = target_info(ins)
+    vals = [v for (_, _, _, _, v) in img.ldr_literals(ins)]
+    toks = all(v in vals for v in (0x474E4950, 0x54415453, 0x544F4F42))  # "PING", "STATS", "BOOT"
+    call_ok = img.addr('enter_download') in ts and wa in ts
+    str_ok = all(s in rodata for s in (b'PONG\r\n', b'ERR unknown command (PING|STATS|BOOT)'))
+    ck.check(toks and call_ok and str_ok,
+             'O7 dispatch: "PING"/"STATS"/"BOOT" → PONG / print_stats / enter_download（软进下载）',
+             'tokens=%s calls=%s strings=%s' % (toks, call_ok, str_ok))
+
+    # O8 command_task: RX poll (rx_len/read) -> dispatch + Timer
+    cp = img.find('command_task', 'poll')
+    ins = img.disasm(cp)
+    ts, names = target_info(ins)
+    req = {
+        'rx_len': img.addr('ql_uart_get_rx_data_len'),
+        'read': img.addr('ql_uart_read'),
+        'dispatch': img.addr(disp) if disp else None,
+    }
+    timerish = [n for n in names if 'embassy_time' in n and 'timer' in n]
+    ck.check(all(a is not None and a in ts for a in req.values()) and timerish,
+             'O8 command_task: 轮询 ql_uart_get_rx_data_len + ql_uart_read → dispatch；Timer 驱动',
+             'missing=%s' % [k for k, v in req.items() if not v or v not in ts])
+
+
 # ===========================================================================
 # main
 # ===========================================================================
 
 def main():
     ap = argparse.ArgumentParser(description='Assembly / ABI / image checks for EC200A apps')
-    ap.add_argument('--app', default='bringup', choices=['bringup', 'embassy_demo'])
+    ap.add_argument('--app', default='bringup', choices=['bringup', 'embassy_demo', 'os_demo'])
     ap.add_argument('--elf', default=None)
     ap.add_argument('--raw', default=None)
     ap.add_argument('--expect-bin', default=None, help='LZMA-alone app.bin to validate against --raw')
@@ -830,6 +1034,8 @@ def main():
         checks_bringup(img, ck)
     elif args.app == 'embassy_demo':
         checks_embassy_demo(img, ck)
+    elif args.app == 'os_demo':
+        checks_os_demo(img, ck)
 
     ck.emit('')
     ck.finish()

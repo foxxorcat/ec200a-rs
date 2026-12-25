@@ -91,10 +91,12 @@ OSLO 镜像最高地址 ≈ `0x06BF9854`。本仓库用到的固定地址（`cra
 
   | 应用 | raw 文件 | `.bss` | `__heap_start` | heap 大小 |
   |---|---|---|---|---|
-  | `bringup` | 2,080 B（`0x820`） | 8 B @ `0x07330820` | `0x07330828` | `0x13F7D8` = 1,308,632 B |
-  | `embassy_demo` | 13,016 B（`0x32D8`） | `0x338` B @ `0x073332D8` | `0x07333610` | `0x13C9F0` = 1,296,880 B |
+  | `bringup` | 2,240 B（`0x8C0`） | 8 B @ `0x073308C0` | `0x073308C8` | `0x13F738` = 1,308,472 B |
+  | `embassy_demo` | 13,232 B（`0x33B0`） | `0x340` B @ `0x073333B0` | `0x073336F0` | `0x13C910` = 1,296,656 B |
+  | `os_demo` | 8,184 B（`0x1FF8`） | `0x338` B @ `0x07331FF8` | `0x07332330` | `0x13DCD0` = 1,301,712 B |
 
-* 任务栈：`ql_rtos_task_create` 分配（`bringup`、`embassy_demo` 均 16 KiB = 0x4000）；原 `quecpython_task` 为 0x10000。
+* 任务栈：`ql_rtos_task_create` 分配（`bringup`/`embassy_demo`/`os_demo` 主任务 16 KiB = `0x4000`；`os_demo` 的
+  后台 ThreadX 线程另用 8 KiB = `0x2000`）；原 `quecpython_task` 为 `0x10000`。
 * 保留 RAM（`0x07C00000..0x07C7FFFF`，MPU region 5：Normal Non-cacheable shareable，跨热复位保留）：
 
 | 地址 | 用途 |

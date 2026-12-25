@@ -7,6 +7,11 @@ description = "EC200A runtime: APP header, entry shims, .bss init, base guard, p
 
 [dependencies]
 ec200a-sys = { path = "../ec200a-sys" }
+# Safe zero-alloc OS primitives (Semaphore/Mutex/Queue/Task/block_on) over the
+# same OSLO ThreadX exports; `ec200a-os` only depends on `ec200a-sys` and never
+# allocates.  The embassy module below reuses `ec200a_os::Semaphore` for the
+# executor wake-up semaphore and `ec200a_os::systicks()` for its time base.
+ec200a-os = { path = "../ec200a-os" }
 # critical-section: ARMv7-R implementation lives in this crate (CPSR IRQ save/restore,
 # nesting-safe).  `restore-state-u32` selects RawRestoreState = u32 (saved CPSR).
 critical-section = { version = "1.2", features = ["restore-state-u32"] }
