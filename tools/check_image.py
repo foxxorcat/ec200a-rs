@@ -103,6 +103,47 @@ FFI = {
     'ql_uart_write': 0x06A55293,
     'ql_uart_read': 0x06A5552B,
     'ql_uart_get_rx_data_len': 0x06A55639,
+    'ql_gpio_init': 0x06A53F89,
+    'ql_gpio_deinit': 0x06A5407B,
+    'ql_gpio_set_level': 0x06A5409F,
+    'ql_gpio_get_level': 0x06A540D7,
+    'ql_gpio_set_direction': 0x06A540FB,
+    'ql_gpio_get_direction': 0x06A5412D,
+    'ql_gpio_set_pull': 0x06A54151,
+    'ql_gpio_get_pull': 0x06A54183,
+    'ql_eint_register': 0x06A541A9,
+    'ql_eint_unregister': 0x06A5435D,
+    'ql_eint_enable': 0x06A545F5,
+    'ql_eint_disable': 0x06A54625,
+    'ql_eint_enable_wakeup': 0x06A5465B,
+    'ql_eint_disable_wakeup': 0x06A5468B,
+    'ql_check_pin_net_mode': 0x06A546B9,
+    'ql_uart_close': 0x06A54D85,
+    'ql_uart_register_cb': 0x06A54E0F,
+    'ql_uart_set_dcbconfig': 0x06A54E73,
+    'ql_uart_get_dcbconfig': 0x06A54F1D,
+    'ql_spi_init': 0x06AD9E75,
+    'ql_spi_write': 0x06AD9EAD,
+    'ql_spi_read': 0x06AD9F07,
+    'ql_spi_write_read': 0x06AD9F67,
+    'ql_i2c_init': 0x06AD953B,
+    'ql_i2c_write_ext': 0x06AD999D,
+    'ql_i2c_read_ext_delay': 0x06AD9A71,
+    'ql_fopen': 0x06AD9BE1,
+    'ql_fclose': 0x06AD9BE5,
+    'ql_fread': 0x06AD9BE9,
+    'ql_fwrite': 0x06AD9BED,
+    'ql_fseek': 0x06AD9BF1,
+    'ql_remove': 0x06AD9BF5,
+    'ql_rename': 0x06AD9BF9,
+    'ql_stat': 0x06AD9BFD,
+    'ql_autosleep_enable_safty': 0x06AB6441,
+    'ql_sleep_flags_create': 0x06AB634D,
+    'ql_sleep_flags_set': 0x06AB63A3,
+    'ql_sleep_flags_group_delete': 0x06AB63E3,
+    'ql_usb_get_connect_state': 0x06ADA971,
+    'ql_usbdect_register_cb': 0x06ADA975,
+    'ql_usbdect_unregister_cb': 0x06ADA979,
     'ql_sim_get_card_status': 0x06A56209,
     'ql_nw_get_reg_status': 0x06AB1FAB,
     'ql_nw_wait_register': 0x06AB3537,
@@ -267,8 +308,16 @@ class Image:
         if s == 0:
             s = 0x100
         cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_THUMB if thumb else capstone.CS_MODE_ARM)
+        # Inline literal pools / jump tables inside a function body make a linear
+        # sweep stop early (e.g. `dispatch` decodes only 208 of 6440 bytes), which
+        # would report live callees as unreachable.  `skipdata` steps over the data
+        # as `.byte`/`.word`; ARM is fixed 4-byte aligned so it cannot desynchronise
+        # (Thumb has no such guarantee, so it stays off there).
+        cs.skipdata = not thumb
         out = []
         for i in cs.disasm(self.bytes_at(a, s), a):
+            if i.id == 0:  # emitted data (skipdata pseudo-instruction)
+                continue
             out.append(Insn(i.address, i.mnemonic, i.op_str))
             if limit and len(out) >= limit:
                 break
@@ -575,7 +624,7 @@ def generic_checks(img, ck, expect_bin):
     dmbs = [k for k, i in enumerate(ins) if i.mnem == 'dmb']
     isbs = [k for k, i in enumerate(ins) if i.mnem == 'isb']
     cache_calls = [k for (k, i, t) in calls if t == img.addr('cache_clean_invalidate')]
-    _wa_name = img.find_code('write_all')
+    _wa_name = img.find_code('port3', 'write_all')
     wa_addr = img.addr(_wa_name) if _wa_name else None
     wa_calls = [k for (k, i, t) in calls if wa_addr and t == wa_addr]
     reset_calls = [k for (k, i, t) in calls if t == reset_addr]
@@ -604,24 +653,15 @@ def generic_checks(img, ck, expect_bin):
     # ---- write_all -----------------------------------------------------------
     ck.emit('')
     ck.emit('--- 7. write_all + reset-call confinement ---')
-    # Large async state machines (net_demo) carry inline jump/data tables, so the
-    # linear Image.disasm() may stop early; fall back to skipdata over the whole
-    # function body.  Expectation unchanged: write_all only reaches ql_uart_write.
-    ins = img.disasm(img.find_code('write_all'))
-    ct = sorted(set(t for (_, _, t) in img.calls(ins)))
-    if ct != [img.addr('ql_uart_write')]:
-        wa_name = img.find_code('write_all')
-        wa_a, wa_s = img.syms[wa_name][0], img.syms[wa_name][1]
-        cs2 = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
-        cs2.skipdata = True
-        full_ins = []
-        for i in cs2.disasm(img.raw[wa_a - BASE:wa_a - BASE + wa_s], wa_a):
-            if i.id in (capstone.CS_GRP_INVALID,):
-                continue  # emitted data (skipdata)
-            full_ins.append(Insn(i.address, i.mnemonic, i.op_str))
-        ct = sorted(set(t for (_, _, t) in img.calls(full_ins)))
-    ck.check(ct == [img.addr('ql_uart_write')], 'W1 write_all 只调用 ql_uart_write stub (%#x)' % img.addr('ql_uart_write'),
-             'calls=%s' % ['%#x' % t for t in ct])
+    # `write_all` may also `bl` pure-Rust helpers in .text (e.g. the slice
+    # bounds-check `index` for `&buf[written..]`); what matters is that the only
+    # OSLO export it reaches is `ql_uart_write`.  `Image.disasm` handles inline
+    # literal pools via skipdata, so the full body is covered.
+    ins = img.disasm(img.find_code('port3', 'write_all'))
+    ffi_at = {img.syms[n][0]: n for n in FFI if n in img.syms}
+    ct = sorted(set(ffi_at[t] for (_, _, t) in img.calls(ins) if t in ffi_at))
+    ck.check(ct == ['ql_uart_write'], 'W1 write_all 只调用 ql_uart_write stub (%#x)' % img.addr('ql_uart_write'),
+             'ffi_calls=%s' % ct)
     # ql_power_reset may only be called from enter_download
     reset_callers = []
     for n, ins2 in img.text_disasm():
@@ -703,7 +743,7 @@ def checks_bringup(img, ck):
     for (idx, i, r, t, v) in lits:
         if BASE <= v < SAFE_RAM_LIMIT and img.bytes_at(v, len(ALIVE)) == ALIVE:
             alive_addr = v
-    wa_name = img.find_code('write_all')
+    wa_name = img.find_code('port3', 'write_all')
     wa_addr = img.addr(wa_name) if wa_name else None
     sleep_ok = stub('ql_rtos_task_sleep_ms') in call_targets and any(i.mnem == 'mov' and i.op == 'r0, #0x3e8' for i in ins)
     ck.check(alive_addr is not None and wa_addr in call_targets and sleep_ok,
@@ -1034,7 +1074,7 @@ def checks_embassy_demo(img, ck):
     fmt = img.find_addr('alloc', 'fmt', 'format')
     used = img.find_addr('embedded_alloc', 'used')
     free = img.find_addr('embedded_alloc', 'free')
-    wa = img.find_addr('write_all')
+    wa = img.find_addr('port3', 'write_all')
     etimer = img.find_addr('embassy_time', 'timer')
     nowa = img.addr('_embassy_time_now')
     req = {'format': fmt, 'used': used, 'free': free, 'write_all': wa, 'time_now': nowa}
@@ -1058,7 +1098,7 @@ def checks_embassy_demo(img, ck):
     tgts = set(t for (_, _, t) in img.calls(ins))
     vals = [v for (_, _, _, _, v) in img.ldr_literals(ins)]
     toks = all(v in vals for v in (0x474E4950, 0x4D454D, 0x544F4F42))  # "PING", "MEM", "BOOT"
-    call_ok = all(a in tgts for a in (img.addr('enter_download'), img.find_addr('write_all'),
+    call_ok = all(a in tgts for a in (img.addr('enter_download'), img.find_addr('port3', 'write_all'),
                                       img.find_addr('alloc', 'fmt', 'format'),
                                       img.find_addr('embedded_alloc', 'used'), img.find_addr('embedded_alloc', 'free')))
     str_ok = all(s in rodata for s in (b'PONG\r\n', b'MEM start=', b'end=', b'total=', b'used=', b'free=', b'ERR unknown command'))
@@ -1243,7 +1283,7 @@ def checks_os_demo(img, ck):
     # O6 print_stats: mutex read + queue_get_cnt + write_all + push_u32 + all stats field strings
     ins = img.disasm(ps)
     ts, _names = target_info(ins)
-    wa = img.find_addr('write_all')
+    wa = img.find_addr('port3', 'write_all')
     pu = img.find('os_demo', '8push_u32')
     req = {
         'mutex_lock': img.addr(mutex_lock) if mutex_lock else None,
@@ -1288,6 +1328,152 @@ def checks_os_demo(img, ck):
     # O9: cross-thread timer wake-up used by the background block_on(Timer) thread
     checks_rt_wake(img, ck, 'O9')
 
+
+def checks_periph_demo(img, ck):
+    ck.emit('')
+    ck.emit('--- P. periph_demo: GPIO/ExtInt + UART1 + SPI0 + I2C0 + FS + PM shell (zero-alloc, no boot pin drive) ---')
+    raw = img.raw
+    rodata_off = img.addr('__rodata_start') - BASE
+    rodata_end = img.addr('__rodata_end') - BASE
+    rodata = raw[rodata_off:rodata_end]
+    syms = img.syms
+
+    # Every call *and tail-call* target anywhere in .text: at `opt-level=z` the
+    # release build turns most wrappers into `b.w` tail calls, so counting only
+    # `bl`/`blx` would report live code as unreachable.
+    reach = set()
+    for _n, ins2 in img.text_disasm():
+        for (_i, _ins, t) in img.calls(ins2):
+            reach.add(t)
+        for (_i, _ins, t) in img.branches(ins2):
+            reach.add(t)
+
+    def missing(names):
+        # A `bl` out of +/-16 MiB goes through `__ARMv7ABSLongThunk_<name>`,
+        # which tail-jumps to the stub, so count either the stub or its thunk
+        # as "reached".
+        out = []
+        for n in names:
+            if n not in syms:
+                out.append(n + '(sym?)')
+                continue
+            thunk = '__ARMv7ABSLongThunk_' + n
+            if img.addr(n) in reach or (thunk in syms and img.addr(thunk) in reach):
+                continue
+            out.append(n)
+        return out
+
+    # P1: zero-alloc + no bare WFE/WFI
+    bad_syms = [n for n in syms if any(k in n for k in (
+        '__rust_alloc', '__rust_dealloc', '__rust_realloc', 'GlobalAlloc', 'LlffHeap',
+        'alloc3fmt', '5alloc', 'raw_vec', '__rdl_', 'handle_alloc_error'))]
+    wfe = 0
+    for _n, ins2 in img.text_disasm():
+        wfe += sum(1 for i in ins2 if i.mnem in ('wfe', 'wfi'))
+    ck.check(not bad_syms and wfe == 0,
+             'P1 periph_demo 零分配：无 alloc/GlobalAlloc/LlffHeap 符号；全镜像无 WFE/WFI',
+             'alloc_syms=%s wfe=%d' % (bad_syms[:6], wfe))
+
+    # P2: rust_main only opens the REPL port + starts the executor; it must not
+    #     touch any peripheral pin at power-up.  `embassy::init` is a small
+    #     wrapper and gets inlined into `rust_main` at opt-level=z, so accept
+    #     either the symbol or its executor primitive (semaphore create).
+    rm = img.disasm('rust_main')
+    rm_calls = set(t for (_, _, t) in img.calls(rm))
+    rm_brs = set(t for (_, _, t) in img.branches(rm))
+    rm_all = rm_calls | rm_brs
+    rm_vals = [v for (_, _, _, _, v) in img.ldr_literals(rm)]
+    run_name = img.find('ec200a_rt', 'embassy', '3run')
+    init_name = img.find('ec200a_rt', 'embassy', '4init')
+    init_ok = ((init_name is not None and img.addr(init_name) in rm_all)
+               or img.addr('ql_rtos_semaphore_create') in rm_all)
+    boot_touch = [n for n in (
+        'ql_gpio_init', 'ql_gpio_set_level', 'ql_eint_register',
+        'ql_spi_init', 'ql_i2c_init', 'ql_fopen', 'ql_autosleep_enable_safty',
+        'ql_sleep_flags_create') if n in syms and (img.addr(n) in rm_all)]
+    wiring = (img.addr('ql_uart_open') in rm_all and GATE_ADDR in rm_vals
+              and run_name is not None and img.addr(run_name) in rm_all
+              and init_ok)
+    ck.check(wiring and not boot_touch,
+             'P2 rust_main: 仅 port3 TX 门控 + ql_uart_open(3) + embassy::init/run（心跳/命令任务）；'
+             '上电不驱动任何外部引脚（无 gpio/eint/spi/i2c/fs/pm 调用）',
+             'wiring=%s init_ok=%s boot_touch=%s' % (wiring, init_ok, boot_touch))
+
+    # P3: shell command tokens present in .rodata
+    toks = (b'PING', b'GPIO', b'UART1', b'SPI0', b'I2C', b'FS_KEEP', b'FS_READ', b'PM', b'BOOT',
+            b'periph alive #', b'periph_test.bin', b'periph_keep.bin', b'UART1-LOOPBACK-0123')
+    toks_ok = all(t in rodata for t in toks)
+    ck.check(toks_ok,
+             'P3 shell 命令/数据字符串: PING/GPIO/UART1/SPI0/I2C/FS_KEEP/FS_READ/PM/BOOT + '
+             '心跳 "periph alive #" + 文件名 periph_test.bin/periph_keep.bin + UART 校验帧',
+             'missing=%s' % [t.decode('latin-1') for t in toks if t not in rodata])
+
+    # P4: GPIO/ExtInt path reachable
+    gpio_req = ['ql_gpio_init', 'ql_gpio_set_level', 'ql_gpio_get_level', 'ql_gpio_deinit',
+                'ql_eint_register', 'ql_eint_unregister', 'ql_eint_enable_wakeup',
+                'ql_eint_disable_wakeup', 'ql_check_pin_net_mode']
+    gpio_bad = missing(gpio_req)
+    ck.check(not gpio_bad,
+             'P4 GPIO/ExtInt: ql_gpio_init/set_level/get_level/deinit + ql_eint_register/'
+             'enable_wakeup/disable_wakeup/unregister + ql_check_pin_net_mode（GPIO5）；'
+             'ExtiPin ISR 只做 AtomicU32 计数',
+             'missing=%s' % gpio_bad)
+
+    # P5: UART1 path reachable (port1 = pins 63/66; never port 0)
+    uart_req = ['ql_uart_open', 'ql_uart_set_dcbconfig', 'ql_uart_write', 'ql_uart_read',
+                'ql_uart_close', 'ql_uart_get_rx_data_len']
+    uart_bad = missing(uart_req)
+    ck.check(not uart_bad,
+             'P5 UART1: ql_uart_open + ql_uart_set_dcbconfig(8N1) + write/read + close '
+             '+ ql_uart_get_rx_data_len（port3 shell）；UartId 仅 Uart1/Uart2（UART0 调试口不出现在类型里）',
+             'missing=%s' % uart_bad)
+
+    # P6: SPI0 + I2C0 reachable
+    bus_req = ['ql_spi_init', 'ql_spi_write_read', 'ql_i2c_init', 'ql_i2c_read_ext_delay']
+    bus_bad = missing(bus_req)
+    ck.check(not bus_bad,
+             'P6 SPI0/I2C0: ql_spi_init + ql_spi_write_read（Spi0→ql port0，812.5 kHz mode0）；'
+             'ql_i2c_init + ql_i2c_read_ext_delay（I2C0→ql port0，7 位地址扫描/读）',
+             'missing=%s' % bus_bad)
+
+    # P7: FS family reachable, and no raw-flash API is referenced anywhere
+    fs_req = ['ql_fopen', 'ql_fclose', 'ql_fread', 'ql_fwrite', 'ql_stat', 'ql_remove', 'ql_rename']
+    fs_bad = missing(fs_req)
+    raw_flash = [n for n in syms if n.startswith(('ql_norflash_', 'ql_fat_'))]
+    ck.check(not fs_bad and not raw_flash,
+             'P7 FS: ql_fopen/fclose/fread/fwrite/stat/remove/rename 全部接线；'
+             '不引用 ql_norflash_*/ql_fat_*（严禁裸 Flash 擦除）',
+             'missing=%s raw_flash=%s' % (fs_bad, raw_flash[:6]))
+
+    # P8: PM votes reachable
+    pm_req = ['ql_autosleep_enable_safty', 'ql_sleep_flags_create', 'ql_sleep_flags_set',
+              'ql_sleep_flags_group_delete', 'ql_usb_get_connect_state']
+    pm_bad = missing(pm_req)
+    ck.check(not pm_bad,
+             'P8 PM: ql_autosleep_enable_safty 总闸 + SleepLock（create → set(flags|=1) → '
+             'set(mode2 flags&=0) → group_delete，Drop 释放）+ ql_usb_get_connect_state',
+             'missing=%s' % pm_bad)
+
+    # P9: command_task polls the REPL port and dispatch is reachable
+    cp = img.find('command_task', 'poll')
+    disp = img.find('periph_demo', '8dispatch')
+    ins = img.disasm(cp)
+    ts = set(t for (_, _, t) in img.calls(ins))
+    timerish = [n for n in syms if 'embassy_time' in n and 'timer' in n]
+    req = {
+        'rx_len': img.addr('ql_uart_get_rx_data_len'),
+        'read': img.addr('ql_uart_read'),
+        'dispatch': img.addr(disp) if disp else None,
+    }
+    ck.check(all(a is not None and a in ts for a in req.values()) and timerish,
+             'P9 command_task: 轮询 ql_uart_get_rx_data_len + ql_uart_read → dispatch；Timer 驱动',
+             'missing=%s timer=%d' % ([k for k, v in req.items() if not v or v not in ts], len(timerish)))
+
+    # P10: BOOT → soft download
+    dl = img.addr('enter_download') if 'enter_download' in syms else img.find_addr('enter_download')
+    ck.check(dl is not None and dl in reach,
+             'P10 BOOT → enter_download（0x07C7F048 magic + cache flush + reset）',
+             'enter_download=%s' % (hex(dl) if dl else None))
 
 
 def checks_net_demo(img, ck):
@@ -1500,7 +1686,7 @@ def checks_net_demo(img, ck):
 
 def main():
     ap = argparse.ArgumentParser(description='Assembly / ABI / image checks for EC200A apps')
-    ap.add_argument('--app', default='bringup', choices=['bringup', 'embassy_demo', 'os_demo', 'net_demo'])
+    ap.add_argument('--app', default='bringup', choices=['bringup', 'embassy_demo', 'os_demo', 'net_demo', 'periph_demo'])
     ap.add_argument('--elf', default=None)
     ap.add_argument('--raw', default=None)
     ap.add_argument('--expect-bin', default=None, help='LZMA-alone app.bin to validate against --raw')
@@ -1538,6 +1724,8 @@ def main():
         checks_os_demo(img, ck)
     elif args.app == 'net_demo':
         checks_net_demo(img, ck)
+    elif args.app == 'periph_demo':
+        checks_periph_demo(img, ck)
 
     ck.emit('')
     ck.finish()

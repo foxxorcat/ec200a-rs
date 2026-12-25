@@ -33,6 +33,7 @@
    pwsh -File tools/build.ps1 -App embassy_demo
    pwsh -File tools/build.ps1 -App os_demo
    pwsh -File tools/build.ps1 -App net_demo
+   pwsh -File tools/build.ps1 -App periph_demo
    ```
 
    要求每个应用的 `check.txt`（汇编/ABI/镜像检查：通用 + 该 app 专属断言）、`verify.txt`（ZIP 校验）、
@@ -44,7 +45,7 @@
 ## 目录结构
 
 ```
-Cargo.toml                  workspace（3 个核心 crate：ec200a-sys / ec200a-rt / ec200a-hal + 4 个 apps）
+Cargo.toml                  workspace（3 个核心 crate：ec200a-sys / ec200a-rt / ec200a-hal + 5 个 apps）
 .cargo/config.toml          默认 target = armv7r-none-eabi
 crates/ec200a-sys/          OSLO 固定地址常量 + extern "C" FFI 声明（+ 绝对地址 stub：UART/RTOS 任务/
                             信号量/mutex/queue/flag/SIM/驻网/拨号/lwIP/时钟/复位/cache）+ 动态 resolver + 诊断保留区
@@ -64,7 +65,16 @@ crates/ec200a-hal/          硬件/OS/网络抽象（只依赖 ec200a-sys；feat
                             net::async_io（feature `embassy`，并启用 embedded-io-async + embassy-time）：
                               固定 8 槽 + 后台 ThreadX net_reactor 线程 + O_NONBLOCK/lwip_select 20 ms 轮询；
                               AsyncTcpStream/AsyncUdpSocket；
-                            全局 lwIP 锁（crate::os::Mutex<()>）+ select 分片保证同步/异步共存
+                            全局 lwIP 锁（crate::os::Mutex<()>）+ select 分片保证同步/异步共存；
+                            periph（feature `periph`，并启用 embedded-hal v1.0 + embedded-io）— 片上外设/文件/低功耗：
+                              gpio（强类型 PinId：EC200A-CNHA 30 个有效脚，QPY 编号/物理脚 → 芯片 GPIO
+                                静态查表，禁止 0x80 无效项；Output/Input 实现 OutputPin/InputPin；
+                                ExtiPin 的 ISR 只做 AtomicU32 计数；GPIO5/chip123 需 ql_check_pin_net_mode）、
+                              uart（Uart1/Uart2，8N1 + DCB；Uart0 调试口禁止打开；embedded-io Read+Write）、
+                              spi（Spi0→ql port0 / Spi1→ql port2；SpiBus<u8>）、
+                              i2c（I2c0 固定 ql port0，需外部 1.8 V 上拉；I2c<SevenBitAddress>）、
+                              fs（File Drop 自动 ql_fclose + write_atomic 原子替换；只走文件 API，不碰裸 Flash）、
+                              pm（autosleep_enable + RAII SleepLock + USB 连接状态）
 apps/bringup/               bring-up 应用：每秒 "pure rust alive #<n>"，收到 "BOOT" 进下载（无 alloc/embassy）
 apps/embassy_demo/          no_std+alloc+embassy 示例：应用层 LlffHeap #[global_allocator]；
                             2 个 async 任务（1 s Timer 心跳 + 动态分配；PING/MEM/BOOT shell）
@@ -75,8 +85,13 @@ apps/net_demo/              零分配 4G/lwIP 验证（ec200a_hal::net）：SIM 
                             显式 start_data_call 激活 PDP → 打印 IPv4/DNS；后台 ThreadX 同步
                             worker（DNS/SYNC/DIAL）+ 主线程 embassy 心跳（net alive）与 shell
                             （PING/STATUS/DNS/SYNC/ASYNC/DIAL/BOOT）；ASYNC 用 AsyncTcpStream
+apps/periph_demo/           零分配片上外设/文件/低功耗验证（ec200a_hal 的 gpio/uart/spi/i2c/fs/pm）：
+                            port 3 shell（PING/GPIO/UART1/SPI0/I2C[ addr]/FS/FS_KEEP/FS_READ/PM/BOOT）
+                            + 3 s 心跳；上电只开 REPL，不驱动任何外部引脚，所有测试仅在用户输入时执行；
+                            环回需 1 kΩ：GPIO28(脚1)→GPIO29(脚2)、UART1 63/66、SPI0 38/39；
+                            I2C 41/42 需外部 1.8 V 上拉
 tools/build.ps1             唯一构建入口（cargo → llvm-objcopy → LZMA → check → pack → verify；
-                            -App bringup|embassy_demo|os_demo|net_demo）
+                            -App bringup|embassy_demo|os_demo|net_demo|periph_demo）
 tools/lzma_alone.py         raw → LZMA-alone app.bin
 tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI/防呆/heap/LZMA + 按 --app 专属断言）
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
@@ -118,12 +133,16 @@ dist/<App>/                 构建产物（gitignore）
   `docs/boot_abi.md`（LOGO 解压、OSLO 交接、软进下载与 USB 枚举超时（≈0.9 s）、RTOS 信号量/mutex/queue/
   flag/task/时间基准/resolver/critical-section/embassy 运行时）、`docs/usb_port3.md`（port 3、TX 门控、
   错误码、诊断块）、`docs/net_abi.md`（4G 驻网/PDP 责任 + lwIP 最小闭环调研；`apps/net_demo` 的 4G 驻网+显式拨号
-  已真机验证，其余命令待补）、`docs/eth_pm_abi.md`（只读调研：以太网 RMII/YT8512H 驱动与 PHY 选型（YT8522H 不可
+  已真机验证，其余命令待补）、`docs/eth_pm_abi.md`（以太网 RMII/YT8512H 驱动与 PHY 选型（YT8522H 不可
   直换，优先 YT8512H 3.3 V）、低功耗 pm/autosleep/wakelock 与 DRX 前提、Flash FS_U/FS_B 文件 API 与
-  `0x8F0000..0xE70000` 保留区/禁区；**尚未接 FFI**）、`docs/pinout_periph.md`（只读调研：EC200A-CNHA 外设引脚与底层
+  `0x8F0000..0xE70000` 保留区/禁区；**FS/pm 已接 FFI**（`ql_fopen`/`ql_fclose`/`ql_fread`/`ql_fwrite`/
+  `ql_fseek`/`ql_remove`/`ql_rename`/`ql_stat`、`ql_autosleep_enable_safty`/`ql_sleep_flags_*`/
+  `ql_usb_get_connect_state`；无 `ql_ftell`/`ql_spi_release`/`ql_i2c_release` 导出）、
+  `docs/pinout_periph.md`（EC200A-CNHA 外设引脚与底层
   编号对照（QuecPython `Pin.GPIO1..47`→app 47 项表→芯片 GPIO 号→OSLO `ql_gpio/eint`；UART0/1/2、SPI0/1、I2C0
   端口与物理脚/签名/结构体；RMII/UART0/boot strap 冲突；1.8 V 1 kΩ 环回接线：GPIO28→GPIO29、UART1 63/66、
-  SPI0 38/39、I2C 41/42+4.7 kΩ 上拉；**尚未接 FFI**）、`docs/oslo_exports.md` + `docs/oslo_exports.csv`（474 静态项 +
+  SPI0 38/39、I2C 41/42+4.7 kΩ 上拉；**GPIO/ExtInt、UART、SPI、I2C 已接 FFI**，见 `ec200a_hal` 的
+  `periph` feature）、`docs/oslo_exports.md` + `docs/oslo_exports.csv`（474 静态项 +
   1 预置项：名/地址/Thumb/分类；439 项已哈希核对，未恢复名称留空，**不得猜测/编造**）、`docs/ql_symbols.csv`
   （`ql_*` 签名）。新事实写进对应主题文件并原地更新。
 * **代码**：`unsafe` 只出现在 `ec200a-sys`/`ec200a-rt`/`ec200a-hal` 的硬件/ABI 边界及
@@ -139,8 +158,9 @@ dist/<App>/                 构建产物（gitignore）
   （OS 原语与网络层分别是 `ec200a_hal::os`、`ec200a_hal::net` 模块，**不是独立 crate**；不要再拆分）。依赖方向：
   `ec200a-sys ← ec200a-rt`、`ec200a-sys ← ec200a-hal`、apps → `ec200a-hal`/`ec200a-rt`/`ec200a-sys`。
   **`ec200a-rt` 只依赖 `ec200a-sys`，严禁 `rt -> hal` 反向依赖**；`ec200a-hal` 只依赖 `ec200a-sys`
-  外加 feature 打开时的 `embedded-io`/`embedded-io-async`/`embassy-time`（`net`/`embassy` 默认关，
-  不拖累 `bringup`；`embassy` 单独开会引入 async trait/timer 但只有同时开 `net` 才编译 `net::async_io`）。
+  外加 feature 打开时的 `embedded-io`/`embedded-io-async`/`embassy-time`/`embedded-hal`
+  （`net`/`embassy`/`periph` 默认关，不拖累 `bringup`；`embassy` 单独开会引入 async trait/timer
+  但只有同时开 `net` 才编译 `net::async_io`）。
 * **OS 原语**（`ec200a_hal::os`，只依赖 `ec200a-sys`，**禁 alloc / embassy-executor / 全局分配器**）：
   `Mutex` 是**非递归二值互斥**（OSA 与 `init=1,max=1` 信号量同核，超时/忙 = `-6711`），`MutexGuard`
   是 `!Send`，禁止跨 `.await`；`lock`/`lock_timeout(>0)` 禁 ISR（`-6737`），`try_lock`（ticks=0）可在 ISR；

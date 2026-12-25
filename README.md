@@ -7,7 +7,7 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
 `ec200a-rt` 提供 heap 区地址 API、nested-safe `critical-section`、可选 ThreadX 后端 embassy
 运行时（`embassy` feature 默认关）；分配器只允许出现在应用层。
 
-四个应用（都输出单层 ZIP 刷机包，`tools/build.ps1 -App <name>`）：
+五个应用（都输出单层 ZIP 刷机包，`tools/build.ps1 -App <name>`）：
 
 * **`apps/bringup`** — 纯轮询 bring-up：REPL（USB port 3）每秒 `pure rust alive #<n>`；
   收到 `BOOT` → 写 `0x07C7F048 = 0x444B4E4F` → 清 cache → `ql_power_reset()` →
@@ -42,6 +42,15 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   固定 8 个 async 槽 + 静态单任务槽 + 栈上缓冲区）。当前构建 raw 29,164 B / app.bin 13,319 B /
   heap 1,279,616 B，静态校验 34/34。**真机验证**：4G 驻网与显式 PDP 拨号已实测成功（分配
   `ip=198.51.100.11`（已脱敏））；`DNS`/`SYNC`/`ASYNC` 等其余命令待逐项真机记录。
+* **`apps/periph_demo`** — 片上外设 / 文件系统 / 低功耗验证（`ec200a_hal` 的 `gpio`/`uart`/`spi`/`i2c`/
+  `fs`/`pm`，feature `periph`；零分配、无 `alloc`）：port 3 shell + 3 s 心跳。**上电只开 REPL 口，
+  不驱动任何外部引脚**，全部测试仅在用户输入命令时执行：`GPIO`（GPIO28 输出 → GPIO29 输入电平回读 +
+  5 次上升沿 `ExtiPin` 计数）、`UART1`（115200 8N1 校验帧回环）、`SPI0`（mode0 最低速 812.5 kHz，
+  16 字节全双工比对）、`I2C [addr]`（扫描 `0x08..0x77` 或读指定地址 1 字节，打印 ACK/错误码）、
+  `FS`（写测试文件 → 读回校验 → `write_atomic` 原子替换 → 清理）、`FS_KEEP`/`FS_READ`（跨重启保留）、
+  `PM`（`autosleep_enable` + `SleepLock` 创建/释放 + `ql_usb_get_connect_state`）、`PING`、`BOOT`。
+  环回需 1 kΩ 短接：脚 1↔2（GPIO28→29）、63↔66（UART1 TX/RX）、38↔39（SPI0 MOSI/MISO）；
+  I2C 41/42 需外部 1.8 V 上拉。当前构建 raw 18,940 B / app.bin 8,464 B，静态校验 36/36。
 
 ## 工具链
 
@@ -56,7 +65,7 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
 ```powershell
 # 前置：rust target armv7r-none-eabi、llvm-objcopy、python(带 capstone+lzma)、
 #       vendor/ 下放好 BETA0001 布局参考包 + BETA0002 源包（`vendor/QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip`、`vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip`；说明见该目录 `README.md`）
-pwsh -File tools/build.ps1 -App bringup        # 或 -App embassy_demo / -App os_demo / -App net_demo
+pwsh -File tools/build.ps1 -App bringup        # 或 embassy_demo / os_demo / net_demo / periph_demo
 ```
 
 产物在 `dist/<App>/`（`bringup` / `embassy_demo` 同名模式）：
@@ -91,7 +100,15 @@ crates/ec200a-hal/    只依赖 ec200a-sys（feature 默认全关，不拖累 br
                         async_io（feature `embassy`，启用 embedded-io-async + embassy-time：8 槽 +
                           net_reactor ThreadX 线程 + O_NONBLOCK select；AsyncTcpStream/
                           embedded-io-async Read+Write/AsyncUdpSocket）；
-                        全局 lwIP 锁（crate::os::Mutex）+ 20 ms select 分片保证同步/异步共存
+                        全局 lwIP 锁（crate::os::Mutex）+ 20 ms select 分片保证同步/异步共存；
+                      periph（feature `periph`，启用 embedded-hal v1.0 + embedded-io）— 片上外设/文件/低功耗：
+                        gpio（强类型 PinId：30 个有效脚，QPY 编号/物理脚→芯片 GPIO 静态查表；
+                          Output/Input：OutputPin/InputPin；ExtiPin ISR 只做 AtomicU32 计数）、
+                        uart（Uart1/Uart2，8N1 + DCB；Uart0 调试口禁止打开；embedded-io Read+Write）、
+                        spi（Spi0→ql port0 / Spi1→ql port2；SpiBus<u8>）、
+                        i2c（I2c0 固定 ql port0，需外部 1.8 V 上拉；I2c<SevenBitAddress>）、
+                        fs（File Drop 自动 ql_fclose + write_atomic 原子替换；不碰裸 Flash）、
+                        pm（autosleep_enable + RAII SleepLock + USB 连接状态）
 apps/bringup/         bring-up 应用（心跳 + BOOT 检测；无 alloc、无 embassy）
 apps/embassy_demo/    embassy 应用（global_allocator + 2 个 async 任务：心跳/命令 shell）
 apps/os_demo/         零分配 OS 原语验证（后台 ThreadX 线程 mutex/queue 生产者 + block_on(Timer)；
@@ -119,12 +136,14 @@ dist/                 构建产物（gitignore）
   `lwip_select`）、`ql_nw_wait_register` 与驻网判据（`out[0]`/`out[24]` ∈ {1,5}）、`sim_id` 1..8、
   fd 0..127 与 fd_set 下标、非阻塞 connect 完成判据、调用序列与未知项（`ec200a_hal::net`/`net_demo` 的 ABI 依据）
   ；真机已实测 4G 驻网+显式拨号成功（`ip=198.51.100.11`（已脱敏））
-* [`docs/eth_pm_abi.md`](docs/eth_pm_abi.md) — 只读 IDA 调研（尚未接 FFI）：OSLO RMII/YT8512H 驱动链路
+* [`docs/eth_pm_abi.md`](docs/eth_pm_abi.md) — IDA 核对结论（FS/pm 已接 FFI，见 `ec200a_hal::fs`/`pm`；
+  以太网 RMII 仍未接）：OSLO RMII/YT8512H 驱动链路
   （PHY ID 硬门限、YT8512 族扩展寄存器、`PHYAD=0`、RMII pinmux/时钟/3.3 V 域默认、`set_up/down` 异步可重入、
   `autosleep`=PHY sleep 位、4G↔LAN NAT 已内置）、低功耗 pm/autosleep/wakelock 与 USB 拔除→DRX 前提、
   Flash FS_U/FS_B littlefs 文件 API 与 `0x8F0000..0xE70000` 保留区/禁区；**PHY 选型结论：YT8522H 不能直换，
   优先 YT8512H(3.3 V)/YT8512B/SZ18201**
-* [`docs/pinout_periph.md`](docs/pinout_periph.md) — 只读调研（尚未接 FFI）：EC200A-CNHA 外设引脚与底层编号对照
+* [`docs/pinout_periph.md`](docs/pinout_periph.md) — 外设引脚与底层编号对照（GPIO/ExtInt、UART、SPI、I2C 已接 FFI，
+  见 `ec200a_hal` 的 `periph` feature）：EC200A-CNHA 外设引脚与底层编号对照
   （QuecPython `Pin.GPIO1..47` 经 app 47 项映射表→芯片 GPIO 号→OSLO `ql_gpio_*`/`ql_eint_*`；UART0/1/2、SPI0/1、
   I2C0 端口/物理脚/签名/结构体；RMII、UART0、boot strap 冲突与保留脚；1.8 V 1 kΩ 环回自测接线：
   GPIO28(脚1)→GPIO29(脚2)、UART1 脚63→66、SPI0 脚38→39、I2C 脚41/42+4.7 kΩ 上拉）

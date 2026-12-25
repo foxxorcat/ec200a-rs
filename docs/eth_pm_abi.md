@@ -1,7 +1,8 @@
 # 以太网 RMII/YT8512H、低功耗 pm/autosleep 与 Flash 安全区 ABI 调研（BETA0002 / BETA0905）
 
-> **只读 IDA 调研**：为下一步「RMII 接百兆 PHY 做低功耗摄像头转发 RTU」做硬件选型与固件路径核对。
-> 本轮**没有改任何代码、没有新增 FFI、没有改归档**；FFI 落盘留到硬件方案确定后单独提交。
+> **状态**：低功耗 pm 与 Flash 文件 API（FS_U/FS_B）已落盘为 FFI（`crates/ec200a-sys/src/addr.rs` +
+> `ffi.rs`）与 HAL（`ec200a_hal` 的 `periph` feature：`pm`/`fs`），并由 `apps/periph_demo` 验证；
+> **以太网 RMII/PHY 仍未接 FFI**（等硬件方案确定）。归档只读，未做任何修改。
 >
 > * 底座：**BETA0002 / BETA0905**（FBF `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_fbf.bin` = 9,534,100 B）；
 >   平台 ASR1803S / ARMv7-R。
@@ -9,6 +10,8 @@
 >   + 镜像字节解析 + BLF/FBF 表项。IDA 副本：`tools/scratch/eth_ida/{app.dec, oslo_p2..p5.bin}`；
 >   脚本/原始输出：`tools/scratch/eth_eth_*.py|out.txt`、`eth_pm_*`、`eth_flash_*`；
 >   证据汇总（草稿）：`tools/scratch/eth_eth_findings.md`、`eth_pm_findings.md`、`eth_flash_findings.md`。
+>   ABI 复核（`ql_fopen` 家族 / SPI-I2C release / PM / GPIO-EINT-UART）：IDA 副本 `tools/scratch/abi_ida/`，
+>   脚本/输出 `tools/scratch/abi_verify_*.py|out.txt`，汇总 `tools/scratch/abi_verify_findings.md`。
 > * 地址约定：除非特别注明，给**代码偶地址**；Thumb 函数指针 = 偶地址 `| 1`（`docs/oslo_exports.csv` 的 `fn` 即奇地址）。
 >   OSLO 段基址：p2=`0x06570000`（lwIP）、p3=`0x06720000`（EMAC/PHY 驱动 + 文件系统/Flash 底层）、
 >   p4=`0x069F0000`（`ql_*`/`yt8512h_*` 胶水）、p5=`0x06B02F58`（数据/BSS）；APP=`0x07330000`。
@@ -330,28 +333,36 @@ L4 代理**；若 RTU 需要按端口做应用层代理/过滤（例如只允许
 | 地址 | 名称 | 签名 | 语义/返回 | 级别 |
 |---|---|---|---|---|
 | `0x06AB625E` | `ql_autosleep_enable` | `BOOL f(u32 enable)` | 读/写 `quec_sleep_condition_bit`(u16@`0x6B37EBA`) **bit3**；值变化时投递 sleep 队列消息；返回 1=失败、0=成功/无动作；**不是电源开关** | [核] |
-| `0x06AB6440` | `ql_autosleep_enable_safty` | `BOOL f(u32 enable)` | `*(u8*)0x6BDF3A4=(enable!=0)` 后调 `sub_6AB628C` 求值（内部 wakelock 表）；返回求值结果 | [核] |
-| `0x06AB634C` | `ql_sleep_flags_create` | `int f(void **out, u32 key)` | 建 24 B 节点（malloc `0x68092C2`）插环+`count++`；`*out=node`；按 `*out` 值查重（命中返回 0 不新建）；`out==NULL` 静默失败；返回 0(成功)/2(magic 错)等 | [核] |
-| `0x06AB63A2` | `ql_sleep_flags_set` | `int f(void *hdr, u32 mask, u32 mode)` | magic 校验；`sub_6AB6300`：`refcnt++`；**`mode=2` 仅增 refcnt 不改 flags**；`mode&2==0`（如 `0`）→ `flags \|= mask`（置位=阻止休眠）；`mode&2!=0` 且 mode≠2 → `flags &= mask`；再求值；错误码 0/1(NULL)/2(magic/mode) | [核] |
-| `0x06AB63E2` | `ql_sleep_flags_group_delete` | `int f(void *hdr)` | magic 校验→摘环、`count--`、free；magic 错返回 2 | [核] |
+| `0x06AB6440` | `ql_autosleep_enable_safty` | `int f(u32 enable)` | 写 `*(u8*)0x6BDF3A4=(enable!=0)` 后调 `sub_6AB628C` 求值（safty=0→`ql_autosleep_enable(0)`；safty≠0 且表空/无 `flags!=0` 节点→`enable(1)`；有节点 `flags!=0`→`enable(0)`）；**返回 `ql_autosleep_enable` 的结果：0=成功、1=失败**（`sub_6AB625E` 失败返回 1） | [核] |
+| `0x06AB634C` | `ql_sleep_flags_create` | `int f(void **out, u32 key)` | 成功 0 且 `*out=node`；`out==NULL` → **1**（仍先 malloc 24 B，泄漏）；`sub_6AB62C8(node,key)` 求值失败 → **1**。节点 24 B：`+0 key`、`+4 magic 0x514C504F`、`+8 next`、`+12 prev`、`+16 flags`、`+20 refcnt`；**不按 `*out` 查重**（环遍历 `CMP R5,R1` 比较的是常量 0 与节点指针，正常恒不命中）→ 每次调用都新建节点，重复 create 同一 `out` 会覆盖 `*out` 并泄漏旧节点（旧节点仍在环上、`count` 只增） | [核] |
+| `0x06AB63A2` | `ql_sleep_flags_set` | `int f(void *hdr, u32 mask, u32 mode)` | `hdr==NULL`→1；**`mode∉{0,2}`→1**（只接受 0 和 2）；`hdr+4 != 0x514C504F`→2；否则 `sub_6AB6300`：`refcnt(hdr+20)++`；**`mode==0` → `flags(hdr+16) \|= mask`（置位=阻止休眠）；`mode==2` → `flags &= mask`（清位=放行）**；再 `sub_6AB628C` 求值并返回结果（0 正常 / 1 求值失败） | [核] |
+| `0x06AB63E2` | `ql_sleep_flags_group_delete` | `int f(void *hdr)` | `hdr==NULL`→0（空操作）；`hdr+4 != magic`→**2**；否则摘环、`count--`、free 并返回求值结果（0 正常 / 1 失败） | [核] |
 | `0x06AB6450` | `ql_power_down` | `void f(u32 mode)`（noreturn） | mode==0 直接掉电；mode!=0 先 AT CFUN0 + 1 s 再掉电（`0x683FE14`）；不可返回 | [核] |
 | `0x06AB64A2` | `ql_power_reset` | `void f(void)`（noreturn） | 停外设/延时 ~1 s 后复位；不可返回 | [核] |
 | `0x06AB64EC` | `ql_get_powerup_reason` | `u32 f(void)` | 读 `0x6B215C8/C9/CA` 拼位 | [核] |
 | `0x06AB655E` | `ql_get_powerdown_reason` | `u32 f(void)` | 读掉电原因寄存器/变量 | [核] |
 | `0x06AB65C4` | `ql_set_AXI_in_idle` | `void f(u32 v)` | `*(u8*)0x6B32CC7=v`（唯一写者） | [核] |
 | `0x06AB6340` | 内部 `sub_6AB6340` | `int f(void)` | 启动时清 wakelock 表 + 建 mutex（`quecMain` 调用） | [核] |
-| `0x06ADA96E` | `ql_usb_get_connect_state` | `int f(void)` | thunk→`0x69F5A0E`：懒建 mutex，读 `0x6B37E68+0x10`；失败 -1 | [核] |
-| `0x06ADA974` | `ql_usbdect_register_cb` | `int f(cb)` | thunk→`0x69F5A42`：`+0x0C` 非 0 或 cb==0 → -1；**只允许 1 个回调** | [核] |
-| `0x06ADA978` | `ql_usbdect_unregister_cb` | `void f(void)` | `+0x0C=0` | [核] |
+| `0x06ADA96E` | `ql_usb_get_connect_state` | `int f(void)` | thunk→`0x69F5A0E`：懒建 mutex `0x6B37E7C`（失败打 `"[USB Detect2]create mutex failed."` 返回 **-1**），读 `0x6B37E78`；**0=未连接 / 1=已连接**（setter `sub_69F64D0` 的 p3 调用点 `0x067CF72A`/`0x067CF778` 分别传 1/0） | [核] |
+| `0x06ADA974` | `ql_usbdect_register_cb` | `int f(int (*cb)(int state))` | thunk→`0x69F5A42`：槽 `0x6B37E74` 非 0 或 `cb==NULL` → **-1**；否则存槽 → **0**；**只允许 1 个回调**；回调 `int cb(int state)`（setter `return slot(state)` 透传返回值） | [核] |
+| `0x06ADA978` | `ql_usbdect_unregister_cb` | `int f(void)` | thunk→`0x69F5A56`：`0x6B37E74=0`；返回 **0** | [核] |
 | `0x06A5465A` | `ql_eint_enable_wakeup` | `int f(u32 gpio, u32 flag)` | `gpio>=0x81`→日志+-1；否则 `0x6765A20(gpio)`+`0x676582A(gpio,flag)`；返回 0 | [核] |
-| `0x06A5468A` | `ql_eint_disable_wakeup` | `int f(u32 gpio)` | 同上型 | [核] |
+| `0x06A5468A` | `ql_eint_disable_wakeup` | `int f(u32 gpio)` | `gpio<0x81` → `0x6765A20(gpio)`+`0x676599C(gpio,3)`、返回 **0**；`gpio>=0x81` → 日志 + **-1** | [核] |
 | `0x06ADA2F6/364/390` | `ql_machine_wdt_init/feed/stop` | `int f(u32 en)`/`int f(void)`/`int f(void)` | 看门狗初始化/喂狗/停止 | [核] |
 | `0x06AB659C` | `ql_get_battery_vol` | `u32 f(void)` | 电池电压 mv（`(6450*ADC(104))>>12`） | [核] |
 
 > `ql_autosleep_enable`（0x06AB625E）与 `ql_sleep_flags_*` 的导出是**直接可调**的；`wakelock_*`/`create_wakelock`
 > **不是 OSLO 导出**（那是 app `pm` 模块的 32 槽表封装，见 §6.2），纯 Rust 不应也无法直接调用。
-> `ql_sleep_flags_create` 的节点由 OSLO 堆分配（`0x68092C2`），Rust 只需保存返回的句柄指针；跨线程调用注意
-> OSLO 内部 mutex [推]。
+> `ql_sleep_flags_create` 的节点由 OSLO 堆分配（`0x68092C2`），Rust 只需保存 `*out` 拿到的句柄指针（`set/delete`
+> 的 `hdr` 就是它，不是 `&out`）；四个 `ql_sleep_flags_*`/`ql_autosleep_enable_safty` 都先取 OSLO 内部 mutex
+> `0x6BDF3B4`（`sub_6AB624A`/`sub_6AB6256`）再操作环表 [核]。
+>
+> **外设 release 缺口**：OSLO 导出表 474 项里**没有** `ql_spi_release`/`ql_spi_close`/`ql_spi_deinit`/
+> `ql_i2c_release`/`ql_i2c_close`/`ql_i2c_deinit`（名哈希扫描无条目、p0..p5 无对应字符串；
+> SPI 导出只有 `ql_spi_init/write/read/write_read`，I2C 只有 `ql_i2c_init/write/read/write_ext/read_ext_delay`；
+> 带 `deinit` 的只有 `ql_gpio_deinit`/`ql_adc_deinit`）。app 的 `SPI.close()`（`0x735D158`→`0x73922B0`）与
+> `I2C.close()`（`0x735D310`）也只做表查找、不调 OSLO。因此 HAL 的 `release()` 只能是**软件状态复位**
+> （清句柄/标记未初始化），需要重新使用时再调一次对应 `ql_*_init`；不能声称释放了 OSLO 内部资源。
 
 ### 6.2 三套“休眠/持锁”机制（不要混）
 
@@ -379,10 +390,10 @@ L4 代理**；若 RTU 需要按端口做应用层代理/过滤（例如只允许
 ql_autosleep_enable_safty(1);         // 表空 -> 求值为 enable(1)（清 condition bit3 + 通知）
 /* 业务期间压住休眠（转发/传输时）： */
 let h = ql_sleep_flags_create(&mut hdr, KEY);   // 0=成功
-ql_sleep_flags_set(hdr, MASK, 0);              // flags |= MASK（阻止休眠；safty=1 时生效）
+ql_sleep_flags_set(hdr, MASK, 0);              // flags |= MASK（置位=阻止休眠；safty=1 时生效）
 ... 业务 ...
-ql_sleep_flags_set(hdr, MASK, 2);              // 仅 refcnt/刷新
-ql_sleep_flags_group_delete(hdr);              // 释放
+ql_sleep_flags_set(hdr, MASK, 2);              // flags &= MASK（清位=放行）；mode 只接受 0/2
+ql_sleep_flags_group_delete(hdr);              // 摘环 + free（hdr==NULL 为 0 空操作）
 /* 观测 USB： */
 ql_usb_get_connect_state();  ql_usbdect_register_cb(cb);
 /* 电源/看门狗： */
@@ -428,13 +439,46 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
 | superblock | `block_size=0x1000`、`block_count=176`、magic `"littlefs"` @+0x28 | `block_size=0x1000`、`block_count=112`、magic `"littlefs"` |
 | 裸擦保护 | **无**（`sub_67E757E` 不保护）→ 误擦即毁 | 有（OSLO 拒绝） |
 
-* 访问 API（`ql_fopen` 家族，均在 `\softutil\softutil\src\FatwkSysWrapper.c` → `FDI_*` → littlefs）：
-  `u16 ql_fopen(path, mode)`（0=失败，**最多 8 个句柄**；mode 必须含 `b`；mode[0]∈{r,w,a,q}+`+`）、
-  `ql_fclose(u16)`、`ql_fread(buf,size,n,fp)`、`ql_fwrite(buf,size,n,fp)`（**返回元素数，不是字节数**；
-  `size=1` 时即字节数）、`ql_fseek(fp, off, whence)`、`ql_stat(path, st)`（`st[1]`=size）、
-  `ql_remove(path)`、`ql_rename(from, to)`。
-* 路径用**裸相对路径**（如 `"ec200a/cfg.bin"`）；OSLO 全镜像无 `"U:/"`/`"B:/"` 盘符；littlefs 挂载点由 FDI 层持有；
-  子目录/`name_max` 行为需上板验证 [未]。
+* 访问 API（`ql_fopen` 家族 8 个）：p4 导出全是 4 B `b.w` thunk，真身在 p3 `\softutil\softutil\src\FatwkSysWrapper.c`
+  （`FDI_*`）→ `sub_67Exxxx`（FDI 层：FAT 风格 dirent/attrib/sector/cluster 元数据）：
+
+  ```c
+  /* p4 thunk → p3 真身（代码偶地址） */
+  u16 ql_fopen (const char *path, const char *mode);              /* 0x06AD9BE0 → 0x06809A5C */
+  int ql_fclose(u16 fp);                                          /* 0x06AD9BE4 → 0x06809C10 */
+  int ql_fread (void *buf, u32 size, u32 count, u16 fp);          /* 0x06AD9BE8 → 0x06809E66 */
+  int ql_fwrite(const void *buf, u32 size, u32 count, u16 fp);    /* 0x06AD9BEC → 0x0680A010 */
+  int ql_fseek (u16 fp, s32 offset, int whence);                  /* 0x06AD9BF0 → 0x0680A3D4 */
+  int ql_remove(const char *path);                                /* 0x06AD9BF4 → 0x0680A962 */
+  int ql_rename(const char *from, const char *to);                /* 0x06AD9BF8 → 0x0680AA4A */
+  int ql_stat  (const char *path, u32 st[3]);                     /* 0x06AD9BFC → 0x0680AB32 */
+  ```
+
+  **返回**：`ql_fopen` 成功 `(u16)(hFileID+1)` ∈ 1..8、失败 0；`ql_fclose`/`ql_remove`/`ql_rename` 0 成功、-1 失败；
+  `ql_fread`/`ql_fwrite` **返回元素数**（字节数 / size；失败 0；`size==0` 的 write 直接 0）；`ql_fseek` **0 成功 /
+  -1 失败、不返回新位置**；`ql_stat` 0 成功 / <0 错误（未挂载 -18）。
+* 句柄：FD 表 `0x6CA1A30`，44 B/项 × **8 项**（`NextFreeHandle` `0x067E31F8` 扫 0..7，满 → -12）；`ql_fopen` 返回
+  `idx+1` ∈ 1..8，0 恒为失败；其余调用的 `fp` 是 u16，内部取 `(u16)(fp-1)`。
+* `ql_fopen` mode：`len ∈ {2,3}`；**`mode[1] ∈ {'b','B'}`（必须）**；`mode[0] ∈ {r,w,a,q,R,W,A,Q}`；`mode[2] ∈ {'+','\0'}`。
+  合法写法只有 `rb/wb/ab/qb` 与 `rb+/wb+/ab+/qb+`（`"r+b"`/`"r+"` 非法）；内部 flag：`r`=1、`r+`=2、`w`/`w+`=82、
+  `a`/`a+`=26、`q`/`q+`=18。
+* 路径：**根目录扁平名，不含 `/`、`\`**（`"ec200a/cfg.bin"` 会被拒）。`sub_68099EE` 只改写 `www\`/`WWW\` 前缀
+  （`www\a\b` → `www_a_b`，`\`→`_`；特例 `Settings_preferences.xml`）；`ql_fopen` 再用 `sub_680999C` 校验：
+  非空、`strlen ≤ 0x80`、且不含 `? * \ /`（`0x06809CF8` 的 `"?*\\/"`；首字符为分隔符时先跳过）。因 128 B 缓冲
+  先 strcpy 后校验 → 路径请 ≤127 字符。OSLO 全镜像无 `"U:/"`/`"B:/"` 盘符；`ql_stat` 只做 `www\` 归一化不跑校验；
+  `ql_remove`/`ql_rename` 两者都不做。
+* `ql_fseek` whence = 0/1/2 = SET/CUR/END；内部位置 = `off+4` / `off+cur` / `off+4+size`（FDI 文件前有 4 B 前缀），
+  允许范围 `0..size`；错误位 6。
+* `ql_stat` 输出 **12 B**：`st[0]`=attrib（`0x10`=目录、`0x20`=归档/普通文件）、`st[1]`=**st_size（字节）**、
+  `st[2]`=time（dirent `+0x0C/+0x10/+0x14` 的 dword 直读）；`out` 不能传 NULL，只写这 12 B。
+* **没有 `ql_ftell`**：474 项导出表名哈希扫描 `ql_ftell/ql_tell/ql_fgetpos/ql_fstat/ql_fsize/ql_stat_size` 全无条目；
+  p0..p5 无 `"ftell"` 字符串；`ql_symbols.csv` 也无。**且 `ql_fseek(fp,0,SEEK_CUR)` 成功只返回 0，不能当 ftell**。
+  替代：大小用 `ql_stat` 的 `st[1]`；当前位置只能 Rust 自己记账（累计 `ql_fread`/`ql_fwrite` 返回值×size，seek 后按
+  offset 重置）——或读内部 FD 表（`0x6CA1A30+44*(fp-1)+0x20` 绝对位置含 4 B 前缀、`+0x24` 大小，[推] 非导出）。
+* app 侧现状：app 的 `ql_*` 懒绑定表 FS 家族只有 `ql_fopen`/`ql_fclose`/`ql_fwrite`（无 `ql_fread/ql_fseek/ql_stat/ql_remove/ql_rename`）；
+  app 自带 littlefs（`littlefs/lfs1.c`）与 `seek`/`tell` qstr → MicroPython 文件对象不走 OSLO `ql_fopen` 家族 [推]。
+* FDI 层用 FAT 风格元数据（dirent attrib/StartCluster/sector），OSLO p0..p5 无 `littlefs` 字符串（app 段才有）；
+  `ql_fopen` 与 FS_U littlefs 卷是否同一卷 **未证实 [未]**，不要默认它必然落到 FS_U。
 * `ql_fat_*` 22 个 = **FatFs over SDIO/SD**（`FAT_MountSD`）；`ql_fat_device_type_switch` = SD 卡拔插重初始化；
   与 FS_U/FS_B 无关。
 * `quectel_nv_fat_*` = NVM 文件 API（`file_is_exist` `0x06A62078`、`write_file` `0x06A6208A`、`read_file` `0x06A622E2`、
@@ -502,9 +546,9 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
 | `0xF60000..0xF6FFFF`、`0xF80000..0xFBFFFF` | OSLO 分区尾段/记账窗口 |
 
 **唯一推荐**：规则配置/断网缓存全部走 **FS_U 上的 littlefs 文件**（`ql_fopen` 家族或 `quectel_nv_fat_*`）。
-示例（掉电安全）：
-`ql_fopen("ec200a/cfg.tmp","wb")` → `ql_fwrite(buf,1,len,fp)`（检查返回 == len）→ `ql_fclose(fp)`（close 才 flush）→
-`ql_remove("ec200a/cfg.bin")` → `ql_rename("ec200a/cfg.tmp", "ec200a/cfg.bin")`；上电 `ql_stat` 存在性/大小校验；
+示例（掉电安全，文件名用**扁平名**，`ql_fopen` 不接受 `/`）：
+`ql_fopen("eth_cfg.tmp","wb")` → `ql_fwrite(buf,1,len,fp)`（检查返回 == len）→ `ql_fclose(fp)`（close 才 flush）→
+`ql_remove("eth_cfg.bin")` → `ql_rename("eth_cfg.tmp", "eth_cfg.bin")`；上电 `ql_stat` 存在性/大小校验（`st[1]`=size）；
 可加 CRC32（复用 `quectel_nv_fat_*` 的 16 B 头格式）。**禁止** `ql_norflash_do_erase/write` 指向
 `0x670000..0x790000` 或 `0x8F0000..0xE70000` 或任何上表区间。
 
@@ -545,8 +589,9 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
 7. `[0x6B51BD4]` 镜像初值 = 7 的语义（autosleep 状态标志）[未]。
 8. `condition bit3`（`ql_autosleep_enable` 目标）在 quec/DRX 引擎之外的消费点未定位；bit3 与 DRX 的合并关系 [未]。
 9. 原厂 usb-detect 回调（`0x69F5A42` 注册的 `+0x0C`）实际调用点、USB 唤醒 EINT 编号/flag 语义 [未]。
-10. 9 个保留数据页的实际内容（NVM/校准？）需实机 dump；littlefs `name_max`/子目录创建行为需实机测 [未]。
+10. 9 个保留数据页的实际内容（NVM/校准？）需实机 dump；FS 文件 `name_max` 需实机测（`ql_fopen` 路径已确认只接受无分隔符的扁平名）[未]。
 11. `Quec_FlashEraseRecord` 的 `X`↔块号换算关系、描述表 `+0x08/+0x0C` 字段语义 [未]。
+12. `ql_fopen`（FDI 层，FAT 风格 dirent/attrib/cluster 元数据）与 FS_U littlefs 卷**是否同一卷**未证实：OSLO p0..p5 无 `littlefs` 字符串（app 段才有），`ql_fopen` 的落盘目标与 `*.nvm` 归属需实机确认 [未]。
 
 ---
 
@@ -557,6 +602,7 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
 | 以太网/PHY | `eth_eth_findings.md` | `eth_eth_*.py`、`eth_eth_*.out.txt`（p2/p3/p4 扫描、PHY ID/ext-reg、netif、NAT、hw、PM 交叉）；外部参考 `_motorcomm.c` |
 | 低功耗 | `eth_pm_findings.md` | `eth_pm_s*.py`、`eth_pm_s*.out.txt` |
 | Flash | `eth_flash_findings.md` | `eth_flash_*.py`、`eth_flash_*.out.txt`（FBF/LFS/描述表/闸门/DFOTA/NVM） |
+| ABI 复核（FS/SPI-I2C release/PM/UART-GPIO） | `abi_verify_findings.md` | `abi_verify_*.py`、`abi_verify_*.out.txt`（导出表名哈希扫描、p3/p4 反编译反汇编、路径校验、FD 表/stat 布局、UART dcb/cb） |
 | 归档依据 | `../ec200a_fw/{REPORT.md,REPACK_FORENSICS.md,QL_SYMBOLS.md,modules_full.txt,docs/Quectel_EC200A系列_QuecOpen_硬件设计手册_V1.2-1.txt}` | 只读引用 |
 | 导出/符号表 | `docs/oslo_exports.csv`、`docs/ql_symbols.csv` | `yt8512h_*` 13 项、`low_power`/`flash_fs` 各接口 |
 

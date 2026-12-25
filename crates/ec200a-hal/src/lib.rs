@@ -7,20 +7,41 @@
 //! * [`os`]       — zero-allocation OS primitives (`Semaphore`, `Mutex`,
 //!                  `Queue`, `Task`, `block_on`, `systicks`) over OSLO's
 //!                  ThreadX / `ql_rtos_*` exports.
+//! * [`gpio`], [`uart`], [`spi`], [`i2c`], [`fs`], [`pm`] (feature `periph`) —
+//!                  on-chip peripherals, file access and low-power votes over
+//!                  the `ql_gpio_*` / `ql_eint_*` / `ql_uart_*` / `ql_spi_*` /
+//!                  `ql_i2c_*` / `ql_fopen` family / `ql_sleep_flags_*`
+//!                  exports; `embedded-hal` v1.0 + `embedded-io` traits,
+//!                  still zero-alloc.
 //! * [`net`] (feature `net`) — EC200A cellular management (`Modem`/`DataCall`,
 //!                  SIM/registration/PDP/IPv4+DNS) and lwIP sockets (blocking
 //!                  [`net::sync`] +, with feature `embassy`,
 //!                  [`net::async_io`]); zero-allocation, sync/async coexist.
 //!
 //! Everything here is a thin wrapper over `ec200a-sys` FFI (plus the optional
-//! `embedded-io`/`embedded-io-async` traits on feature `net`/`embassy`).  The
-//! crate is `#![no_std]`, zero-alloc and never declares a global allocator.
-//! See `docs/usb_port3.md`, `docs/boot_abi.md` and `docs/net_abi.md`.
+//! `embedded-io`/`embedded-hal`/`embedded-io-async` traits on feature
+//! `periph`/`net`/`embassy`).  The crate is `#![no_std]`, zero-alloc and never
+//! declares a global allocator.  See `docs/usb_port3.md`, `docs/boot_abi.md`,
+//! `docs/net_abi.md`, `docs/pinout_periph.md` and `docs/eth_pm_abi.md`.
 
 #![no_std]
 
 pub mod download;
+#[cfg(feature = "periph")]
+pub mod fs;
+#[cfg(feature = "periph")]
+pub mod gpio;
+#[cfg(feature = "periph")]
+pub mod i2c;
 #[cfg(feature = "net")]
 pub mod net;
 pub mod os;
+#[cfg(feature = "periph")]
+pub mod periph;
+#[cfg(feature = "periph")]
+pub mod pm;
 pub mod port3;
+#[cfg(feature = "periph")]
+pub mod spi;
+#[cfg(feature = "periph")]
+pub mod uart;

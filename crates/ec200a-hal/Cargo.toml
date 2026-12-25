@@ -7,6 +7,8 @@ description = "EC200A hardware-abstraction + zero-alloc OS/network layer: port 3
 
 [dependencies]
 ec200a-sys = { path = "../ec200a-sys" }
+# --- feature `periph`: on-chip peripheral traits (embedded-hal v1.0) + embedded-io ---
+embedded-hal = { version = "1.0", optional = true }
 # --- feature `net`: sync byte-stream traits + sockets (no_std, no alloc) ---
 embedded-io = { version = "0.7", optional = true }
 # --- feature `embassy`: async traits/timer for `net::async_io` (still no alloc) ---
@@ -17,6 +19,9 @@ embassy-time = { version = "0.5", optional = true }
 
 [features]
 default = []
+# On-chip peripherals + FS + PM (`ec200a_hal::{gpio,uart,spi,i2c,fs,pm}`):
+# embedded-hal v1.0 traits + embedded-io byte streams; still zero-alloc.
+periph = ["dep:embedded-hal", "dep:embedded-io"]
 # 4G cellular management + lwIP sockets (`ec200a_hal::net`), sync API.
 net = ["dep:embedded-io"]
 # embassy async sockets (`ec200a_hal::net::async_io` when `net` is also on).

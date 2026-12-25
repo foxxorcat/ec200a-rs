@@ -1,0 +1,71 @@
+//! Low-power / autosleep helpers over OSLO's internal wakelock table.
+//!
+//! * [`autosleep_enable`] — the supported `ql_autosleep_enable_safty` master
+//!   switch (writes the "safty" byte, then re-evaluates the wakelock table).
+//! * [`SleepLock`] — RAII vote: creates a node, sets its block flag
+//!   (`flags |= 1`), and on `Drop` clears the flag (`flags &= 0`) and deletes
+//!   the node.
+//! * [`usb_connected`] — `ql_usb_get_connect_state` (`0` detached / `1`
+//!   attached / `-1` mutex failure).
+//!
+//! The vendor APP's `pm.create_wakelock` 32-slot table is a separate app-side
+//! mechanism and is not reproduced here (`docs/eth_pm_abi.md` §6.2).
+
+use core::ptr::null_mut;
+
+use ec200a_sys::ffi;
+
+pub use crate::periph::Error;
+
+/// Enable (`true`) or disable (`false`) the OSLO autosleep master switch.
+/// `0` = success, `1` = failure.
+pub fn autosleep_enable(enable: bool) -> Result<(), Error> {
+    Error::check(unsafe { ffi::ql_autosleep_enable_safty(enable as u32) })
+}
+
+/// A wakelock vote that blocks autosleep while it is held.
+///
+/// `SleepLock::acquire(key)` creates a node and sets its flags (`flags |= 1`);
+/// dropping it clears the flags (`flags &= 0`) and deletes the node.  The
+/// evaluator blocks sleep while any node has non-zero flags.
+pub struct SleepLock {
+    node: *mut u8,
+}
+
+impl SleepLock {
+    /// Take a sleep-blocking vote tagged with `key`.
+    pub fn acquire(key: u32) -> Result<Self, Error> {
+        let mut node: *mut u8 = null_mut();
+        Error::check(unsafe { ffi::ql_sleep_flags_create(&mut node, key) })?;
+        if node.is_null() {
+            return Err(Error(-1));
+        }
+        let rc = unsafe { ffi::ql_sleep_flags_set(node, 1, 0) };
+        if rc != 0 {
+            let _ = unsafe { ffi::ql_sleep_flags_group_delete(node) };
+            return Err(Error(rc));
+        }
+        Ok(Self { node })
+    }
+}
+
+impl Drop for SleepLock {
+    fn drop(&mut self) {
+        unsafe {
+            // mode 2: `flags &= mask` — mask 0 clears the vote; then free.
+            let _ = ffi::ql_sleep_flags_set(self.node, 0, 2);
+            let _ = ffi::ql_sleep_flags_group_delete(self.node);
+        }
+    }
+}
+
+/// `true` while USB is attached (`ql_usb_get_connect_state() == 1`).
+pub fn usb_connected() -> bool {
+    unsafe { ffi::ql_usb_get_connect_state() == 1 }
+}
+
+/// Raw `ql_usb_get_connect_state()` value: `0` detached, `1` attached,
+/// `-1` mutex failure.
+pub fn usb_connect_state() -> i32 {
+    unsafe { ffi::ql_usb_get_connect_state() }
+}

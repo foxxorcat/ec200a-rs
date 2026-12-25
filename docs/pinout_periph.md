@@ -1,6 +1,8 @@
-# EC200A-CNHA 外设引脚与底层编号对照（只读调研）
+# EC200A-CNHA 外设引脚与底层编号对照
 
-> **状态**：只读调研（未改代码、未接 FFI）。固件底座 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905`；
+> **状态**：GPIO/ExtInt、UART、SPI、I2C 已落盘为 FFI（`crates/ec200a-sys/src/addr.rs` + `ffi.rs`）
+> 与 HAL（`ec200a_hal` 的 `periph` feature：`gpio`/`uart`/`spi`/`i2c`），并由 `apps/periph_demo` 验证。
+> 固件底座 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905`；
 > 物理脚以 Quectel QuecPython 官方 Pin 页 `EC200A/UC200A` 表为准，并用手册 Table 6 的专用外设脚、
 > 本机 `app.dec` 的 GPIO 映射表与 OSLO 反汇编交叉核对。分级：**[核]** = 反编译/字节 dump/官方文档原文直接确认；
 > **[推]** = 多条证据推断；**[未]** = 现有证据无法确认。

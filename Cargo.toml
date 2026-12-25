@@ -8,6 +8,7 @@ members = [
     "apps/embassy_demo",
     "apps/os_demo",
     "apps/net_demo",
+    "apps/periph_demo",
 ]
 
 [workspace.package]

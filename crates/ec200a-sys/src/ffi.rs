@@ -64,6 +64,49 @@ global_asm!(
     OSLO_THUMB_STUB ql_uart_read,              0x552B, 0x06A5   /* 0x06A5552B */
     OSLO_THUMB_STUB ql_uart_get_rx_data_len,   0x5639, 0x06A5   /* 0x06A55639 */
 
+    /* ---- on-chip peripherals (docs/pinout_periph.md) ----------------------- */
+    OSLO_THUMB_STUB ql_gpio_init,              0x3F89, 0x06A5   /* 0x06A53F89 */
+    OSLO_THUMB_STUB ql_gpio_deinit,            0x407B, 0x06A5   /* 0x06A5407B */
+    OSLO_THUMB_STUB ql_gpio_set_level,         0x409F, 0x06A5   /* 0x06A5409F */
+    OSLO_THUMB_STUB ql_gpio_get_level,         0x40D7, 0x06A5   /* 0x06A540D7 */
+    OSLO_THUMB_STUB ql_gpio_set_direction,     0x40FB, 0x06A5   /* 0x06A540FB */
+    OSLO_THUMB_STUB ql_gpio_get_direction,     0x412D, 0x06A5   /* 0x06A5412D */
+    OSLO_THUMB_STUB ql_gpio_set_pull,          0x4151, 0x06A5   /* 0x06A54151 */
+    OSLO_THUMB_STUB ql_gpio_get_pull,          0x4183, 0x06A5   /* 0x06A54183 */
+    OSLO_THUMB_STUB ql_eint_register,          0x41A9, 0x06A5   /* 0x06A541A9 */
+    OSLO_THUMB_STUB ql_eint_unregister,        0x435D, 0x06A5   /* 0x06A5435D */
+    OSLO_THUMB_STUB ql_eint_enable,            0x45F5, 0x06A5   /* 0x06A545F5 */
+    OSLO_THUMB_STUB ql_eint_disable,           0x4625, 0x06A5   /* 0x06A54625 */
+    OSLO_THUMB_STUB ql_eint_enable_wakeup,     0x465B, 0x06A5   /* 0x06A5465B */
+    OSLO_THUMB_STUB ql_eint_disable_wakeup,    0x468B, 0x06A5   /* 0x06A5468B */
+    OSLO_THUMB_STUB ql_check_pin_net_mode,     0x46B9, 0x06A5   /* 0x06A546B9 */
+    OSLO_THUMB_STUB ql_uart_close,             0x4D85, 0x06A5   /* 0x06A54D85 */
+    OSLO_THUMB_STUB ql_uart_set_dcbconfig,     0x4E73, 0x06A5   /* 0x06A54E73 */
+    OSLO_THUMB_STUB ql_uart_get_dcbconfig,     0x4F1D, 0x06A5   /* 0x06A54F1D */
+    OSLO_THUMB_STUB ql_uart_register_cb,       0x4E0F, 0x06A5   /* 0x06A54E0F */
+    OSLO_THUMB_STUB ql_spi_init,               0x9E75, 0x06AD   /* 0x06AD9E75 */
+    OSLO_THUMB_STUB ql_spi_write,              0x9EAD, 0x06AD   /* 0x06AD9EAD */
+    OSLO_THUMB_STUB ql_spi_read,               0x9F07, 0x06AD   /* 0x06AD9F07 */
+    OSLO_THUMB_STUB ql_spi_write_read,         0x9F67, 0x06AD   /* 0x06AD9F67 */
+    OSLO_THUMB_STUB ql_i2c_init,               0x953B, 0x06AD   /* 0x06AD953B */
+    OSLO_THUMB_STUB ql_i2c_write_ext,          0x999D, 0x06AD   /* 0x06AD999D */
+    OSLO_THUMB_STUB ql_i2c_read_ext_delay,     0x9A71, 0x06AD   /* 0x06AD9A71 */
+    OSLO_THUMB_STUB ql_fopen,                  0x9BE1, 0x06AD   /* 0x06AD9BE1 */
+    OSLO_THUMB_STUB ql_fclose,                 0x9BE5, 0x06AD   /* 0x06AD9BE5 */
+    OSLO_THUMB_STUB ql_fread,                  0x9BE9, 0x06AD   /* 0x06AD9BE9 */
+    OSLO_THUMB_STUB ql_fwrite,                 0x9BED, 0x06AD   /* 0x06AD9BED */
+    OSLO_THUMB_STUB ql_fseek,                  0x9BF1, 0x06AD   /* 0x06AD9BF1 */
+    OSLO_THUMB_STUB ql_remove,                 0x9BF5, 0x06AD   /* 0x06AD9BF5 */
+    OSLO_THUMB_STUB ql_rename,                 0x9BF9, 0x06AD   /* 0x06AD9BF9 */
+    OSLO_THUMB_STUB ql_stat,                   0x9BFD, 0x06AD   /* 0x06AD9BFD */
+    OSLO_THUMB_STUB ql_autosleep_enable_safty, 0x6441, 0x06AB   /* 0x06AB6441 */
+    OSLO_THUMB_STUB ql_sleep_flags_create,     0x634D, 0x06AB   /* 0x06AB634D */
+    OSLO_THUMB_STUB ql_sleep_flags_set,        0x63A3, 0x06AB   /* 0x06AB63A3 */
+    OSLO_THUMB_STUB ql_sleep_flags_group_delete, 0x63E3, 0x06AB /* 0x06AB63E3 */
+    OSLO_THUMB_STUB ql_usb_get_connect_state,  0xA971, 0x06AD   /* 0x06ADA971 */
+    OSLO_THUMB_STUB ql_usbdect_register_cb,    0xA975, 0x06AD   /* 0x06ADA975 */
+    OSLO_THUMB_STUB ql_usbdect_unregister_cb,  0xA979, 0x06AD   /* 0x06ADA979 */
+
     /* ---- 4G attach / PDP / lwIP socket API (docs/net_abi.md) ---------------- */
     /* `ql_*` live in OSLO p4 (base 0x069F0000), `lwip_*`/`netif_*` in p2 (base 0x06570000). */
     OSLO_THUMB_STUB ql_sim_get_card_status,    0x6209, 0x06A5   /* 0x06A56209 */
@@ -327,6 +370,217 @@ unsafe extern "C" {
 
     /// `int ql_uart_get_rx_data_len(u32 port)`
     pub fn ql_uart_get_rx_data_len(port: u32) -> i32;
+
+    // =========================================================================
+    // On-chip peripherals — GPIO/ExtInt, UART, SPI, I2C, FS_U files, PM
+    // Addresses/types verified in `docs/pinout_periph.md` and
+    // `docs/eth_pm_abi.md` (BETA0905).  All `pin` arguments are **chip GPIO
+    // numbers 0..=127**, never the QuecPython `Pin.GPIOx` index
+    // (`ec200a_hal::gpio::PinId` does that translation).
+    // =========================================================================
+
+    /// `int ql_gpio_init(int pin, int dir, int pull, int level)` — `dir` 0 = in,
+    /// 1 = out; `pull` 0 = none, 1 = up, 2 = down; `level` is driven only for
+    /// outputs.  `pin >= 0x80` fails with `-1` (inner `eint_cfg` returns -93).
+    pub fn ql_gpio_init(pin: u32, dir: u32, pull: u32, level: u32) -> i32;
+
+    /// `int ql_gpio_deinit(int pin)` — clears pad function/direction/pull.
+    pub fn ql_gpio_deinit(pin: u32) -> i32;
+
+    /// `int ql_gpio_set_level(int pin, int level)` — outputs only; an input pin
+    /// makes the driver return `-81`, which the adapter maps to `-1`.
+    pub fn ql_gpio_set_level(pin: u32, level: u32) -> i32;
+
+    /// `int ql_gpio_get_level(int pin, u8 *out)` — 0 ok, `-1` on a bad pin/NULL.
+    pub fn ql_gpio_get_level(pin: u32, out: *mut u8) -> i32;
+
+    /// `int ql_gpio_set_direction(int pin, int dir)` — 0 = in, 1 = out.
+    pub fn ql_gpio_set_direction(pin: u32, dir: u32) -> i32;
+
+    /// `int ql_gpio_get_direction(int pin, u8 *out)` — 0 = in, 1 = out.
+    pub fn ql_gpio_get_direction(pin: u32, out: *mut u8) -> i32;
+
+    /// `int ql_gpio_set_pull(int pin, int pull)` — 0/1/2.
+    pub fn ql_gpio_set_pull(pin: u32, pull: u32) -> i32;
+
+    /// `int ql_gpio_get_pull(int pin, u8 *out)`.
+    pub fn ql_gpio_get_pull(pin: u32, out: *mut u8) -> i32;
+
+    /// `int ql_eint_register(int pin, int trigger, int pull, void *irq_cb,
+    ///                       void *wu_cb)`
+    ///
+    /// `trigger`: 1 = rising, 2 = falling, 3 = both.  `irq_cb` is installed on
+    /// the normal GPIO IRQ (`"gpio_irq"`, priority 2) and `wu_cb` on the
+    /// wake-up dispatcher (`"gpio_wu_irq"`); pass NULL for the unused one.
+    /// The callbacks take no arguments (plain Thumb function pointers).
+    pub fn ql_eint_register(
+        pin: u32,
+        trigger: u32,
+        pull: u32,
+        irq_cb: *const (),
+        wu_cb: *const (),
+    ) -> i32;
+
+    /// `int ql_eint_unregister(int pin)`.
+    pub fn ql_eint_unregister(pin: u32) -> i32;
+
+    /// `int ql_eint_enable(int pin, int trigger)` — normal IRQ path; the pin
+    /// must be an input (`-91` otherwise).
+    pub fn ql_eint_enable(pin: u32, trigger: u32) -> i32;
+
+    /// `int ql_eint_disable(int pin)`.
+    pub fn ql_eint_disable(pin: u32) -> i32;
+
+    /// `int ql_eint_enable_wakeup(int pin, int trigger)` — wake-up path; this is
+    /// what the vendor APP uses for every ExtInt pin except `GPIO27`.
+    pub fn ql_eint_enable_wakeup(pin: u32, trigger: u32) -> i32;
+
+    /// `int ql_eint_disable_wakeup(int pin)`.
+    pub fn ql_eint_disable_wakeup(pin: u32) -> i32;
+
+    /// `void ql_check_pin_net_mode(int mode, int pin)` — only `pin == 123`
+    /// (QuecPython `GPIO5`) is affected: `mode != 0` releases the pin from
+    /// OSLO's LED task (`[0x6BDF087] = 1`), `0` hands it back.
+    pub fn ql_check_pin_net_mode(mode: u32, pin: u32);
+
+    /// `int ql_uart_close(u32 port)` — 0 on success, `-4` for `port >= 4`.
+    /// Frees the 4 KiB rings and clears the port context; port 0 re-enables
+    /// the debug log that `ql_uart_open(0, ..)` silenced.
+    pub fn ql_uart_close(port: u32) -> i32;
+
+    /// `int ql_uart_set_dcbconfig(u32 port, const u8 *dcb8)` — `dcb8` = 8 bytes:
+    /// `{u32 baud, u8 data_bits(0..3 = 5..8), u8 stop(0/1 = 1/2),
+    ///   u8 parity(0/1/2 = none/even/odd), u8 flow(0/1)}`.  `flow` is honoured
+    /// on port 2 only.  Returns 0, or -6/-7 (NULL/bad config).
+    pub fn ql_uart_set_dcbconfig(port: u32, dcb: *const u8) -> i32;
+
+    /// `void ql_uart_get_dcbconfig(u32 port, u8 *out8)` — same 8-byte layout.
+    pub fn ql_uart_get_dcbconfig(port: u32, out: *mut u8);
+
+    /// `int ql_uart_register_cb(u32 port, void *cb)` — stores an RX callback in
+    /// the port context (`ctx+4`).  Returns the context pointer (not 0/-1).
+    /// The callback is `void (*)(void)` — it takes **no** arguments.
+    pub fn ql_uart_register_cb(port: u32, cb: *const ()) -> i32;
+
+    /// `int ql_spi_init(u32 port, u32 mode, u32 clk)` — port 0 = SSP0, 2 = SSP1,
+    /// 1 = SSP2 (not bonded out); `mode` 0..3 (CPOL/CPHA), `clk` 7..=13 →
+    /// 812.5 kHz … 52 MHz.  Returns 0 or `-1` (bad port/mode/clk).
+    pub fn ql_spi_init(port: u32, mode: u32, clk: u32) -> i32;
+
+    /// `int ql_spi_write(u32 port, const u8 *buf, u32 len)` — blocking; 0 ok.
+    pub fn ql_spi_write(port: u32, buf: *const u8, len: u32) -> i32;
+
+    /// `int ql_spi_read(u32 port, u8 *buf, u32 len)` — blocking; 0 ok.
+    pub fn ql_spi_read(port: u32, buf: *mut u8, len: u32) -> i32;
+
+    /// `int ql_spi_write_read(u32 port, u8 *rx, const u8 *tx, u32 len)` —
+    /// full-duplex, blocking; 0 ok, `-1` for a bad port or NULL buffer.
+    pub fn ql_spi_write_read(port: u32, rx: *mut u8, tx: *const u8, len: u32) -> i32;
+
+    /// `int ql_i2c_init(u32 port, u32 mode)` — port 0 = TWSI0 (`0xD4011000`),
+    /// 1 = TWSI1 (`0xD4010800`, pins not bonded out on EC200A-CNHA); mode
+    /// 0 = standard, 1 = fast.
+    pub fn ql_i2c_init(port: u32, mode: u32) -> i32;
+
+    /// `int ql_i2c_write_ext(u32 port, u32 slave, const u8 *cmd, u32 cmdlen,
+    ///                       const u8 *data, u32 datalen)` — `slave` 7-bit.
+    pub fn ql_i2c_write_ext(
+        port: u32,
+        slave: u32,
+        cmd: *const u8,
+        cmdlen: u32,
+        data: *const u8,
+        datalen: u32,
+    ) -> i32;
+
+    /// `int ql_i2c_read_ext_delay(u32 port, u32 slave, const u8 *cmd,
+    ///                            u32 cmdlen, u8 *rbuf, u32 rdlen,
+    ///                            u32 delay_ms)`.
+    pub fn ql_i2c_read_ext_delay(
+        port: u32,
+        slave: u32,
+        cmd: *const u8,
+        cmdlen: u32,
+        rbuf: *mut u8,
+        rdlen: u32,
+        delay_ms: u32,
+    ) -> i32;
+
+    /// `int ql_fopen(const char *path, const char *mode)` — FS_U file API
+    /// (p4 thunk → p3 `FDI_fopen`; FAT-style metadata layer, see
+    /// `docs/eth_pm_abi.md` §7.2 — whether it lands on the FS_U littlefs volume
+    /// is **[未]**).
+    ///
+    /// `mode` length 2..=3, **second char must be `b`/`B`**, third optional
+    /// `+`: `"rb"`, `"wb"`, `"ab"`, `"qb"`, `"rb+"`, `"wb+"`, `"ab+"`, `"qb+"`.
+    /// `path`: a leading `/` or `\` is skipped; any other `/` `\` `?` `*` is
+    /// rejected → **flat root names only** (`"cfg.bin"`, ≤127 chars), no
+    /// directories.  Returns a 1-based handle `1..=8`, **0 on failure** (at most
+    /// 8 files open).
+    pub fn ql_fopen(path: *const u8, mode: *const u8) -> i32;
+
+    /// `int ql_fclose(u16 fp)` — 0 on success, `-1` for a bad handle.
+    pub fn ql_fclose(fp: u16) -> i32;
+
+    /// `int ql_fread(void *buf, u32 size, u32 count, u16 fp)` — returns the
+    /// number of **items** read (`bytes / size`, `0` at EOF, `< 0` on error).
+    /// Use `size = 1` to get a byte count.
+    pub fn ql_fread(buf: *mut u8, size: u32, count: u32, fp: u16) -> i32;
+
+    /// `int ql_fwrite(const void *buf, u32 size, u32 count, u16 fp)` — returns
+    /// the number of **items** written; `< 0` on error.  `size = 1` = bytes.
+    pub fn ql_fwrite(buf: *const u8, size: u32, count: u32, fp: u16) -> i32;
+
+    /// `int ql_fseek(u16 fp, i32 offset, i32 whence)` — `whence` 0/1/2 =
+    /// SET/CUR/END; returns 0 on success, `-1` on error (it does **not** return
+    /// the new position).  **There is no `ql_ftell`** — the size comes from
+    /// [`ql_stat`](ql_stat) (`st[1]`), and the position must be tracked by the
+    /// caller.
+    pub fn ql_fseek(fp: u16, offset: i32, whence: i32) -> i32;
+
+    /// `int ql_remove(const char *path)` — 0 on success, `-1` on failure.
+    pub fn ql_remove(path: *const u8) -> i32;
+
+    /// `int ql_rename(const char *from, const char *to)` — 0 ok, `-1` error.
+    pub fn ql_rename(from: *const u8, to: *const u8) -> i32;
+
+    /// `int ql_stat(const char *path, u32 st[3])` — writes 12 bytes:
+    /// `st[0]` attribute (`0x10` dir, `0x20` regular file), **`st[1]` size**,
+    /// `st[2]` time.  `st` must not be NULL.  Returns 0, or a negative error
+    /// (`-18` when the FS is not mounted, `-1` when the entry is missing).
+    pub fn ql_stat(path: *const u8, st: *mut u32) -> i32;
+
+    /// `int ql_autosleep_enable_safty(u32 enable)` — the supported autosleep
+    /// master switch (`0`/`1`); writes the "safty" byte and re-evaluates OSLO's
+    /// internal wakelock table.  Returns `0` = success, `1` = failure.
+    pub fn ql_autosleep_enable_safty(enable: u32) -> i32;
+
+    /// `int ql_sleep_flags_create(void **out, u32 key)` — creates one 24-byte
+    /// vote node and stores its handle in `*out`; 0 = success.  `out == NULL`
+    /// returns 1 (and leaks the node).  The node is `{key, 0x514C504F, next,
+    /// prev, flags, refcnt}`.
+    pub fn ql_sleep_flags_create(out: *mut *mut u8, key: u32) -> i32;
+
+    /// `int ql_sleep_flags_set(void *node, u32 mask, u32 mode)` — `mode == 0`
+    /// does `flags |= mask` (set bits = block sleep); **`mode == 2` does
+    /// `flags &= mask` (clear bits = release)**; any other mode returns 1;
+    /// `node == NULL` → 1, bad magic → 2.  Returns the evaluator result 0/1.
+    pub fn ql_sleep_flags_set(node: *mut u8, mask: u32, mode: u32) -> i32;
+
+    /// `int ql_sleep_flags_group_delete(void *node)` — unlinks, `count--`,
+    /// frees and re-evaluates.  `node == NULL` → 0 (no-op), bad magic → 2.
+    pub fn ql_sleep_flags_group_delete(node: *mut u8) -> i32;
+
+    /// `int ql_usb_get_connect_state(void)` — `0` = detached, `1` = attached,
+    /// `-1` = the internal mutex could not be created.
+    pub fn ql_usb_get_connect_state() -> i32;
+
+    /// `int ql_usbdect_register_cb(int (*cb)(int state))` — **one** callback
+    /// at a time; the slot is non-zero or `cb == NULL` → `-1`, success `0`.
+    pub fn ql_usbdect_register_cb(cb: *const ()) -> i32;
+
+    /// `int ql_usbdect_unregister_cb(void)` — clears the slot, returns 0.
+    pub fn ql_usbdect_unregister_cb() -> i32;
 
     /// `void cache_clean_invalidate(void)` — full I/D cache clean+invalidate.
     pub fn cache_clean_invalidate();

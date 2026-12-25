@@ -19,7 +19,7 @@
     Every step must PASS; any non-zero exit stops the build.
 
 .PARAMETER App
-    Application crate / binary name (bringup | embassy_demo | os_demo | net_demo).
+    Application crate / binary name (bringup | embassy_demo | os_demo | net_demo | periph_demo).
 
 .PARAMETER Python
     Python interpreter to use (default: $env:EC200A_PYTHON, then `python` on PATH,
@@ -29,10 +29,10 @@
     Skip step 7 (pure-BETA0002 round-trip pack + verify).
 
 .EXAMPLE
-    pwsh -File tools/build.ps1 -App bringup | embassy_demo | os_demo | net_demo
+    pwsh -File tools/build.ps1 -App bringup | embassy_demo | os_demo | net_demo | periph_demo
 #>
 param(
-    [ValidateSet('bringup', 'embassy_demo', 'os_demo', 'net_demo')]
+    [ValidateSet('bringup', 'embassy_demo', 'os_demo', 'net_demo', 'periph_demo')]
     [string]$App = 'bringup',
 
     [string]$Python = '',

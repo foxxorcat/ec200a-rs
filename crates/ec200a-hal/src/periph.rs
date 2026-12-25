@@ -1,0 +1,55 @@
+//! Shared error type for the on-chip peripheral / FS / PM wrappers
+//! (`gpio`, `uart`, `spi`, `i2c`, `fs`, `pm`).
+
+use core::fmt;
+
+/// Raw OSLO return code from a `ql_*` peripheral export: `0` = success,
+/// negative = failure (some calls also return a positive count or state).
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct Error(pub i32);
+
+impl Error {
+    /// Raw OSLO return code.
+    #[inline(always)]
+    pub const fn code(self) -> i32 {
+        self.0
+    }
+
+    /// `Ok(())` when `rc == 0`, else `Err(Error(rc))`.
+    #[inline(always)]
+    pub(crate) const fn check(rc: i32) -> Result<(), Error> {
+        if rc == 0 { Ok(()) } else { Err(Error(rc)) }
+    }
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "ql error {}", self.0)
+    }
+}
+
+impl core::error::Error for Error {}
+
+impl embedded_hal::digital::Error for Error {
+    fn kind(&self) -> embedded_hal::digital::ErrorKind {
+        embedded_hal::digital::ErrorKind::Other
+    }
+}
+
+impl embedded_hal::spi::Error for Error {
+    fn kind(&self) -> embedded_hal::spi::ErrorKind {
+        embedded_hal::spi::ErrorKind::Other
+    }
+}
+
+impl embedded_hal::i2c::Error for Error {
+    fn kind(&self) -> embedded_hal::i2c::ErrorKind {
+        embedded_hal::i2c::ErrorKind::Other
+    }
+}
+
+impl embedded_io::Error for Error {
+    fn kind(&self) -> embedded_io::ErrorKind {
+        embedded_io::ErrorKind::Other
+    }
+}
