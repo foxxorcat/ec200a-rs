@@ -100,7 +100,7 @@ apps/net_demo/        零分配 4G/lwIP 验证（SIM→驻网→显式拨号→I
                       后台 ThreadX 同步 worker + 主线程 embassy 心跳 + async reactor）
 tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 --app 专属断言）/
                       pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）
-docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
+docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md / pinout_periph.md /
                       oslo_exports.md / oslo_exports.csv / ql_symbols.csv
 vendor/               BETA0001 布局参考包 + BETA0002 源包（gitignore，本地必备）
 dist/                 构建产物（gitignore）
@@ -124,6 +124,10 @@ dist/                 构建产物（gitignore）
   `autosleep`=PHY sleep 位、4G↔LAN NAT 已内置）、低功耗 pm/autosleep/wakelock 与 USB 拔除→DRX 前提、
   Flash FS_U/FS_B littlefs 文件 API 与 `0x8F0000..0xE70000` 保留区/禁区；**PHY 选型结论：YT8522H 不能直换，
   优先 YT8512H(3.3 V)/YT8512B/SZ18201**
+* [`docs/pinout_periph.md`](docs/pinout_periph.md) — 只读调研（尚未接 FFI）：EC200A-CNHA 外设引脚与底层编号对照
+  （QuecPython `Pin.GPIO1..47` 经 app 47 项映射表→芯片 GPIO 号→OSLO `ql_gpio_*`/`ql_eint_*`；UART0/1/2、SPI0/1、
+  I2C0 端口/物理脚/签名/结构体；RMII、UART0、boot strap 冲突与保留脚；1.8 V 1 kΩ 环回自测接线：
+  GPIO28(脚1)→GPIO29(脚2)、UART1 脚63→66、SPI0 脚38→39、I2C 脚41/42+4.7 kΩ 上拉）
 * [`docs/oslo_exports.md`](docs/oslo_exports.md) + [`docs/oslo_exports.csv`](docs/oslo_exports.csv) —
   OSLO 导出表（474 静态项 + 1 预置项；439 项哈希核对恢复，35 项未恢复）与可用接口（网络/4G、
   外设、Flash/FS、RTOS、低功耗）及动态 resolver 用法

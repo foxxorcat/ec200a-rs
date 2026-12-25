@@ -1,0 +1,526 @@
+# EC200A-CNHA 外设引脚与底层编号对照（只读调研）
+
+> **状态**：只读调研（未改代码、未接 FFI）。固件底座 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905`；
+> 物理脚以 Quectel QuecPython 官方 Pin 页 `EC200A/UC200A` 表为准，并用手册 Table 6 的专用外设脚、
+> 本机 `app.dec` 的 GPIO 映射表与 OSLO 反汇编交叉核对。分级：**[核]** = 反编译/字节 dump/官方文档原文直接确认；
+> **[推]** = 多条证据推断；**[未]** = 现有证据无法确认。
+>
+> **来源**（网页抓取/核对日期 2026-12-25；归档只读）：
+> 1. QuecPython 文档：[machine.Pin（`#label_pinmap`：`EC200A/UC200A` 30 项与 `EC200A-V1` 29 项）](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/machine/machine.Pin.html#label_pinmap)、
+>    [machine.UART](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/machine/machine.UART.html)、
+>    [machine.SPI](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/machine/machine.SPI.html)、
+>    [machine.I2C](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/machine/machine.I2C.html)、
+>    [machine.ExtInt](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/machine/machine.ExtInt.html)
+>    （ExtInt 页只有 API 说明，无独立引脚表；引脚即 Pin 页的 GPIO 表）。
+> 2. 归档：`docs/Quectel_EC200A系列_QuecOpen_硬件设计手册_V1.2-1.txt`（Table 6 引脚描述、§4.4 PCM/I2C、
+>    §4.6 UART、§4.10 SPI、§4.11 RMII、USB_BOOT/RST_N 备注）；`docs/EC200UA_C4-P01系列开发板原理图.txt`
+>    （EC200U(A) 板；仅作 EVB 网络名参考）。
+> 3. 固件：`app.dec`（`machine` 模块表 `0x73D48C8`；`Pin` `0x73D2630`、`ExtInt` `0x73D1C1C`、`UART` `0x73D2E08`、
+>    `SPI` `0x73D1E0C`、`I2C` `0x73D1F20`；映射表 `0x073E7198`/`0x073E7020`/`0x73E7330`/`0x73E7F74`/`0x73E7310`）；
+>    OSLO p4/p3/p5（`ql_gpio_*`/`ql_eint_*`/`ql_uart_*`/`ql_spi_*`/`ql_i2c_*`，见 `docs/oslo_exports.csv`、
+>    `docs/ql_symbols.csv`）。
+> 4. 原始调研记录（gitignored）：`tools/scratch/pin_gpio_findings.md`、`tools/scratch/pin_bus_findings.md`、
+>    `tools/scratch/pin_web_tables.txt`。
+>
+> **编号体系（先分清 4 套）**：① 模块物理脚 1..144；② QuecPython 逻辑 GPIO 号 `Pin.GPIO1..47`（官方表只列
+> EC200A-CNHA 30 个有效脚）；③ 芯片 GPIO 号 0..127（OSLO `ql_gpio_*`/`ql_eint_*` 的 `pin` 参数、`pin_to_padreg`
+> 索引）；④ 手册 Table 6 的硬件 GPIO 名（`GPIO1..8`，只对应 8 个“GPIO 引脚”，与 QuecPython 编号**不同**）。
+> ②→③ 由 app 层 47 项映射表完成；③→① 固件不保存，物理脚号只能查官方 Pin 页/手册。
+
+---
+
+## 0. 结论速查
+
+| 主题 | 结论 |
+|---|---|
+| GPIO 编号 | `Pin.GPIO1..47` = 1..47；**不是直接透传**：app 先查 47 项表 `0x073E7198`（Pin）/`0x073E7020`（ExtInt，两表字节相同）→ **芯片 GPIO 号**（OSLO `pin`）。有效 31 个（官方 30 项 + `GPIO34`），invalid 16 个（表值 `0x80`）；`ExtInt` 与 `Pin` 同一编号空间（无差 1；`ExtInt.GPIO0` 无效）[核] |
+| OSLO 侧 | `ql_gpio_*`/`ql_eint_*` 的 `pin` = **芯片 GPIO 号**（`<0x80` 即 0..127；`0x80` 被内部 `-93` 拒绝），**不再二次查表**；`ql_gpio_init(pin,dir,pull,value)` 4 参；`ql_eint_register(pin,trigger,pull,irq_cb,wu_cb)`；app `Pin`/`ExtInt` 都经懒绑定 wrapper 调用 [核] |
+| UART | `ql_uart` port 0..3：**0 = UART0 调试**（TX 脚12/RX 脚11，`0xD4017000`；printf 输出；`ql_uart_open(0)` 会关 debug log）；**1 = UART1**（TX 脚63/RX 脚66，“BT PORT”）；**2 = UART2 主 UART/AT**（TX 脚67/RX 脚68，流控 RTS 脚65/CTS 脚64，DTR 脚66）；**3 = 虚拟 USB CDC**。app `machine.UART(UARTn,...)` 经表 `0x73E7330`（0→0,1→1,2→2,3→3）直通 [核] |
+| SPI | 硬件 SSP + DMA（非 bit-bang）。`ql_spi` port 0..2：port0=SSP0@`0xD401B000`（CS37/CLK40/MOSI38/MISO39）；port2=SSP1@`0xD401B800`（CS26/CLK27/MOSI25/MISO24）；port1=SSP2@`0xD401C000`（pad4-7，本机未引出，与 RMII pad 重叠）。**app `SPI0→ql0`、`SPI1→ql2`、`SPI2→ql1`**（表 `0x73E7F74` 0→0,1→2,2→1）；`SPI3` 失败 [核] |
+| I2C | `ql_i2c` 仅 port 0/1：I2C0=base `0xD4011000`，**SCL 脚41/SDA 脚42**；I2C1=base `0xD4010800`（pad10/11；本机 143/144=GRFC，**不可用**）。app `I2C0(0)→ql0`、字面量 `1→ql1`；`bus 2/3` 必 `i2c init fail`；无 `I2C1` 常量。**必须外部 1.8 V 上拉**（手册参考 4.7 kΩ×2 到 1.8 V）[核]/[推] |
+| 环回首选 | **GPIO**：`Pin.GPIO28`（脚1，输出）→1 kΩ→`Pin.GPIO29`（脚2，输入+ExtInt）；**UART**：`UART1` 脚63(TX)→1 kΩ→脚66(RX)；**SPI**：`SPI0` 脚38(MOSI)→1 kΩ→脚39(MISO)（CS37/CLK40）；**I2C**：脚41/42 + 4.7 kΩ×2 到 `VDD_EXT`(1.8 V)。全部 1.8 V 域 |
+| 必须避开 | RMII/RGMII 73–84、119–122；UART0 11/12；UART2 64–68；UART1 63/66（若用 UART1 环回）；SPI0 37–40；SPI1 24–27；I2C 41/42；USB 69–71；**USB_BOOT 115**（开机前禁上拉）；**RST_N 119**（开机成功前禁上拉）；PWRKEY 21、RESET_N 20；SIM 13–17；SD 23/28–34；状态 6/61；音频 123–126/140；WLAN 118/127/129–136；GRFC 143/144；RESERVED 18/43/47/55/113–114/116–117/128/137–138/141–142；VDD_EXT 7 |
+
+---
+
+## 1. 引脚表与编号体系
+
+### 1.1 官方 Pin 页表与型号判定
+
+QuecPython Pin 页 `#label_pinmap` 按模组分表：`EC200A/UC200A` 列 **30 个 GPIO**（`Pin.GPIO1..15,18,19,20,22,27,28,29,30,35,36,43,44,45,46,47`）；`EC200A-V1` 列 **29 个**（少 `GPIO36`/脚119，且 UART1/SPI1/I2C1 引脚不同）。本机 `EC200ACNHAR01A01M16`（EC200A-CNHA）采用 **`EC200A/UC200A` 表**：
+
+- 固件有效集合含 `GPIO36→芯片20`（官方 `EC200A/UC200A` 的 `GPIO36→脚119`）；V1 表无 GPIO36 [核：表/字节]。
+- 手册 V1.2 无 I2C1，143/144=GRFC2/GRFC1；V1 才把 I2C1 放 143/144 [核：手册]。
+- QuecPython UART 页型号注：`EC200ACN_LA`、`EC200AEU_V1HA`、`EC200AAU_V1HA`、`EC200ACN_V1DA` 的 UART1 引脚与其他型号不同；EC200A-CNHA 不在例外名单 → UART1 = 脚63/66 [核：网页]。
+- 结论：**物理脚号用 `EC200A/UC200A` 表**；`EC200A-V1` 的差异只列在 §1.4 供区分 [推，证据充分]。
+
+### 1.2 EC200A-CNHA 30 个有效 GPIO 全表
+
+列：QuecPython 逻辑号 → 物理脚 → 固件映射的芯片 GPIO 号（`app` 表值）→ 手册/EVB 复用说明 → 环回自测可用性。
+“手册硬件 GPIOx”指手册 Table 6 “GPIO 引脚”分类里的硬件命名（见 §1.3）。
+
+| QPY GPIO | 物理脚 | 芯片 GPIO | 复用/说明 | 自测可用性 |
+|---:|---:|---:|---|---|
+| GPIO1 | 27 | 25 | PCM_CLK；EC200A SPI1 CLK；EC200A-V1 UART1 RX | 避开（PCM/SPI1） |
+| GPIO2 | 26 | 26 | PCM_SYNC；SPI1 CS；V1 UART1 TX | 避开（PCM/SPI1） |
+| GPIO3 | 24 | 28 | PCM_DIN；SPI1 MISO | 避开（PCM/SPI1） |
+| GPIO4 | 25 | 27 | PCM_DOUT；SPI1 MOSI | 避开（PCM/SPI1） |
+| GPIO5 | 5 | 123 | 手册硬件 GPIO5；EVB `NET_MODE`；LED 任务默认驱动芯片 123（`Pin(GPIO5)` 初始化才由 `ql_check_pin_net_mode` 置 `0x6BDF087=1` 放手） | 可用但**不首选** |
+| GPIO6 | 135 | 21 | WLAN_WAKE | 避开（WLAN） |
+| GPIO7 | 136 | 22 | WLAN_EN；V1 SPI1 CS | 避开（WLAN） |
+| GPIO8 | 68 | 51 | MAIN_RXD（UART2 RX） | 避开（UART2） |
+| GPIO9 | 3 | 119 | 手册硬件 GPIO3；EVB `SLEEP_IND` | **可用**（备选） |
+| GPIO10 | 40 | 33 | SPI0 CLK | 避开（SPI0） |
+| GPIO11 | 37 | 34 | SPI0 CS | 避开（SPI0） |
+| GPIO12 | 38 | 36 | SPI0 MOSI/DOUT | 避开（SPI0） |
+| GPIO13 | 39 | 35 | SPI0 MISO/DIN | 避开（SPI0） |
+| GPIO14 | 67 | 52 | MAIN_TXD（UART2 TX） | 避开（UART2） |
+| GPIO15 | 13 | 19 | USIM_DET | 避开（SIM） |
+| GPIO18 | 65 | 31 | MAIN_RTS（UART2 流控） | 避开（UART2） |
+| GPIO19 | 64 | 32 | MAIN_CTS（UART2 流控） | 避开（UART2） |
+| GPIO20 | 139 | 99 | 手册硬件 GPIO8；EVB(EC200U) `BT_EN` | **可用**（EVB 注意） |
+| GPIO22 | 127 | 24 | WLAN_PWR_EN | 避开（WLAN） |
+| GPIO27 | 28 | 37 | SD_DATA3；**ExtInt 唯一走普通 IRQ 的 GPIO**（app 对其它 GPIO 走 wakeup 路径） | 避开（SD） |
+| GPIO28 | 1 | 117 | 手册硬件 GPIO1；EVB(EC200U) `WAKEUP_IN` | **首选（输出）** |
+| GPIO29 | 2 | 120 | 手册硬件 GPIO2；EVB(EC200U) `AP_READY` | **首选（输入 + ExtInt）** |
+| GPIO30 | 4 | 118 | 手册硬件 GPIO4；EVB(EC200U) `W_DISABLE#` | **可用**（备选） |
+| GPIO35 | 42 | 50 | I2C_SDA | 避开（I2C） |
+| GPIO36 | 119 | 20 | RGMII/RMII_RST_N；**开机成功前禁止上拉** | 避开（RMII/boot） |
+| GPIO43 | 62 | 23 | 手册硬件 GPIO6；EVB(EC200U) `MAIN_RI` | 可用（EVB 注意） |
+| GPIO44 | 63 | 54 | 手册硬件 GPIO7；UART1 TX；GNSS_TXD；EC200ACN_LA 不支持 | 避开（UART1） |
+| GPIO45 | 66 | 53 | UART1 RX；GNSS_RXD；EVB `MAIN_DTR` | 避开（UART1） |
+| GPIO46 | 6 | 126 | NET_STATUS（网络状态指示） | 避开（状态灯） |
+| GPIO47 | 23 | 43 | SD_DET | 避开（SD） |
+| （GPIO34） | —（官方表无） | 16 | 固件映射**有效**但官方 30 项无物理脚 | [未]/不推荐 |
+
+> 说明：上表“物理脚”列来自官方 Pin 页 `EC200A/UC200A` 表；“芯片 GPIO”列来自 `app.dec` 表
+> `0x073E7198` 字节 dump（31 个有效值互不重复）；“复用”列来自手册 Table 6、EVB 原理图与 Pin 页注。
+> 物理脚 1/2/3/4/5/62/63/139 即手册 Table 6 “GPIO 引脚”分类的 8 个专用 GPIO（硬件 `GPIO1..8`，VDD_EXT 1.8 V 域），
+> 对应 QuecPython 的 GPIO28/29/9/30/5/43/44/20 [核]。
+
+### 1.3 手册硬件 GPIO 名 vs QuecPython 编号（易混点）
+
+手册 Table 6 “GPIO 引脚”只列 8 个脚：`GPIO1=脚1`、`GPIO2=脚2`、`GPIO3=脚3`、`GPIO4=脚4`、`GPIO5=脚5`、
+`GPIO6=脚62`、`GPIO7=脚63`、`GPIO8=脚139`（VDD_EXT 1.8 V 域、不用则悬空）。这是**硬件/旧命名**，
+与 QuecPython Pin 页编号不同：同一批脚在 QuecPython 里是 `GPIO28/29/9/30/5/43/44/20`（上表可逐项对上）。
+因此：**写代码/查表一律用 QuecPython `Pin.GPIOx` 或芯片 GPIO 号，不要拿手册的 `GPIO1..8` 当 `Pin.GPIO1..8`**。
+手册其余 GPIO（如脚 27/26/24/25 的 PCM 脚、脚 64–68 的主 UART 脚等）以专用外设名出现，QuecPython 表给出其逻辑 GPIO 号 [核：手册 + 网页 + 映射表]。
+
+### 1.4 EC200A-V1 差异（本机不适用，供来料区分）
+
+| 项 | EC200A/UC200A（本机） | EC200A-V1 |
+|---|---|---|
+| GPIO 数 | 30（含 GPIO36→119） | 29（无 GPIO36） |
+| UART1 | TX 脚63 / RX 脚66 | TX 脚26 / RX 脚27 |
+| SPI1 | CS26/CLK27/MOSI25/MISO24 | CS136/CLK135/MOSI127/MISO62 |
+| I2C | 仅 I2C0（41/42） | I2C0（41/42）+ I2C1（143/144） |
+| 备注 | 手册 V1.2：143/144=GRFC | Pin 页 `EC200A-V1` 表 |
+
+---
+
+## 2. `machine.Pin` / `machine.ExtInt` → OSLO `ql_gpio_*` / `ql_eint_*`
+
+### 2.1 app 层 API 行为（`app.dec`）
+
+**`Pin(gpio, dir=-1, pull=-1, value=-1)`**（构造 `0x735D650`；`init` 实现 `0x735D59C`）[核]：
+- `gpio==0 || gpio>47` → 抛 `invalid pin`；默认值：`dir=1(OUT)`、`pull=0(PULL_DISABLE)`、`value=0`。
+- `init(dir=,pull=,value=)` 中 `-1` 表示不改；`dir>1`/`pull>2`/`value>1` 分别抛
+  `invalid pin dir/pull/value ...`；组 `{dir,pull,value}` 调 `0x738E3DC(gpio,cfg)` → 查表 → `ql_gpio_init(pin,dir,pull,value)`
+  → `ql_check_pin_net_mode(1,pin)`；失败抛 `GPIO initialization failed`。
+- 方法：`read()`→`ql_gpio_get_level(pin,&v)`；`write(v)`/`on()`/`off()`→`ql_gpio_set_level(pin,v)`；
+  `value(v)` 无参读/有参写；`set_dir(d)`→`ql_gpio_set_direction(pin,d)`；`get_dir()`→`ql_gpio_get_direction`；
+  `__del__`→`ql_gpio_deinit(pin)` + `ql_check_pin_net_mode(0,pin)`；`blink` 由软件定时翻转 [核]。
+- `Pin` 方法全部先查映射表 `0x738E3B8`（表 `0x073E7198`）；`pull` 只能通过 `init` 传入（app **未懒绑定**
+  `ql_gpio_set_pull/get_pull`）[核]。
+
+**`ExtInt(pin, mode, pull, callback, filter_time=0)`**（构造 `0x735CFA8`）[核]：
+- `pin>48` → 抛 `invalid pin value`；`mode>2` → `invalid mode value`；`pull>2` → `invalid pull value`；
+  `filter_time<0` → `invalid fliter time value`（原文拼写）；`filter_time>0` 建消抖定时器（表 `0x73EB2A4`）。
+- `mode`：`IRQ_RISING=0`、`IRQ_FALLING=1`、`IRQ_RISING_FALLING=2`；传给 OSLO 时 `trigger = mode+1`
+  （1=rising、2=falling、3=both）[核]。
+- 构造走**同一张映射表**（`0x738E238` 用 `0x073E7020`，与 Pin 表字节相同）→ `ql_eint_register(pin,trigger,pull,irq_cb,wu_cb)`；
+  查表失败/注册失败抛 `Interrupt initialization failed`。`ExtInt.GPIO0..47=0..47`，但表 key 只有 1..47 →
+  `ExtInt(GPIO0)` 与 `ExtInt(GPIO48)` 均失败；`>48` 先抛 `invalid pin value` [核]。
+- 方法：`enable()`/`disable()` → 按运行表 `0x746E3B4` 选择 `ql_eint_enable(pin, trigger)` 或
+  `ql_eint_enable_wakeup(pin, trigger)`（`trigger = mode+1`，1=上升/2=下降/3=双沿）；`read_level()`→`ql_gpio_get_level`；`read_count(is_reset)` 返回
+  `(上升计数, 下降计数)`（`0x73EB064+8*gpio`、`0x73EB068+8*gpio`）；`count_reset()` 清零；`line()` 返回 `gpio` [核]。
+- **中断路径差异**：app 对 **除 `GPIO27`（芯片 37）外的所有 GPIO** 走 `ql_eint_enable_wakeup` + `gpio_wu_irq`
+  回调；只有 `GPIO27` 走普通 `ql_eint_enable` + `gpio_irq`。回调经消息队列异步执行（[推]）。
+  直接用 OSLO FFI 时可用 `ql_eint_register(pin,trigger,pull,cb1,cb2)`，`trigger` 用 1/2/3 [核]/[推]。
+
+### 2.2 QuecPython GPIO → 芯片 GPIO 完整映射（47 项）
+
+表地址 `0x073E7198`（Pin）与 `0x073E7020`（ExtInt），字节完全相同：47×8 B `{u32 key, u32 value}`；
+`key=1..47`，`value=0x80(128)` 为 invalid 哨兵。有效 31 个，31 个 value 互不重复 [核：字节 dump]。
+
+| key | value | key | value | key | value | key | value |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 25 | 13 | 35 | 25 | 128 | 37 | 128 |
+| 2 | 26 | 14 | 52 | 26 | 128 | 38 | 128 |
+| 3 | 28 | 15 | 19 | 27 | 37 | 39 | 128 |
+| 4 | 27 | 16 | 128 | 28 | 117 | 40 | 128 |
+| 5 | 123 | 17 | 128 | 29 | 120 | 41 | 128 |
+| 6 | 21 | 18 | 31 | 30 | 118 | 42 | 128 |
+| 7 | 22 | 19 | 32 | 31 | 128 | 43 | 23 |
+| 8 | 51 | 20 | 99 | 32 | 128 | 44 | 54 |
+| 9 | 119 | 21 | 128 | 33 | 128 | 45 | 53 |
+| 10 | 33 | 22 | 24 | 34 | 16 | 46 | 126 |
+| 11 | 34 | 23 | 128 | 35 | 50 | 47 | 43 |
+| 12 | 36 | 24 | 128 | 36 | 20 | | |
+
+- **invalid（16 个，值 128）**：`16,17,21,23,24,25,26,31,32,33,37,38,39,40,41,42`。
+  `Pin(GPIOx)` 查表得 128 → `ql_gpio_init` 内部 `eint_cfg` 对 `>=0x80` 返回 `-93` → 抛
+  `GPIO initialization failed`；`ExtInt` 同理抛 `Interrupt initialization failed` [核]。
+- **有效（31 个）**：`1–15,18,19,20,22,27,28,29,30,34,35,36,43,44,45,46,47` = 官方 30 项 + **GPIO34**（→芯片 16）。
+  `GPIO34` 官方 Pin 页无物理脚、手册无对应 → **不推荐/不可飞线** [未]；`GPIO23` invalid 且官方表无 23，自洽 [核]。
+- 有效 value 集合（31 个互异）：`{16,19,20,21,22,23,24,25,26,27,28,31,32,33,34,35,36,37,43,50,51,52,53,54,99,117,118,119,120,123,126}`。
+
+### 2.3 OSLO 导出与语义
+
+OSLO 侧 `pin` = **芯片 GPIO 号**（0..127；`pin_to_padreg` 直接算 pad/MFPR 地址，如 `0xD401E0DC+4*pin` 等分组；
+RMII 日志 `TX D0(GPIO6) MFPR=0xD401E0F4` 可验证；**不二次查表**）[核]。
+
+| 导出名 | 入口（Thumb） | app wrapper | 签名（反编译） | 返回/语义 |
+|---|---|---|---|---|
+| `ql_gpio_init` | `0x06A53F89` | `0x7393858` | `int ql_gpio_init(int pin, int dir, int pull, int level)` | 0 / -1；`pin<0x80`；`dir=0` 先 `set_pull` 再置输入；`dir=1` 先置输出再 `set_level(level)`；随后写 pad 功能码（0x1040/41/42/43/45）+ `set_pull` [核] |
+| `ql_gpio_deinit` | `0x06A5407B` | `0x739389C` | `int ql_gpio_deinit(int pin)` | 0；清 pad 功能/方向/上下拉 [核] |
+| `ql_gpio_set_level` | `0x06A5409F` | `0x73938D0` | `int ql_gpio_set_level(int pin, int level)` | 0 / -1；**仅输出脚有效**（输入脚返回 -81 → app -1）[核] |
+| `ql_gpio_get_level` | `0x06A540D7` | `0x7393908` | `int ql_gpio_get_level(int pin, uint8_t *out)` | 0 / -1 [核] |
+| `ql_gpio_set_direction` | `0x06A540FB` | `0x7393940` | `int ql_gpio_set_direction(int pin, int dir)` | 0 / -1 [核] |
+| `ql_gpio_get_direction` | `0x06A5412D` | `0x7393978` | `int ql_gpio_get_direction(int pin, uint8_t *out)` | 0 / -1 [核] |
+| `ql_gpio_set_pull` | `0x06A54151` | （app 未绑定） | `int ql_gpio_set_pull(int pin, int pull)` | 0 / -1 [核] |
+| `ql_gpio_get_pull` | `0x06A54183` | （app 未绑定） | `int ql_gpio_get_pull(int pin, uint8_t *out)` | 0 / -1 [核] |
+| `ql_eint_register` | `0x06A541A9` | `0x73939B0` | `int ql_eint_register(int pin, int trigger, int pull, void *irq_cb, void *wu_cb)` | 0 / -1；`pin<0x80`；trigger 1=rising、2=falling、3=both [核] |
+| `ql_eint_unregister` | `0x06A5435D` | `0x73939FC` | `int ql_eint_unregister(int pin)` | 0 [核] |
+| `ql_eint_enable` | `0x06A545F5` | `0x7393A30` | `int ql_eint_enable(int pin, int trigger)` | 0 / -1 [核] |
+| `ql_eint_disable` | `0x06A54625` | `0x7393A68` | `int ql_eint_disable(int pin)` | 0 / -1 [核] |
+| `ql_eint_enable_wakeup` | `0x06A5465B` | `0x7393A9C` | `int ql_eint_enable_wakeup(int pin, int trigger)` | 0 / -1 [核] |
+| `ql_eint_disable_wakeup` | `0x06A5468B` | `0x7393AD4` | `int ql_eint_disable_wakeup(int pin)` | 0 / -1 [核] |
+| `ql_check_pin_net_mode` | `0x06A546B9` | `0x7393B08` | `void ql_check_pin_net_mode(int mode, int pin)` | 仅 `pin==123`（QPY GPIO5）生效 [核] |
+| `ql_netlight_enable` | `0x06A546BF` | `0x7393B3C` | `int ql_netlight_enable(int state)` | 写 NVM `net_status_cfg.nvm` [核] |
+
+- `ql_eint_register` 对若干芯片 GPIO（37..42、43、48、55–59、67/68、71–76、81–83、99、117–120、122–126 等）
+  有特殊分组处理（`0x06A541A8` 内部按 `pin` 判分支）[核]。
+- **GPIO5/脚5 特殊**：EVB 上叫 `NET_MODE`；OSLO LED 任务 `0x6AA846C` 默认 `quec_set_gpio_level(123,·)`
+  驱动它当网络灯；只有 `Pin(GPIO5)` 初始化时 `ql_check_pin_net_mode(1,123)` 置 `0x6BDF087=1` 才放手
+  （`__del__` 清 0）[核]。
+- 上下拉取值：`0=DISABLE`、`1=PU`、`2=PD`（app 与 OSLO 一致）[核]。
+
+---
+
+## 3. UART / SPI / I2C
+
+### 3.1 端口映射总表
+
+| QuecPython/app | app→ql | ql 端口 | 硬件 | base | pinmux（pad/脚） | 物理脚 | 说明 |
+|---|---|---|---|---|---|---|---|
+| `UART.UART0`(0) | 0→0 | `ql_uart` 0 | UART0（调试） | **0xD4017000** | pad29/30 → 脚11/12，mux=1 | RX 11 / TX 12 | `printf` 输出；`ql_uart_open(0)` 特判关 debug log，close 恢复；**勿环回** |
+| `UART.UART1`(1) | 1→1 | `ql_uart` 1 | UART1（“BT PORT”；手册称第三 UART“UART2”） | [未] | pad53/54 → 脚66/63，mux=1 | TX 63 / RX 66 | 无 RTS/CTS；与 GPIO44/45、GNSS 复用；**推荐环回** |
+| `UART.UART2`(2) | 2→2 | `ql_uart` 2 | UART2（主 UART/AT） | [未] | pad51/52 → 脚68/67；flow pad31/32 → 脚65/64，mux=1 | TX 67 / RX 68；RTS 65 / CTS 64；DTR 66 | 手册：用于数据传输和 AT 命令通信；**勿环回** |
+| `UART.UART3`(3) | 3→3 | `ql_uart` 3 | 虚拟 USB CDC | — | 无 | USB | 非物理 UART；`ql_uart_open(3)` 只分配 4 KB 缓冲 |
+| `SPI.SPI0`(0) | 0→0 | `ql_spi` 0 | SSP0 | **0xD401B000** | pad33–36（0x1081/0x9081） | CLK 40 / CS 37 / MISO 39 / MOSI 38 | **推荐环回** |
+| `SPI.SPI1`(1) | 1→2 | `ql_spi` 2 | SSP1 | **0xD401B800** | pad25–28（0x1082/0x9082） | CLK 27 / CS 26 / MOSI 25 / MISO 24 | 与 PCM/GPIO1–4 共用；备选 |
+| `SPI.SPI2`(2) | 2→1 | `ql_spi` 1 | SSP2 | **0xD401C000** | pad4–7 | 不在 Pin 表（本机未引出） | pad4–7 与 RMII pad 重叠 [推] |
+| `SPI.SPI3`(3) | — | — | — | — | — | — | `spi init fail` |
+| `I2C.I2C0`(0) | 0→0 | `ql_i2c` 0 | TWSI0 | **0xD4011000** | pad49/50 → 脚41/42，写 1 | SCL 41 / SDA 42 | OD；**必须外部 1.8 V 上拉** |
+| （字面量 1；无常量） | 1→1 | `ql_i2c` 1 | TWSI1 | **0xD4010800** | pad10/11 | 本机不可用（143/144=GRFC）[推] | `machine.I2C` 无 `I2C1` 常量 |
+| bus 2/3 | — | — | — | — | — | — | `i2c init fail` |
+
+> `UART0/1/2` 的 base：仅 UART0 由 `0x683D76C` 的 DLL/LCR/FCR 写入与 `0x69FB7F0` 字面量确认 = `0xD4017000`；
+> UART1/UART2 base 的 p3 驱动基址表（BSS `0x6C03C10`）初始化点未定位 → **[未]**。
+> `SPI` 端口顺序注意：`ql_spi_init` 的 port0/1/2 分别是 SSP0/SSP2/SSP1，app 表 `0x73E7F74` 把
+> `SPI0→ql0`、`SPI1→ql2`、`SPI2→ql1` 映射好 [核]。
+
+### 3.2 UART
+
+**app 层**（`machine.UART`，类型 `0x73D2E08`；构造 `0x735DF0C`，`init` `0x735DD9C`）[核]：
+- 形态 `UART(UARTn, baudrate, databits, parity, stopbits, flowctl)`；常量 `UART0..UART3 = 0..3`
+  （`UART4` 仅在网页列 STDOUT，本固件无该常量；app 构造允许 0..7，4..7 在 open 失败 → `UART(%d) init fail`）。
+- 默认：`baud=115200, databits=8, stopbits=1, parity=0, flowctl=0`；`databits` 5..8、`parity` 0/1/2、
+  `stopbits` 1/2、`flowctl` 0/1；支持波特率集合见 `pin_bus_findings.md`（含 300..921600、1M/1.842M/3.6864M/4.46875M）。
+- `flowctl` 仅对 `port2`（UART2）生效；`UART1` 传 1 只做引脚重映射、不开启流控（网页注）[核]。
+- `UART.GPIO1..47` 常量是 `control_485(gpio, level)` 的 RS485 方向脚（经逻辑 GPIO→芯片 GPIO 查表），
+  **不是** UART 引脚重映射 [核]。
+- 网页注：`uart0` 不建议使用；`UART2`/`UART1` 被初始化后“交互口”将无法使用，需 `close()` 或重启才恢复；
+  EC200A 带内置 GNSS 的型号占用 UART1（TX 26/RX 27）；`EC200ACN_LA` 等型号 UART1 引脚不同 [核：网页]。
+
+**OSLO `ql_uart_*`（p4，14 项）**[核]：
+
+| 名称 | 入口（Thumb） | 签名 | 返回/语义 |
+|---|---|---|---|
+| `ql_uart_open` | `0x06A54BE5` | `int ql_uart_open(u32 port, u32 baud, u32 flow)` | 0 成功；-2 已 open；-4 port≥4；-1 配置失败；-5 缓冲分配失败；port0 特判关 debug log |
+| `ql_uart_close` | `0x06A54D85` | `void ql_uart_close(u32 port)` | 释放缓冲/清 ctx；port0 恢复 debug log |
+| `ql_uart_set_dcbconfig` | `0x06A54E73` | `int ql_uart_set_dcbconfig(u32 port, const u8 *dcb8)` | 0/-4/-6(NULL)/-7；port3 直接 0；flow 仅 port2 生效 |
+| `ql_uart_get_dcbconfig` | `0x06A54F1D` | `int ql_uart_get_dcbconfig(u32 port, u8 *out8)` | 读回 8 B DCB |
+| `ql_uart_write` | `0x06A55293` | `int ql_uart_write(u32 port, const void *buf, u32 len)` | 返回入 TX 环字节数（非阻塞）；-4/-8/-9/-12（flow=1 且 CTS 未就绪） |
+| `ql_uart_read` | `0x06A5552B` | `int ql_uart_read(u32 port, void *buf, u32 len)` | 0=空；>0 读出字节；-4/-11（未 open/参数错） |
+| `ql_uart_get_rx_data_len` | `0x06A55639` | `int ql_uart_get_rx_data_len(u32 port)` | RX 环可读字节；未 open 0 |
+| `ql_uart_disable_rx` | `0x06A55769` | `void ql_uart_disable_rx(u32 port, u32 en)` | `en=1` 时 TX 完成后把 RX 脚 MFPR 切回 GPIO（port1→pin53、port2→pin51） |
+| `ql_uart_register_cb` | `0x06A54E0F` | `int ql_uart_register_cb(u32 port, void *cb)` | RX 回调（ctx+4） |
+| `ql_uart_register_cb_ex` | `0x06A54E31` | `int ql_uart_register_cb_ex(u32 port, void *cb, u32 arg)` | RX 回调带参（ctx+0xC/+0x10） |
+| `ql_uart_register_tx_cb` | `0x06A54E55` | `int ql_uart_register_tx_cb(u32 port, void *cb)` | TX 回调（ctx+8） |
+| `ql_uart_flush_fifo` | `0x06A54F95` | `void ql_uart_flush_fifo(u32 port)` | 清 RX/TX 环 |
+| `seagull_uart_putc` | `0x0683DA2F` | `void seagull_uart_putc(char c)` | 底层单字节输出（p3） |
+
+**DCB 8 字节布局**（app→OSLO）[核]：`+0 u32 baud`；`+4 u8 databits_code`（0=5,1=6,2=7,3=8）；
+`+5 u8 stop_code`（0=1,1=2）；`+6 u8 parity`（0=NONE,1=EVEN,2=ODD）；`+7 u8 flow`（0/1）。
+OSLO 内部另有 28 B/端口配置（`0x6C03C1C+28*port`：`+4` baud、`+8` databits、`+9` stop、`+10` parity、`+13` flow 等）[核]。
+
+**行为**：`ql_uart_write`/`read` 非阻塞（4 KB TX/RX 环 + 硬件任务/ISR）；`ql_uart_open` 分配 4 KB 环；
+`ql_uart_close` 不释放其它端口。UART0 调试日志与 `printf` 共用 `0xD4017000` [核]。
+
+### 3.3 SPI
+
+**app 层**（`machine.SPI`，类型 `0x73D1E0C`；构造 `0x735D0C0`）[核]：
+- 形态 `SPI(spi, mode, clk, [group])`；常量 `SPI0=0, SPI1=1`（无 SPI2 常量）。构造校验 `spi 0..3`、`mode 0..3`、
+  `clk 0..6`；`spi>3` → `port must be (0~3)`，`mode>3` → `mode must be (0~3)`，`clk>6` → `clk must be (0~6)`；
+  init 失败 → `spi init fail`。`group` 仅存对象、未传 OSLO [核]。
+- 方法：`write(data,len)`→`ql_spi_write`；`read(buf,len)`→`ql_spi_read`；
+  `write_read(r_data,data,len)`→ 分配临时缓冲 → `ql_spi_write_read(port,rxbuf,txbuf,len)`；
+  `close()` 只查表（OSLO 无 close 导出）[核]。
+- 端口映射表 `0x73E7F74`：`{0→0, 1→2, 2→1}`（app SPI0→ql0、SPI1→ql2、SPI2→ql1）[核：字节 dump]。
+- 时钟：app `clk 0..6` → `ql_spi_init` 的 `clk+7`（7..13）→ **812.5 k / 1.625 M / 3.25 M / 6.5 M / 13 M / 26 M / 52 M** [核/推]。
+
+**OSLO `ql_spi_*`（p4，4 项）**[核]：
+
+| 名称 | 入口（Thumb） | 签名 | 返回/语义 |
+|---|---|---|---|
+| `ql_spi_init` | `0x06AD9E75` | `int ql_spi_init(u32 port, u32 mode, u32 clk)` | 0；-1（port≥3 或 mode≥4 或 clk≥14）；port0→SSP0、port1→SSP2、port2→SSP1 |
+| `ql_spi_write` | `0x06AD9EAD` | `int ql_spi_write(u32 port, const u8 *buf, u32 len)` | 0；-1（port≥3 或 buf==0）；阻塞；默认 DMA（`[0x6BF4145]==1`，1024 B 分块），否则轮询 |
+| `ql_spi_read` | `0x06AD9F07` | `int ql_spi_read(u32 port, u8 *buf, u32 len)` | 同上 |
+| `ql_spi_write_read` | `0x06AD9F67` | `int ql_spi_write_read(u32 port, u8 *rxbuf, u8 *txbuf, u32 len)` | 0；-1（port≥3 或任一 buf==0）；全双工，阻塞 |
+
+**硬件**：每口一个 SSP 控制器（SSP0 `0xD401B000`、SSP1 `0xD401B800`、SSP2 `0xD401C000`）；pinmux 值
+`0x1081/0x9081`（SSP0）或 `0x1082/0x9082`（SSP1/2），`0x908x` 为 CS 脚特殊配置（bit15）；时钟写
+`0xD4050008`/`0xD4050044`/`0xD401501C` 等；数据寄存器 `0xD401B010`/状态 `0xD401B014`；默认 DMA 路径
+`sub_6ADB75E/0x6ADB9BC/0x6ADBB9E`，轮询路径 `0x6ADC2B8/0x6ADC336/0x6ADC3C0/0x6ADC0D6` [核]。
+**非 bit-bang**：硬件 SSP + DMA [核]。
+
+### 3.4 I2C
+
+**app 层**（`machine.I2C`，类型 `0x73D1F20`；构造 `0x735D2A4`）[核]：
+- 形态 `I2C(bus, mode, [group])`；常量 `I2C0=0, I2C2=2, I2C3=3`、`STANDARD_MODE=0, FAST_MODE=1`；
+  **没有 `I2C1` 常量**；`bus>3` → `bus id must be (0~3)`；`bus 2/3` 过构造但 `0x738E570/0x738E53C` 判
+  `bus>1 → -1` → `i2c init fail`；`bus=1` 只能用字面量。表 `0x73E7310 = {0→0, 1→1}` [核]。
+- 方法：`write`/`read` → `ql_i2c_write_ext`/`ql_i2c_read_ext_delay`；`close()` 只查表；`group` 未传 OSLO [核]。
+- 参数：`slaveaddress` 7-bit；`addr` 长度 ≤2；`delay` 为 ms 级轮询 [核]。
+
+**OSLO `ql_i2c_*`（p4，5 项）**[核]：
+
+| 名称 | 入口（Thumb） | 签名 | 返回/语义 |
+|---|---|---|---|
+| `ql_i2c_init` | `0x06AD953B` | `int ql_i2c_init(u32 port, u32 mode)` | **仅 port 0/1**（其它 -1）；base=`*(4*port+0x6BF4134)`：0→`0xD4011000`、1→`0xD4010800`（2→`0xD403E000`、3→`0xD4037000` 不可用）；pinmux port0→pad49/50、port1→pad10/11；轮询复位（`base+16` bit28，≤10000 次） |
+| `ql_i2c_write` | `0x06AD9623` | `void ql_i2c_write(u32 port, u32 slave)` | 旧式（只写地址）；app 未用 |
+| `ql_i2c_read` | `0x06AD96F3` | `void ql_i2c_read(...)` | 旧式；app 未用 |
+| `ql_i2c_write_ext` | `0x06AD999D` | `int ql_i2c_write_ext(u32 port, u32 slave, const u8 *cmd, u32 cmdlen, const u8 *data, u32 datalen)` | 0 成功；失败返回 `[0x6BF4120]`（`0xFFFFFECC`=-308）；写 cmd→`2*slave` 写数据 |
+| `ql_i2c_read_ext_delay` | `0x06AD9A71` | `int ql_i2c_read_ext_delay(u32 port, u32 slave, const u8 *cmd, u32 cmdlen, u8 *rbuf, u32 rdlen, u32 delay_ms)` | 0 成功；失败返回 `[0x6BF4120]`；写 cmd→`2*slave+1` 读请求→读 rdlen；delay 为 ms 轮询 |
+
+**无 deinit/close 导出**；I2C 为轮询 TWSI（`sub_6AD95AE` <0 即失败）[核]。
+**上拉**：手册 Table 15：`I2C_SCL 41`/`I2C_SDA 42` 为 **OD**，“需外部 1.8 V 上拉”；图 23 参考设计为
+**4.7 kΩ ×2 到 1.8 V**。固件 `ql_i2c_init` 只配 pinmux/时钟/TWSI，不配上拉 → **必须外部上拉**
+（4.7 kΩ 按手册；2.2 kΩ–4.7 kΩ 均可 [推]），**不要拉到 3.3 V** [核/推]。
+
+---
+
+## 4. 冲突与禁区（RMII / UART0 / boot strap / 保留脚）
+
+### 4.1 按功能分组的模块脚
+
+| 功能 | 物理脚 | 备注 |
+|---|---|---|
+| RMII（本方案） | 73–78、81、120–122；RST_N 119 | 73 RX_1、74 CTL_RX、75 REF_CLK、76 RX_0、77 TX_0、78 TX_1、81 CTL_TX；120 INT、121 MD_IO、122 MD_CLK、119 RST_N；RMII 1.8/3.3 V 可配，RST_N 1.8 V；详见 `docs/eth_pm_abi.md` |
+| RGMII 额外 | 79、80、82–84 | RMII 不用；EC200A-EL 为 RESERVED |
+| UART0（调试） | 11 (RX)、12 (TX) | `0xD4017000`；`printf` 输出；勿作它用 |
+| UART1 | 63 (TX)、66 (RX) | 与 GPIO44/45 共用；UART 页：GNSS 型号的 UART1 改用 26/27；Pin 页：63/66 在 GNSS 型号作 GNSS_TXD/RXD；`EC200ACN_LA` 不支持 GPIO44；EC200A-CNHA 不在例外名单 → 63/66 可用 [核：网页] |
+| UART2（主/AT） | 67 (TX)、68 (RX)、64 (CTS)、65 (RTS)、66 (DTR) | 手册：用于数据传输和 AT 命令通信；66 与 UART1 RX 同脚（二选一） |
+| SPI0 | 37 (CS)、38 (MOSI/DOUT)、39 (MISO/DIN)、40 (CLK) | 与 GPIO11/10/12/13 共用；手册默认开放的一路 |
+| SPI1 | 26 (CS)、27 (CLK)、25 (MOSI)、24 (MISO) | 与 GPIO2/1/4/3、PCM_SYNC/CLK/DIN/DOUT 共用；需复用配置 |
+| I2C0 | 41 (SCL)、42 (SDA) | OD；需外部 1.8 V 上拉；42 与 GPIO35 共用 |
+| USB | 69 (DP)、70 (DM)、71 (VBUS) | — |
+| (U)SIM | 10 (GND)、13 (DET)、14 (VDD)、15 (DATA)、16 (CLK)、17 (RST) | — |
+| SD | 23 (DET)、28–34 (DATA3..0/CLK/CMD/VDD) | — |
+| 开关机/复位 | 20 (RESET_N)、21 (PWRKEY) | 1.8 V；RESET_N 开机后低有效 |
+| 状态/指示 | 6 (NET_STATUS)、61 (STATUS)、5 (NET_MODE) | 5 被 LED 任务默认驱动；6 与 GPIO46 共用 |
+| 音频 | 123 (SPK_N)、124 (SPK_P)、125 (MIC_P)、126 (MIC_N)、140 (MICBIAS) | — |
+| WLAN/BT | 118 (SLP_CLK)、127 (PWR_EN)、129–134 (SDIO2)、135 (WAKE)、136 (EN) | 135/136 与 GPIO6/7 共用；127 与 GPIO22 共用 |
+| ADC | 43 (ADC2)、44 (ADC1)、45 (ADC0) | — |
+| 天线/射频 | 35 (ANT_DRX/BT/WIFI_SCAN)、47 (ANT_GNSS)、49 (ANT_MAIN) | — |
+| GRFC | 143 (GRFC2)、144 (GRFC1) | 天线调谐；本机无 I2C1 |
+| 保留（悬空） | 18、43、47、55、113–114、116–117、128、137–138、141–142 | 手册 RESERVED；43/47 在 EVB 被当 ADC2/ANT_GNSS |
+| 电源/地 | VBAT_RF 57/58、VBAT_BB 59/60、VDD_EXT 7、GND 8/9/19/22/36/46/48/50–54/56/72/85–112 | VDD_EXT=1.8 V 输出（可作外部上拉源，建议留测试点） |
+
+### 4.2 Boot strap / 上电约束
+
+- **`USB_BOOT`（脚 115，VDD_EXT 1.8 V 域）**：开机前上拉到高 → 强制进入紧急下载模式（`USB_BOOT` 接口）；
+  正常开机成功前**禁止上拉**到高电平 [核：手册 Table 12/§4.2 注]。
+- **`RGMII/RMII_RST_N`（脚 119，1.8 V 域）**：开机成功前**禁止上拉**到高电平 [核：手册 §4.11 备注 1]；
+  同时是 `GPIO36`（QuecPython）→ 不能用于环回 [核]。
+- **`RESET_N`（脚 20）**、**`PWRKEY`（脚 21）**：开机控制脚，勿作 GPIO 环回 [核：手册]。
+- OBM 另读 `0xD428287C` bit15（`0x8000`）作 strap/按键位（`0xD4282000+0x87C`）；该寄存器对应的物理脚
+  归档未定位 → [未]。除 USB_BOOT/RST_N 外，未发现其它明确 boot strap 脚 [未]。
+
+### 4.3 互斥与 EVB 注意
+
+- PCM 脚（24–27 = GPIO1–4）不能同时作 SPI1/UART 复用脚；63/66（GPIO44/45）不能同时作 UART1 与
+  MAIN_DCD/DTR；42（GPIO35）不能同时作 GPIO 与 I2C_SDA；119（GPIO36）不能同时作 GPIO 与 RMII_RST_N；
+  6（GPIO46）不能同时作 GPIO 与 NET_STATUS；23（GPIO47）不能同时作 GPIO 与 SD_DET [核/推]。
+- **EVB 是 `EC200UA_C4-P01`（EC200U(A) 板）**：脚 1–4 的网络名是 `WAKEUP_IN/AP_READY/SLEEP_IND/W_DISABLE#`，
+  脚 5 `NET_MODE`、62/63 `MAIN_RI/MAIN_DCD`、139 `BT_EN`；40-pin 排针的 `*_3V3` 网络经电平转换，
+  **不是 1.8 V 域**。1 kΩ 环回请从**模块脚/测试点飞线**，并确认这些网络没有外部驱动 [核：EVB 原理图 + 调研]。
+- RMII pad（pad0–7、12–17）与 SPI2（pad4–7）重叠；SPI0（pad33–36）、SPI1（pad25–28）、UART1（pad53/54）、
+  UART2（pad51/52）、I2C0（pad49/50）与 RMII 所用 pad **不重叠** [核]。
+
+---
+
+## 5. 1.8 V 环回自测推荐接线
+
+> 全部信号 1.8 V 域（VDD_EXT）；测试板与模块**共地**；串联 1 kΩ 仅作限流/防冲突，不是分压；
+> **不要把任何脚拉到 3.3 V/5 V**；先断电接线、核对网络无外部驱动后再上电。1 kΩ 环回只验证“输出→输入”
+> 与控制器路径，不验证外部器件电平兼容。
+
+### 5.1 GPIO 读写 + ExtInt（2 个完全无冲突脚）
+
+**首选**：`Pin.GPIO28`（物理脚 **1**，芯片 GPIO 117，输出）→ **1 kΩ** → `Pin.GPIO29`（物理脚 **2**，
+芯片 GPIO 120，输入 + ExtInt）。
+
+```
+Pin 1 (GPIO28, chip117, OUT) ──[1 kΩ]── Pin 2 (GPIO29, chip120, IN + ExtInt)
+GND ─────────────────────────────────── GND（测试板共地）
+```
+
+- 依据：脚 1/2 是手册 Table 6 “GPIO 引脚”分类的 8 个专用 GPIO（硬件 GPIO1/2，VDD_EXT 1.8 V 域），
+  不在 RMII/UART/SPI/I2C/SIM/SD/USB/WLAN/音频/保留/strap 清单；官方 Pin 页 `GPIO28→脚1`、`GPIO29→脚2`；
+  `app` 表 `28→117`、`29→120` 且 OSLO 均有效 [核]。
+- 用法：`Pin(GPIO28, Pin.OUT)` 输出 0/1；`Pin(GPIO29, Pin.IN, Pin.PULL_DISABLE)` 读回；`ExtInt(GPIO29,
+  ExtInt.IRQ_RISING_FALLING, ExtInt.PULL_DISABLE, cb)` 测中断；`read_count(1)` 看上升/下降计数。
+  app `ExtInt` 对 GPIO29（非 GPIO27）走 `ql_eint_enable_wakeup` + `gpio_wu_irq` 路径，仍可用；直接 FFI 可用
+  `ql_eint_register(120, 3, 0, cb1, cb2)` [核/推]。
+- 注意：EVB（EC200U 板）上脚 1/2 网络为 `WAKEUP_IN/AP_READY`，且可能接电平转换/排针；若用 EVB 请从模块脚
+  或测试点飞线，并确认无外部驱动；自制 RTU 板按纯 GPIO 留空即可。脚 1/2 的 `WAKEUP_IN/AP_READY` 功能本方案
+  不使用（不用主机唤醒/AP_READY 握手）[核/推]。
+- **备选 1**：`GPIO9`（脚 3，芯片 119）→ `GPIO30`（脚 4，芯片 118）（EVB 上 `SLEEP_IND/W_DISABLE#`）。
+- **备选 2**：`GPIO30`（脚 4）→ `GPIO5`（脚 5，芯片 123；注意 LED 任务默认驱动，`Pin(GPIO5)` 初始化才放手）。
+- **备选 3**：`GPIO43`（脚 62，芯片 23）→ `GPIO20`（脚 139，芯片 99）（EVB 上 `MAIN_RI`/`BT_EN`）。
+- **不推荐**：`GPIO1/脚27`（PCM_CLK/SPI1/UART 复用）、`GPIO44/45`（脚63/66 = UART1/GNSS）、`GPIO34`（无物理脚）。
+
+### 5.2 UART 环回（非 UART0）
+
+**首选 UART1**：`TX = Pin 63`，`RX = Pin 66`（`ql_uart` port 1；`machine.UART(UART.UART1,115200,8,0,1,0)`）。
+
+```
+Pin 63 (UART1 TX) ──[1 kΩ]── Pin 66 (UART1 RX)
+GND ───────────────────────── GND
+```
+
+- 方向：模块 TX 脚 63 → 1 kΩ → 模块 RX 脚 66；1.8 V 域；`flowctl=0`（UART1 无 RTS/CTS）。
+- 理由：UART0（脚 11/12）是调试/`printf` 口（`ql_uart_open(0)` 还会关 debug log），不可环回；
+  UART2（脚 67/68）是主 UART/AT 交互口（手册“用于数据传输和 AT 命令通信”，网页注“UART2 初始化后交互口
+  无法使用”），环回数据可能被 OSLO AT 当命令解析 → **不推荐**；UART1 是 “BT PORT”/第三 UART，
+  EC200A-CNHA 不在 UART1 例外/ GNSS 占用名单，首选 [核/推]。
+- 风险/验证：OSLO p3 注册了 “BTUART/UART1/UART2” 三组 DMA 回调，OSLO 后台是否占用 UART1 未静态闭合；
+  上板先跑 UART1 环回，若不通/有干扰再评估 UART2（仅当确认 AT/交互口不占用主 UART 时）[未]。
+- 备选 UART2：`TX = Pin 67 → 1 kΩ → RX = Pin 68`（ql port2；流控 RTS65/CTS64 可不用）；风险见上。
+
+### 5.3 硬件 SPI 环回（MOSI/MISO）
+
+**首选 SPI0**（`ql_spi` port 0，SSP0@`0xD401B000`；`machine.SPI(SPI.SPI0, 0, 0, 0)`）：
+
+```
+Pin 38 (SPI0 MOSI/DOUT) ──[1 kΩ]── Pin 39 (SPI0 MISO/DIN)
+Pin 40 (SPI0 CLK)   Pin 37 (SPI0 CS)   ← 主机自产时钟/片选；不接外部从机时可只留测试点
+```
+
+- 接线：**MOSI(38) → 1 kΩ → MISO(39)**；1.8 V 域；共地。模块作主机时 CLK/CS 由模块输出（CS 可不接，
+  CLK 悬空即可）；建议 `mode=0`、`clk=0`（812.5 k）或 `1`（1.625 M）[核/推]。
+- 自测：`write_read(rx, b"\x55", 1)` 读回应等于发送；或 `write` 后 `read`（SSP 全双工，write 只发不收）。
+- 确认**硬件 SPI**：`ql_spi_init` 配 SSP0 pinmux（pad33–36）+ SSP 寄存器 + 时钟；默认 DMA 分块（`[0x6BF4145]=1`），
+  否则轮询 `0xD401B010/B014`；不是 bit-bang [核]。
+- 备选 SPI1：`MOSI=Pin 25 → 1 kΩ → MISO=Pin 24`（CS 26、CLK 27；ql port2/SSP1）；与 PCM/GPIO1–4 共用，
+  PCM 不用时可用 [核]。SPI2（ql port1/pad4–7）本机未引出且与 RMII pad 重叠，不用。
+
+### 5.4 I2C 引脚与上拉
+
+**I2C0**：`SCL = Pin 41`，`SDA = Pin 42`（`ql_i2c` port 0，base `0xD4011000`；
+`machine.I2C(I2C.I2C0, I2C.STANDARD_MODE)`）。
+
+```
+Pin 41 (I2C_SCL) ──[4.7 kΩ]── VDD_EXT (Pin 7, 1.8 V)
+Pin 42 (I2C_SDA) ──[4.7 kΩ]── VDD_EXT (Pin 7, 1.8 V)
+```
+
+- **必须外接 1.8 V 上拉**：手册 Table 15 明确 SCL/SDA 为 OD、“需外部 1.8 V 上拉”；图 23 参考值为
+  **4.7 kΩ ×2 到 1.8 V**；固件 `ql_i2c_init` 只配 pinmux/时钟/TWSI，不启用内部上拉 [核]。
+- 阻值：按手册 4.7 kΩ；短走线/低速可 2.2 kΩ–4.7 kΩ [推]；**不要上拉到 3.3 V**（会超 1.8 V 域）。
+- 注意：脚 42 与 `GPIO35` 共用（I2C 与 GPIO 二选一）；I2C1（143/144）本机是 GRFC，不可用；`machine.I2C`
+  的 bus 2/3 会 `i2c init fail`。I2C 无环回自测（OD 总线需从机/上拉）；可外接 1.8 V I2C 从机或仅用示波器
+  看 SCL/SDA 上拉空闲高电平与起始/停止位 [核/推]。
+
+### 5.5 汇总接线表
+
+| 项目 | 输出/主 | 串联 | 输入/从 | 物理脚 | 底层端口 | 备注 |
+|---|---|---|---|---|---|---|
+| GPIO + ExtInt | GPIO28（脚1，chip117） | 1 kΩ | GPIO29（脚2，chip120） | 1 → 2 | `ql_gpio_init` 117/120 | ExtInt 用 GPIO29；1.8 V |
+| UART 环回 | UART1 TX（脚63） | 1 kΩ | UART1 RX（脚66） | 63 → 66 | `ql_uart` port1 | 115200 8N1 flow0；避开 UART0/UART2 |
+| SPI 环回 | SPI0 MOSI（脚38） | 1 kΩ | SPI0 MISO（脚39） | 38 → 39 | `ql_spi` port0 | CS 37、CLK 40；mode0；硬件 SSP |
+| I2C | SCL 脚41 / SDA 脚42 | 4.7 kΩ×2 到 1.8 V | — | 41 / 42 | `ql_i2c` port0 | OD；必须外部上拉；勿 3.3 V |
+
+**建议自测顺序**：① GPIO 输出/读回/ExtInt（确认 1.8 V 电平与中断计数）→ ② UART1 环回 → ③ SPI0 环回 →
+④ I2C 上拉空闲电平/外接从机。每步先量电平（1.8 V 域）、确认无外部驱动、共地良好。
+
+---
+
+## 6. 未决项
+
+1. **UART1/UART2 base**：p3 驱动基址表（BSS `0x6C03C10`）初始化点未定位；仅 UART0=0xD4017000 确认 [未]。
+2. **UART1 可用性**：OSLO 后台（BT/GNSS、p3 的 BTUART/UART1/UART2 DMA 回调）是否占用 UART1 未静态闭合；
+   上板先验证 UART1 环回；否则评估 UART2（需确认 AT/交互口未占用）[未]。
+3. **AT 通道归属**：`[0x6BF467C]` 不是 AT 通道号（静态值 `0x06B02EE6` → 字符串 `AT+QXGMIICFG="enable",0\r\n`；
+   `sub_6AB14A6(const char *cmd,…)` 首参是命令串）；OSLO AT 引擎→`ql_uart` 的调用点未闭合；
+   主 UART（UART2，67/68）为 AT/交互口目前是 [推]（手册用途 + 网页注 + 端口角色）。
+4. **物理脚确认**：固件无“芯片 GPIO→模块脚”表；`GPIO34`（芯片16）无官方物理脚；`0xD428287C` strap 物理脚未定位；
+   UART0 pad29/30→脚11/12 为 [推]（不在 QuecPython GPIO 表）；I2C1 pad10/11→脚映射 [未]；SPI2 模块脚 [未]。
+5. **EC200A/UC200A vs V1**：按 GPIO36/119、I2C1、UART 页型号注判定为 `EC200A/UC200A` 表 [推，证据充分]；
+   若来料丝印/型号确为 V1 需重查。
+6. **GPIO44/45 的 GNSS/LA 原文**：Pin 页注 `EC200ACN_LA 不支持 GPIO44`、GNSS 型号作 GNSS_TXD/RXD；
+   UART 页注 GNSS 型号 UART1 TX26/RX27；本机 CNHA 不在例外名单 → 63/66 可用 [核：网页]；仍需上板确认。
+7. **ExtInt 回调上下文/去抖**：回调经消息队列异步 [推]；`filter_time` 定时器消抖细节未逐一验证 [未]。
+8. **EVB 限制**：EC200UA_C4-P01 是 EC200U(A) 板（40-pin 排针 3.3 V 电平转换）；1 kΩ 对测必须从模块脚/测试点
+   飞线，且确认 EVB 网络无外部驱动 [核/推]。
+9. **无真机验证**：本文所有引脚/API 结论均为静态（IDA/文档），尚未上板实测。
+
+---
+
+## 7. 证据索引
+
+### 7.1 网页（Quectel QuecPython 文档，2026-12-25 抓取）
+- `machine.Pin.html#label_pinmap`：`EC200A/UC200A` 30 项、`EC200A-V1` 29 项；`Pin.GPIO1..47` 常量表。
+- `machine.UART.html`：UART0=DEBUG/UART1=BT/UART2=MAIN/UART3=USB CDC/UART4=STDOUT；EC200A UART 引脚表
+  （uart0 12/11、uart1 63/66、uart2 67/68）；型号注（GNSS 占 UART1 26/27；CN_LA/EU_V1HA/AU_V1HA/CN_V1DA 不同）；
+  “UART1/UART2 初始化后交互口不可用”；`control_485`。
+- `machine.SPI.html`：EC200A `spi0` 37/40/38/39、`spi1` 26/27/25/24（CS/CLK/MOSI/MISO）。
+- `machine.I2C.html`：EC200A `I2C0` 41/42；EC200A-V1 另有 I2C1 143/144；常量 `I2C0/I2C2/I2C3`。
+- `machine.ExtInt.html`：API 说明（无引脚表；引脚用 Pin 页）。
+
+### 7.2 归档手册/原理图
+- 硬件手册 V1.2-1：Table 6（引脚描述；GPIO 引脚 8 个；RESERVED 列表；USB_BOOT 115、RST_N 119、PWRKEY 21、
+  RESET_N 20、VDD_EXT 7）；§4.4（I2C 41/42 OD、需外部 1.8 V 上拉、图 23 4.7 kΩ×2）；§4.6（UART 1.8 V、主/调试/
+  第三 UART、表 17/18）；§4.10（3 路 SPI、默认 1 路、52 MHz、表 23 脚 37–40）；§4.11（RMII 73–84/119–122）。
+- EVB 原理图 `EC200UA_C4-P01`：脚 1–7/11/12/13–17/23–34/37–42/61–71/115 网络名；40-pin 排针 3.3 V 转换。
+
+### 7.3 固件（BETA0905）
+- `app.dec`：`machine` 表 `0x73D48C8`；`Pin` 类 `0x73D2630`（构造 `0x735D650`、`init` `0x735D59C`、方法 thunk
+  `0x735D754/0x735D7E6/0x735D7F8/0x735D404/0x735D518/0x735D3F4` 等）；`ExtInt` 类 `0x73D1C1C`（构造 `0x735CFA8`、
+  `line 0x7357BC5`、`enable 0x735CEFB`、`disable 0x735CF5D`、`read_count 0x735CF0D`、`count_reset 0x735CEE9`、
+  `read_level 0x735CED9`）；`UART` 类 `0x73D2E08`（构造 `0x735DF0C`、`init 0x735DD9C`）；`SPI` 类 `0x73D1E0C`
+  （构造 `0x735D0C0`）；`I2C` 类 `0x73D1F20`（构造 `0x735D2A4`）。
+- 映射表：`0x073E7198`（Pin）/`0x073E7020`（ExtInt）47×8 B；`0x73E7330`（UART 0→0,1→1,2→2,3→3）；
+  `0x73E7F74`（SPI 0→0,1→2,2→1）；`0x73E7310`（I2C 0→0,1→1）。
+- OSLO p4：`ql_gpio_*` `0x06A53F88..0x06A54182`；`ql_eint_*` `0x06A541A8..0x06A5468A`；`ql_check_pin_net_mode`
+  `0x06A546B8`；`ql_uart_*` `0x06A54BE4..0x06A55768`；`ql_spi_*` `0x06AD9E74..0x06AD9F66`；`ql_i2c_*`
+  `0x06AD953A..0x06AD9A70`；`ql_uart_open` 端口 0..3 / `ql_spi_init` 端口 0..2 / `ql_i2c_init` 端口 0..1。
+- OSLO p3：`pin_to_padreg` `0x67654CC`；GPIO 驱动 `0x67655B0/0x67655E0/0x6765600/0x676564A/0x6765808/0x676590C/
+  0x6765A20/0x6765A60/0x6765AEA/0x6765B66`；UART 硬件写 `0x683A482`；UART0 base `0xD4017000`（`0x683B180`/`0x69FB7F0`）；
+  SPI SSP base `0xD401B000/B800/C000`；I2C base 表 `0x6BF4134`（`0xD4011000/0xD4010800/0xD403E000/0xD4037000`）；
+  `[0x6BF4145]=1`（SPI DMA 默认）。
+- 详细证据/反编译片段：`tools/scratch/pin_gpio_findings.md`（433 行）、`tools/scratch/pin_bus_findings.md`（282 行）、
+  `tools/scratch/pin_gpio_*.out.txt`、`tools/scratch/pin_bus_*.out.txt`。

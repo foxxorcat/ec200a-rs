@@ -83,7 +83,7 @@ tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
-                            oslo_exports.md / oslo_exports.csv / ql_symbols.csv
+                            pinout_periph.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
 vendor/                     BETA0001 布局参考包 + BETA0002 源包（gitignore；本地必备）
 dist/<App>/                 构建产物（gitignore）
 ```
@@ -120,7 +120,10 @@ dist/<App>/                 构建产物（gitignore）
   错误码、诊断块）、`docs/net_abi.md`（4G 驻网/PDP 责任 + lwIP 最小闭环调研；`apps/net_demo` 的 4G 驻网+显式拨号
   已真机验证，其余命令待补）、`docs/eth_pm_abi.md`（只读调研：以太网 RMII/YT8512H 驱动与 PHY 选型（YT8522H 不可
   直换，优先 YT8512H 3.3 V）、低功耗 pm/autosleep/wakelock 与 DRX 前提、Flash FS_U/FS_B 文件 API 与
-  `0x8F0000..0xE70000` 保留区/禁区；**尚未接 FFI**）、`docs/oslo_exports.md` + `docs/oslo_exports.csv`（474 静态项 +
+  `0x8F0000..0xE70000` 保留区/禁区；**尚未接 FFI**）、`docs/pinout_periph.md`（只读调研：EC200A-CNHA 外设引脚与底层
+  编号对照（QuecPython `Pin.GPIO1..47`→app 47 项表→芯片 GPIO 号→OSLO `ql_gpio/eint`；UART0/1/2、SPI0/1、I2C0
+  端口与物理脚/签名/结构体；RMII/UART0/boot strap 冲突；1.8 V 1 kΩ 环回接线：GPIO28→GPIO29、UART1 63/66、
+  SPI0 38/39、I2C 41/42+4.7 kΩ 上拉；**尚未接 FFI**）、`docs/oslo_exports.md` + `docs/oslo_exports.csv`（474 静态项 +
   1 预置项：名/地址/Thumb/分类；439 项已哈希核对，未恢复名称留空，**不得猜测/编造**）、`docs/ql_symbols.csv`
   （`ql_*` 签名）。新事实写进对应主题文件并原地更新。
 * **代码**：`unsafe` 只出现在 `ec200a-sys`/`ec200a-rt`/`ec200a-hal` 的硬件/ABI 边界及

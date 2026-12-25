@@ -95,7 +95,9 @@
 | `0x06ADB42C` | `yt8512h_ethnetif_autosleep` | `int(mode)`（thunk → p3 `0x06858F0E`） | **PHY 扩展寄存器 `0x2027` bit15（EN_SLEEP_SW）置/清** + `[0x6B51BD4]=mode`；无内部调用者；不碰 PM/wakelock |
 
 > `yt8512h_ethnetif_dhcp` 的偶地址是 `0x06ADAFB0`（`ql_symbols.csv` 的 `oslo_addr` 同为 `0xeafb0`）。
-> p4 胶水还经 `sub_6AB14A6(*(0x6BF467C), …)` 收发（推断为 AT 通道 [推]）；`AT+QNETDEVCTL=3,<n>` 是 eth netdev
+> p4 胶水还经 `sub_6AB14A6(*(0x6BF467C), …)` 发送 AT 命令字符串：`[0x6BF467C]` 静态值 = `0x06B02EE6`，
+> 指向 `AT+QXGMIICFG="enable",0\r\n`；`sub_6AB14A6(const char *cmd, …)` 首参是命令字符串（不是 AT 通道号；
+> AT 通道归属/OSLO AT 引擎调用点见 `docs/pinout_periph.md` §3，[未]）。`AT+QNETDEVCTL=3,<n>` 是 eth netdev
 > 与 PDP/profile 的绑定入口（与 NAT/路由路径开关配合）。[核]（命令串/调用点）/ [推]（语义）
 
 ### 1.3 p3 内部关键函数
