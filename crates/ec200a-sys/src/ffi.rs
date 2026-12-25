@@ -834,13 +834,8 @@ unsafe extern "C" {
     ///                      socklen_t optlen)` — `level` = `0xFFF` (`SOL_SOCKET`),
     /// `SO_SNDTIMEO=0x1005` / `SO_RCVTIMEO=0x1006` take an 8-byte `timeval`;
     /// `SO_REUSEADDR=4` takes a 4-byte int.  Returns `0` or `-1` with errno.
-    pub fn lwip_setsockopt(
-        s: i32,
-        level: i32,
-        optname: i32,
-        optval: *const u8,
-        optlen: u32,
-    ) -> i32;
+    pub fn lwip_setsockopt(s: i32, level: i32, optname: i32, optval: *const u8, optlen: u32)
+    -> i32;
 
     /// `int lwip_getsockopt(int s, int level, int optname, void *optval,
     ///                      socklen_t *optlen)` — `*optlen` is in/out.  The

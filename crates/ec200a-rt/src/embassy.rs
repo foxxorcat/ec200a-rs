@@ -64,8 +64,8 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::task::Waker;
 
 use critical_section::Mutex as CsMutex;
-use embassy_executor::raw::Executor;
 use embassy_executor::Spawner;
+use embassy_executor::raw::Executor;
 use embassy_time_driver::Driver;
 use embassy_time_queue_utils::Queue;
 
@@ -331,7 +331,11 @@ pub unsafe fn run() -> ! {
             // truncates ms -> ticks (x/5), so never ask for less than 5 ms and
             // never wake early.
             let delta_ms = next - now;
-            let want = if delta_ms < OS_TICK_MS { OS_TICK_MS } else { delta_ms };
+            let want = if delta_ms < OS_TICK_MS {
+                OS_TICK_MS
+            } else {
+                delta_ms
+            };
             if want > (WAIT_FOREVER_MS - 1) as u64 {
                 WAIT_FOREVER_MS
             } else {

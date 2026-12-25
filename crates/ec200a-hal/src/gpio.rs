@@ -9,8 +9,8 @@ use core::sync::atomic::{AtomicU32, Ordering};
 
 use ec200a_sys::ffi;
 
-use crate::peripherals::{AnyPin, Peri, Pin};
 pub use crate::periph::Error;
+use crate::peripherals::{AnyPin, Peri, Pin};
 
 /// EC200A-CNHA pin, named by its QuecPython `Pin.GPIOx` number.
 ///
@@ -20,25 +20,100 @@ pub use crate::periph::Error;
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 #[repr(u8)]
 pub enum PinId {
-    Gpio1 = 1, Gpio2, Gpio3, Gpio4, Gpio5, Gpio6, Gpio7, Gpio8,
-    Gpio9, Gpio10, Gpio11, Gpio12, Gpio13, Gpio14, Gpio15,
-    Gpio18 = 18, Gpio19, Gpio20, Gpio22 = 22, Gpio27 = 27,
-    Gpio28, Gpio29, Gpio30, Gpio35 = 35, Gpio36, Gpio43 = 43,
-    Gpio44, Gpio45, Gpio46, Gpio47,
+    Gpio1 = 1,
+    Gpio2,
+    Gpio3,
+    Gpio4,
+    Gpio5,
+    Gpio6,
+    Gpio7,
+    Gpio8,
+    Gpio9,
+    Gpio10,
+    Gpio11,
+    Gpio12,
+    Gpio13,
+    Gpio14,
+    Gpio15,
+    Gpio18 = 18,
+    Gpio19,
+    Gpio20,
+    Gpio22 = 22,
+    Gpio27 = 27,
+    Gpio28,
+    Gpio29,
+    Gpio30,
+    Gpio35 = 35,
+    Gpio36,
+    Gpio43 = 43,
+    Gpio44,
+    Gpio45,
+    Gpio46,
+    Gpio47,
 }
 
 const CHIP_PAIRS: [(u8, u8); 30] = [
-    (1, 25), (2, 26), (3, 28), (4, 27), (5, 123), (6, 21), (7, 22), (8, 51),
-    (9, 119), (10, 33), (11, 34), (12, 36), (13, 35), (14, 52), (15, 19),
-    (18, 31), (19, 32), (20, 99), (22, 24), (27, 37), (28, 117), (29, 120),
-    (30, 118), (35, 50), (36, 20), (43, 23), (44, 54), (45, 53), (46, 126),
+    (1, 25),
+    (2, 26),
+    (3, 28),
+    (4, 27),
+    (5, 123),
+    (6, 21),
+    (7, 22),
+    (8, 51),
+    (9, 119),
+    (10, 33),
+    (11, 34),
+    (12, 36),
+    (13, 35),
+    (14, 52),
+    (15, 19),
+    (18, 31),
+    (19, 32),
+    (20, 99),
+    (22, 24),
+    (27, 37),
+    (28, 117),
+    (29, 120),
+    (30, 118),
+    (35, 50),
+    (36, 20),
+    (43, 23),
+    (44, 54),
+    (45, 53),
+    (46, 126),
     (47, 43),
 ];
 const PIN_PAIRS: [(u8, u8); 30] = [
-    (1, 27), (2, 26), (3, 24), (4, 25), (5, 5), (6, 135), (7, 136), (8, 68),
-    (9, 3), (10, 40), (11, 37), (12, 38), (13, 39), (14, 67), (15, 13),
-    (18, 65), (19, 64), (20, 139), (22, 127), (27, 28), (28, 1), (29, 2),
-    (30, 4), (35, 42), (36, 119), (43, 62), (44, 63), (45, 66), (46, 6),
+    (1, 27),
+    (2, 26),
+    (3, 24),
+    (4, 25),
+    (5, 5),
+    (6, 135),
+    (7, 136),
+    (8, 68),
+    (9, 3),
+    (10, 40),
+    (11, 37),
+    (12, 38),
+    (13, 39),
+    (14, 67),
+    (15, 13),
+    (18, 65),
+    (19, 64),
+    (20, 139),
+    (22, 127),
+    (27, 28),
+    (28, 1),
+    (29, 2),
+    (30, 4),
+    (35, 42),
+    (36, 119),
+    (43, 62),
+    (44, 63),
+    (45, 66),
+    (46, 6),
     (47, 23),
 ];
 const fn table_from(pairs: &[(u8, u8); 30]) -> [u8; 48] {
@@ -55,31 +130,76 @@ const PIN_OF: [u8; 48] = table_from(&PIN_PAIRS);
 
 impl PinId {
     pub const ALL: [PinId; 30] = [
-        PinId::Gpio1, PinId::Gpio2, PinId::Gpio3, PinId::Gpio4, PinId::Gpio5,
-        PinId::Gpio6, PinId::Gpio7, PinId::Gpio8, PinId::Gpio9, PinId::Gpio10,
-        PinId::Gpio11, PinId::Gpio12, PinId::Gpio13, PinId::Gpio14, PinId::Gpio15,
-        PinId::Gpio18, PinId::Gpio19, PinId::Gpio20, PinId::Gpio22, PinId::Gpio27,
-        PinId::Gpio28, PinId::Gpio29, PinId::Gpio30, PinId::Gpio35, PinId::Gpio36,
-        PinId::Gpio43, PinId::Gpio44, PinId::Gpio45, PinId::Gpio46, PinId::Gpio47,
+        PinId::Gpio1,
+        PinId::Gpio2,
+        PinId::Gpio3,
+        PinId::Gpio4,
+        PinId::Gpio5,
+        PinId::Gpio6,
+        PinId::Gpio7,
+        PinId::Gpio8,
+        PinId::Gpio9,
+        PinId::Gpio10,
+        PinId::Gpio11,
+        PinId::Gpio12,
+        PinId::Gpio13,
+        PinId::Gpio14,
+        PinId::Gpio15,
+        PinId::Gpio18,
+        PinId::Gpio19,
+        PinId::Gpio20,
+        PinId::Gpio22,
+        PinId::Gpio27,
+        PinId::Gpio28,
+        PinId::Gpio29,
+        PinId::Gpio30,
+        PinId::Gpio35,
+        PinId::Gpio36,
+        PinId::Gpio43,
+        PinId::Gpio44,
+        PinId::Gpio45,
+        PinId::Gpio46,
+        PinId::Gpio47,
     ];
 
-    #[inline(always)] pub const fn qpy(self) -> u8 { self as u8 }
-    #[inline(always)] pub const fn chip(self) -> u8 { CHIP_OF[self as usize] }
-    #[inline(always)] pub const fn physical_pin(self) -> u8 { PIN_OF[self as usize] }
+    #[inline(always)]
+    pub const fn qpy(self) -> u8 {
+        self as u8
+    }
+    #[inline(always)]
+    pub const fn chip(self) -> u8 {
+        CHIP_OF[self as usize]
+    }
+    #[inline(always)]
+    pub const fn physical_pin(self) -> u8 {
+        PIN_OF[self as usize]
+    }
 
-    pub fn from_qpy(qpy: u8) -> Option<Self> { Self::ALL.into_iter().find(|p| p.qpy() == qpy) }
-    pub fn from_chip(chip: u8) -> Option<Self> { Self::ALL.into_iter().find(|p| p.chip() == chip) }
+    pub fn from_qpy(qpy: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.qpy() == qpy)
+    }
+    pub fn from_chip(chip: u8) -> Option<Self> {
+        Self::ALL.into_iter().find(|p| p.chip() == chip)
+    }
 }
 
 /// Pull configuration.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 #[repr(u32)]
-pub enum Pull { Disable = 0, Up = 1, Down = 2 }
+pub enum Pull {
+    Disable = 0,
+    Up = 1,
+    Down = 2,
+}
 
 /// Edge trigger for the external interrupt controller.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 #[repr(u32)]
-pub enum Trigger { Rising = 1, Falling = 2, Both = 3 }
+pub enum Trigger {
+    Rising = 1,
+    Falling = 2,
+    Both = 3,
+}
 
 const GPIO5_CHIP: u32 = 123;
 #[cfg(feature = "embassy")]
@@ -118,13 +238,19 @@ impl<'d> Output<'d> {
         Ok(Self { pin: Some(pin) })
     }
 
-    pub fn pin(&self) -> PinId { self.pin.as_ref().unwrap().pin_id() }
+    pub fn pin(&self) -> PinId {
+        self.pin.as_ref().unwrap().pin_id()
+    }
 
     pub fn set_level(&mut self, high: bool) -> Result<(), Error> {
         Error::check(unsafe { ffi::ql_gpio_set_level(self.pin().chip() as u32, high as u32) })
     }
-    pub fn set_high(&mut self) -> Result<(), Error> { self.set_level(true) }
-    pub fn set_low(&mut self) -> Result<(), Error> { self.set_level(false) }
+    pub fn set_high(&mut self) -> Result<(), Error> {
+        self.set_level(true)
+    }
+    pub fn set_low(&mut self) -> Result<(), Error> {
+        self.set_level(false)
+    }
 
     /// Deinitialise and return the pin token.
     pub fn release(mut self) -> Peri<'d, AnyPin> {
@@ -136,13 +262,21 @@ impl<'d> Output<'d> {
 
 impl<'d> Drop for Output<'d> {
     fn drop(&mut self) {
-        if let Some(pin) = self.pin.take() { deinit_pin(pin.pin_id()); }
+        if let Some(pin) = self.pin.take() {
+            deinit_pin(pin.pin_id());
+        }
     }
 }
-impl<'d> embedded_hal::digital::ErrorType for Output<'d> { type Error = Error; }
+impl<'d> embedded_hal::digital::ErrorType for Output<'d> {
+    type Error = Error;
+}
 impl<'d> embedded_hal::digital::OutputPin for Output<'d> {
-    fn set_low(&mut self) -> Result<(), Error> { Output::set_low(self) }
-    fn set_high(&mut self) -> Result<(), Error> { Output::set_high(self) }
+    fn set_low(&mut self) -> Result<(), Error> {
+        Output::set_low(self)
+    }
+    fn set_high(&mut self) -> Result<(), Error> {
+        Output::set_high(self)
+    }
 }
 
 /// A GPIO configured as an input.
@@ -159,13 +293,17 @@ impl<'d> Input<'d> {
         init_pin(pin.pin_id(), 0, pull, 0)?;
         Ok(Self { pin: Some(pin) })
     }
-    pub fn pin(&self) -> PinId { self.pin.as_ref().unwrap().pin_id() }
+    pub fn pin(&self) -> PinId {
+        self.pin.as_ref().unwrap().pin_id()
+    }
     pub fn is_high(&self) -> Result<bool, Error> {
         let mut v = 0u8;
         Error::check(unsafe { ffi::ql_gpio_get_level(self.pin().chip() as u32, &mut v) })?;
         Ok(v != 0)
     }
-    pub fn is_low(&self) -> Result<bool, Error> { self.is_high().map(|v| !v) }
+    pub fn is_low(&self) -> Result<bool, Error> {
+        self.is_high().map(|v| !v)
+    }
     pub fn release(mut self) -> Peri<'d, AnyPin> {
         let pin = self.pin.take().unwrap();
         deinit_pin(pin.pin_id());
@@ -174,13 +312,21 @@ impl<'d> Input<'d> {
 }
 impl<'d> Drop for Input<'d> {
     fn drop(&mut self) {
-        if let Some(pin) = self.pin.take() { deinit_pin(pin.pin_id()); }
+        if let Some(pin) = self.pin.take() {
+            deinit_pin(pin.pin_id());
+        }
     }
 }
-impl<'d> embedded_hal::digital::ErrorType for Input<'d> { type Error = Error; }
+impl<'d> embedded_hal::digital::ErrorType for Input<'d> {
+    type Error = Error;
+}
 impl<'d> embedded_hal::digital::InputPin for Input<'d> {
-    fn is_high(&mut self) -> Result<bool, Error> { Input::is_high(self) }
-    fn is_low(&mut self) -> Result<bool, Error> { Input::is_low(self) }
+    fn is_high(&mut self) -> Result<bool, Error> {
+        Input::is_high(self)
+    }
+    fn is_low(&mut self) -> Result<bool, Error> {
+        Input::is_low(self)
+    }
 }
 
 /// A pin whose direction can be changed without giving up ownership.
@@ -193,9 +339,14 @@ impl<'d> Flex<'d> {
     pub fn new<P: Pin>(pin: Peri<'d, P>) -> Result<Self, Error> {
         let pin = pin.degrade();
         init_pin(pin.pin_id(), 0, Pull::Disable, 0)?;
-        Ok(Self { pin: Some(pin), output: false })
+        Ok(Self {
+            pin: Some(pin),
+            output: false,
+        })
     }
-    pub fn pin(&self) -> PinId { self.pin.as_ref().unwrap().pin_id() }
+    pub fn pin(&self) -> PinId {
+        self.pin.as_ref().unwrap().pin_id()
+    }
     pub fn set_input(&mut self, pull: Pull) -> Result<(), Error> {
         Error::check(unsafe { ffi::ql_gpio_set_direction(self.pin().chip() as u32, 0) })?;
         Error::check(unsafe { ffi::ql_gpio_set_pull(self.pin().chip() as u32, pull as u32) })?;
@@ -207,18 +358,26 @@ impl<'d> Flex<'d> {
         self.output = true;
         self.set_level(high)
     }
-    pub fn is_output(&self) -> bool { self.output }
+    pub fn is_output(&self) -> bool {
+        self.output
+    }
     pub fn is_high(&self) -> Result<bool, Error> {
         let mut v = 0u8;
         Error::check(unsafe { ffi::ql_gpio_get_level(self.pin().chip() as u32, &mut v) })?;
         Ok(v != 0)
     }
-    pub fn is_low(&self) -> Result<bool, Error> { self.is_high().map(|v| !v) }
+    pub fn is_low(&self) -> Result<bool, Error> {
+        self.is_high().map(|v| !v)
+    }
     pub fn set_level(&mut self, high: bool) -> Result<(), Error> {
         Error::check(unsafe { ffi::ql_gpio_set_level(self.pin().chip() as u32, high as u32) })
     }
-    pub fn set_high(&mut self) -> Result<(), Error> { self.set_level(true) }
-    pub fn set_low(&mut self) -> Result<(), Error> { self.set_level(false) }
+    pub fn set_high(&mut self) -> Result<(), Error> {
+        self.set_level(true)
+    }
+    pub fn set_low(&mut self) -> Result<(), Error> {
+        self.set_level(false)
+    }
     pub fn release(mut self) -> Peri<'d, AnyPin> {
         let pin = self.pin.take().unwrap();
         deinit_pin(pin.pin_id());
@@ -227,17 +386,29 @@ impl<'d> Flex<'d> {
 }
 impl<'d> Drop for Flex<'d> {
     fn drop(&mut self) {
-        if let Some(pin) = self.pin.take() { deinit_pin(pin.pin_id()); }
+        if let Some(pin) = self.pin.take() {
+            deinit_pin(pin.pin_id());
+        }
     }
 }
-impl<'d> embedded_hal::digital::ErrorType for Flex<'d> { type Error = Error; }
+impl<'d> embedded_hal::digital::ErrorType for Flex<'d> {
+    type Error = Error;
+}
 impl<'d> embedded_hal::digital::OutputPin for Flex<'d> {
-    fn set_low(&mut self) -> Result<(), Error> { Flex::set_low(self) }
-    fn set_high(&mut self) -> Result<(), Error> { Flex::set_high(self) }
+    fn set_low(&mut self) -> Result<(), Error> {
+        Flex::set_low(self)
+    }
+    fn set_high(&mut self) -> Result<(), Error> {
+        Flex::set_high(self)
+    }
 }
 impl<'d> embedded_hal::digital::InputPin for Flex<'d> {
-    fn is_high(&mut self) -> Result<bool, Error> { Flex::is_high(self) }
-    fn is_low(&mut self) -> Result<bool, Error> { Flex::is_low(self) }
+    fn is_high(&mut self) -> Result<bool, Error> {
+        Flex::is_high(self)
+    }
+    fn is_low(&mut self) -> Result<bool, Error> {
+        Flex::is_low(self)
+    }
 }
 
 /// Number of typed pins / external interrupt slots.
@@ -253,7 +424,6 @@ pub fn read_level(pin: PinId) -> Result<bool, Error> {
     Error::check(unsafe { ffi::ql_gpio_get_level(pin.chip() as u32, &mut v) })?;
     Ok(v != 0)
 }
-
 
 // ---------------------------------------------------------------------------
 // External interrupt input and asynchronous edge waits
@@ -342,9 +512,15 @@ impl<'d> ExtiInput<'d> {
         })
     }
 
-    pub fn pin(&self) -> PinId { self.pin.as_ref().unwrap().pin_id() }
-    pub fn is_high(&self) -> Result<bool, Error> { read_level(self.pin()) }
-    pub fn is_low(&self) -> Result<bool, Error> { self.is_high().map(|v| !v) }
+    pub fn pin(&self) -> PinId {
+        self.pin.as_ref().unwrap().pin_id()
+    }
+    pub fn is_high(&self) -> Result<bool, Error> {
+        read_level(self.pin())
+    }
+    pub fn is_low(&self) -> Result<bool, Error> {
+        self.is_high().map(|v| !v)
+    }
     pub fn count(&self) -> u32 {
         COUNTS[self.pin.as_ref().unwrap().value.index()].load(Ordering::Acquire)
     }
@@ -432,7 +608,9 @@ impl<'d> Drop for ExtiInput<'d> {
     }
 }
 
-impl<'d> embedded_hal::digital::ErrorType for ExtiInput<'d> { type Error = Error; }
+impl<'d> embedded_hal::digital::ErrorType for ExtiInput<'d> {
+    type Error = Error;
+}
 
 /// A single armed wait.  The event counter is sampled after arming, then
 /// checked before and after waker registration, so no edge is lost.
@@ -494,8 +672,19 @@ impl<'a, 'd> Future for EdgeFuture<'a, 'd> {
         if this.finished {
             return Poll::Ready(Ok(()));
         }
-        let index = this.owner.as_ref().unwrap().pin.as_ref().unwrap().value.index();
-        if this.immediate || this.error.is_some() || COUNTS[index].load(Ordering::Acquire) != this.baseline {
+        let index = this
+            .owner
+            .as_ref()
+            .unwrap()
+            .pin
+            .as_ref()
+            .unwrap()
+            .value
+            .index();
+        if this.immediate
+            || this.error.is_some()
+            || COUNTS[index].load(Ordering::Acquire) != this.baseline
+        {
             return Poll::Ready(this.finish());
         }
         EXTI_WAKERS[index].register(cx.waker());

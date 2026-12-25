@@ -30,7 +30,6 @@ impl<'d, T: Copy> Peri<'d, T> {
     pub fn reborrow(&mut self) -> Peri<'_, T> {
         Peri::new(self.value)
     }
-
 }
 
 mod sealed {
@@ -142,7 +141,7 @@ impl UartToken for Uart1 {
 impl UartToken for Uart2 {
     const PORT: u32 = 2;
     type Tx = Gpio14; // module pin 67
-    type Rx = Gpio8;  // module pin 68
+    type Rx = Gpio8; // module pin 68
 }
 
 /// An SPI token and its four consumed pins.
@@ -164,14 +163,14 @@ impl SpiToken for Spi0 {
     type Clk = Gpio10; // 40
     type Mosi = Gpio12; // 38
     type Miso = Gpio13; // 39
-    type Cs = Gpio11;  // 37
+    type Cs = Gpio11; // 37
 }
 impl SpiToken for Spi1 {
     const PORT: u32 = 2;
-    type Clk = Gpio1;  // 27
+    type Clk = Gpio1; // 27
     type Mosi = Gpio4; // 25
     type Miso = Gpio3; // 24
-    type Cs = Gpio2;   // 26
+    type Cs = Gpio2; // 26
 }
 
 /// I2C0 token.  SCL (module pin 41) is dedicated and has no GPIO token;
@@ -202,26 +201,44 @@ impl sealed::Sealed for Pm {}
 
 /// The complete set of typed EC200A resources.
 pub struct Peripherals {
-    pub gpio1: Peri<'static, Gpio1>, pub gpio2: Peri<'static, Gpio2>,
-    pub gpio3: Peri<'static, Gpio3>, pub gpio4: Peri<'static, Gpio4>,
-    pub gpio5: Peri<'static, Gpio5>, pub gpio6: Peri<'static, Gpio6>,
-    pub gpio7: Peri<'static, Gpio7>, pub gpio8: Peri<'static, Gpio8>,
-    pub gpio9: Peri<'static, Gpio9>, pub gpio10: Peri<'static, Gpio10>,
-    pub gpio11: Peri<'static, Gpio11>, pub gpio12: Peri<'static, Gpio12>,
-    pub gpio13: Peri<'static, Gpio13>, pub gpio14: Peri<'static, Gpio14>,
-    pub gpio15: Peri<'static, Gpio15>, pub gpio18: Peri<'static, Gpio18>,
-    pub gpio19: Peri<'static, Gpio19>, pub gpio20: Peri<'static, Gpio20>,
-    pub gpio22: Peri<'static, Gpio22>, pub gpio27: Peri<'static, Gpio27>,
-    pub gpio28: Peri<'static, Gpio28>, pub gpio29: Peri<'static, Gpio29>,
-    pub gpio30: Peri<'static, Gpio30>, pub gpio35: Peri<'static, Gpio35>,
-    pub gpio36: Peri<'static, Gpio36>, pub gpio43: Peri<'static, Gpio43>,
-    pub gpio44: Peri<'static, Gpio44>, pub gpio45: Peri<'static, Gpio45>,
-    pub gpio46: Peri<'static, Gpio46>, pub gpio47: Peri<'static, Gpio47>,
-    pub uart1: Peri<'static, Uart1>, pub uart2: Peri<'static, Uart2>,
+    pub gpio1: Peri<'static, Gpio1>,
+    pub gpio2: Peri<'static, Gpio2>,
+    pub gpio3: Peri<'static, Gpio3>,
+    pub gpio4: Peri<'static, Gpio4>,
+    pub gpio5: Peri<'static, Gpio5>,
+    pub gpio6: Peri<'static, Gpio6>,
+    pub gpio7: Peri<'static, Gpio7>,
+    pub gpio8: Peri<'static, Gpio8>,
+    pub gpio9: Peri<'static, Gpio9>,
+    pub gpio10: Peri<'static, Gpio10>,
+    pub gpio11: Peri<'static, Gpio11>,
+    pub gpio12: Peri<'static, Gpio12>,
+    pub gpio13: Peri<'static, Gpio13>,
+    pub gpio14: Peri<'static, Gpio14>,
+    pub gpio15: Peri<'static, Gpio15>,
+    pub gpio18: Peri<'static, Gpio18>,
+    pub gpio19: Peri<'static, Gpio19>,
+    pub gpio20: Peri<'static, Gpio20>,
+    pub gpio22: Peri<'static, Gpio22>,
+    pub gpio27: Peri<'static, Gpio27>,
+    pub gpio28: Peri<'static, Gpio28>,
+    pub gpio29: Peri<'static, Gpio29>,
+    pub gpio30: Peri<'static, Gpio30>,
+    pub gpio35: Peri<'static, Gpio35>,
+    pub gpio36: Peri<'static, Gpio36>,
+    pub gpio43: Peri<'static, Gpio43>,
+    pub gpio44: Peri<'static, Gpio44>,
+    pub gpio45: Peri<'static, Gpio45>,
+    pub gpio46: Peri<'static, Gpio46>,
+    pub gpio47: Peri<'static, Gpio47>,
+    pub uart1: Peri<'static, Uart1>,
+    pub uart2: Peri<'static, Uart2>,
     pub port3: Peri<'static, Port3>,
-    pub spi0: Peri<'static, Spi0>, pub spi1: Peri<'static, Spi1>,
+    pub spi0: Peri<'static, Spi0>,
+    pub spi1: Peri<'static, Spi1>,
     pub i2c0: Peri<'static, I2c0>,
-    pub fs: Peri<'static, Fs>, pub pm: Peri<'static, Pm>,
+    pub fs: Peri<'static, Fs>,
+    pub pm: Peri<'static, Pm>,
 }
 
 static TAKEN: AtomicBool = AtomicBool::new(false);
@@ -237,24 +254,44 @@ impl Peripherals {
             return None;
         }
         Some(Peripherals {
-            gpio1: Peri::new(Gpio1), gpio2: Peri::new(Gpio2),
-            gpio3: Peri::new(Gpio3), gpio4: Peri::new(Gpio4),
-            gpio5: Peri::new(Gpio5), gpio6: Peri::new(Gpio6),
-            gpio7: Peri::new(Gpio7), gpio8: Peri::new(Gpio8),
-            gpio9: Peri::new(Gpio9), gpio10: Peri::new(Gpio10),
-            gpio11: Peri::new(Gpio11), gpio12: Peri::new(Gpio12),
-            gpio13: Peri::new(Gpio13), gpio14: Peri::new(Gpio14),
-            gpio15: Peri::new(Gpio15), gpio18: Peri::new(Gpio18),
-            gpio19: Peri::new(Gpio19), gpio20: Peri::new(Gpio20),
-            gpio22: Peri::new(Gpio22), gpio27: Peri::new(Gpio27),
-            gpio28: Peri::new(Gpio28), gpio29: Peri::new(Gpio29),
-            gpio30: Peri::new(Gpio30), gpio35: Peri::new(Gpio35),
-            gpio36: Peri::new(Gpio36), gpio43: Peri::new(Gpio43),
-            gpio44: Peri::new(Gpio44), gpio45: Peri::new(Gpio45),
-            gpio46: Peri::new(Gpio46), gpio47: Peri::new(Gpio47),
-            uart1: Peri::new(Uart1), uart2: Peri::new(Uart2),
-            port3: Peri::new(Port3), spi0: Peri::new(Spi0), spi1: Peri::new(Spi1),
-            i2c0: Peri::new(I2c0), fs: Peri::new(Fs), pm: Peri::new(Pm),
+            gpio1: Peri::new(Gpio1),
+            gpio2: Peri::new(Gpio2),
+            gpio3: Peri::new(Gpio3),
+            gpio4: Peri::new(Gpio4),
+            gpio5: Peri::new(Gpio5),
+            gpio6: Peri::new(Gpio6),
+            gpio7: Peri::new(Gpio7),
+            gpio8: Peri::new(Gpio8),
+            gpio9: Peri::new(Gpio9),
+            gpio10: Peri::new(Gpio10),
+            gpio11: Peri::new(Gpio11),
+            gpio12: Peri::new(Gpio12),
+            gpio13: Peri::new(Gpio13),
+            gpio14: Peri::new(Gpio14),
+            gpio15: Peri::new(Gpio15),
+            gpio18: Peri::new(Gpio18),
+            gpio19: Peri::new(Gpio19),
+            gpio20: Peri::new(Gpio20),
+            gpio22: Peri::new(Gpio22),
+            gpio27: Peri::new(Gpio27),
+            gpio28: Peri::new(Gpio28),
+            gpio29: Peri::new(Gpio29),
+            gpio30: Peri::new(Gpio30),
+            gpio35: Peri::new(Gpio35),
+            gpio36: Peri::new(Gpio36),
+            gpio43: Peri::new(Gpio43),
+            gpio44: Peri::new(Gpio44),
+            gpio45: Peri::new(Gpio45),
+            gpio46: Peri::new(Gpio46),
+            gpio47: Peri::new(Gpio47),
+            uart1: Peri::new(Uart1),
+            uart2: Peri::new(Uart2),
+            port3: Peri::new(Port3),
+            spi0: Peri::new(Spi0),
+            spi1: Peri::new(Spi1),
+            i2c0: Peri::new(I2c0),
+            fs: Peri::new(Fs),
+            pm: Peri::new(Pm),
         })
     }
 

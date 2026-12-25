@@ -22,8 +22,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::os::{Mutex, MutexGuard, WAIT_FOREVER_MS};
 use ec200a_sys::ffi::{
-    lwip_bind, lwip_close, lwip_connect, lwip_fcntl, lwip_freeaddrinfo, lwip_getaddrinfo,
-    lwip_getaddrinfo_with_pcid, lwip_getsockopt, lwip_getTcpState, lwip_recv, lwip_recvfrom,
+    lwip_bind, lwip_close, lwip_connect, lwip_fcntl, lwip_freeaddrinfo, lwip_getTcpState,
+    lwip_getaddrinfo, lwip_getaddrinfo_with_pcid, lwip_getsockopt, lwip_recv, lwip_recvfrom,
     lwip_select, lwip_send, lwip_sendto, lwip_socket, netif_get_default_nw, ql_get_soc_errno,
 };
 
@@ -206,9 +206,7 @@ impl Timeval {
 /// Milliseconds elapsed since `start` (`systicks` tick = 5 ms, wrapping u32).
 #[inline]
 pub(crate) fn elapsed_ms_since(start: u32) -> u32 {
-    crate::os::systicks()
-        .wrapping_sub(start)
-        .wrapping_mul(5)
+    crate::os::systicks().wrapping_sub(start).wrapping_mul(5)
 }
 
 // ---------------------------------------------------------------------------
@@ -391,11 +389,7 @@ pub(crate) fn send_nonblock(fd: i32, buf: &[u8]) -> Result<usize, Error> {
 }
 
 /// Non-blocking `lwip_sendto(fd, buf, len, 0, sa, 16)`.
-pub(crate) fn sendto_nonblock(
-    fd: i32,
-    buf: &[u8],
-    remote: SocketAddrV4,
-) -> Result<usize, Error> {
+pub(crate) fn sendto_nonblock(fd: i32, buf: &[u8], remote: SocketAddrV4) -> Result<usize, Error> {
     let sa = encode_sockaddr(remote);
     let _g = guard()?;
     let n = unsafe { lwip_sendto(fd, buf.as_ptr(), buf.len() as u32, 0, sa.as_ptr(), 16) };
@@ -408,10 +402,7 @@ pub(crate) fn sendto_nonblock(
 }
 
 /// Non-blocking `lwip_recvfrom(fd, buf, len, 0, &from, &fromlen=16)`.
-pub(crate) fn recvfrom_nonblock(
-    fd: i32,
-    buf: &mut [u8],
-) -> Result<(usize, SocketAddrV4), Error> {
+pub(crate) fn recvfrom_nonblock(fd: i32, buf: &mut [u8]) -> Result<(usize, SocketAddrV4), Error> {
     let mut from = [0u8; 16];
     let mut fromlen: u32 = 16;
     let _g = guard()?;
@@ -648,13 +639,7 @@ pub(crate) fn resolve_v4_raw(host: &str) -> Result<Ipv4Addr, Error> {
             unsafe { lwip_getaddrinfo(hbuf.as_ptr(), null_mut(), hints.as_ptr(), &mut res) }
         } else {
             unsafe {
-                lwip_getaddrinfo_with_pcid(
-                    hbuf.as_ptr(),
-                    null_mut(),
-                    hints.as_ptr(),
-                    &mut res,
-                    1,
-                )
+                lwip_getaddrinfo_with_pcid(hbuf.as_ptr(), null_mut(), hints.as_ptr(), &mut res, 1)
             }
         };
         let err = if rc != 0 { errno() } else { 0 };

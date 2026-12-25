@@ -84,13 +84,21 @@ impl File {
     /// Read up to `buf.len()` bytes; returns `0` at EOF.
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         let rc = unsafe { ffi::ql_fread(buf.as_mut_ptr(), 1, buf.len() as u32, self.fp) };
-        if rc < 0 { Err(Error(rc)) } else { Ok(rc as usize) }
+        if rc < 0 {
+            Err(Error(rc))
+        } else {
+            Ok(rc as usize)
+        }
     }
 
     /// Write up to `data.len()` bytes; returns the number of bytes written.
     pub fn write(&mut self, data: &[u8]) -> Result<usize, Error> {
         let rc = unsafe { ffi::ql_fwrite(data.as_ptr(), 1, data.len() as u32, self.fp) };
-        if rc < 0 { Err(Error(rc)) } else { Ok(rc as usize) }
+        if rc < 0 {
+            Err(Error(rc))
+        } else {
+            Ok(rc as usize)
+        }
     }
 
     /// Write all of `data`, looping on short writes.

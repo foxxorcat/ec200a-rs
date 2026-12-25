@@ -77,7 +77,6 @@ impl Semaphore {
     pub unsafe fn release_raw(handle: *mut u8) -> Result<(), Error> {
         Error::from_rc(unsafe { ql_rtos_semaphore_release(handle) })
     }
-
 }
 
 impl Drop for Semaphore {

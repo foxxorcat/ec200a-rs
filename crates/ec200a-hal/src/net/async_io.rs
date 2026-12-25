@@ -168,7 +168,13 @@ pub fn init() -> Result<(), Error> {
         REACTOR_READY.store(true, Ordering::Release);
         // Spawn the reactor thread once; it runs forever, so the handle is
         // intentionally never dropped (dropping would request task deletion).
-        match Task::spawn(net_reactor_entry, 0, REACTOR_STACK, REACTOR_PRIO, b"net_reactor\0") {
+        match Task::spawn(
+            net_reactor_entry,
+            0,
+            REACTOR_STACK,
+            REACTOR_PRIO,
+            b"net_reactor\0",
+        ) {
             Ok(task) => core::mem::forget(task),
             Err(e) => {
                 REACTOR_READY.store(false, Ordering::Release);
@@ -450,8 +456,7 @@ pub unsafe extern "C" fn net_reactor_entry(_arg: usize) {
         }
 
         // 3) Re-check each armed slot under the slot lock and collect wakers.
-        let mut wake_items: [Option<Waker>; MAX_SLOTS * 2] =
-            core::array::from_fn(|_| None);
+        let mut wake_items: [Option<Waker>; MAX_SLOTS * 2] = core::array::from_fn(|_| None);
         match lock_slots() {
             Ok(mut t) => {
                 for (i, s) in t.slots.iter_mut().enumerate() {

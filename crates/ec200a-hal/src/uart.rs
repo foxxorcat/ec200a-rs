@@ -7,7 +7,6 @@
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicUsize, Ordering};
 
-use ec200a_sys::ffi;
 #[cfg(feature = "embassy")]
 use core::future::Future;
 #[cfg(feature = "embassy")]
@@ -18,16 +17,17 @@ use core::ptr::null;
 use core::sync::atomic::AtomicU32;
 #[cfg(feature = "embassy")]
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use ec200a_sys::ffi;
 #[cfg(feature = "embassy")]
 use embassy_sync::waitqueue::AtomicWaker;
 #[cfg(feature = "embassy")]
 use embassy_time::Timer;
 
 use crate::os::Task;
-use crate::peripherals::{Peri, UartToken};
-use crate::periph::{Blocking, Error};
 #[cfg(feature = "embassy")]
 use crate::periph::Async;
+use crate::periph::{Blocking, Error};
+use crate::peripherals::{Peri, UartToken};
 
 static PORT_REFS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 #[cfg(feature = "embassy")]
@@ -70,9 +70,13 @@ fn rx_event(port: u32) {
 // We only latch the notification; the actual read is performed by the future
 // in executor context, never by this callback.
 #[cfg(feature = "embassy")]
-extern "C" fn uart1_rx_cb(_port: u32, _readable_len: *const u32) { rx_event(1); }
+extern "C" fn uart1_rx_cb(_port: u32, _readable_len: *const u32) {
+    rx_event(1);
+}
 #[cfg(feature = "embassy")]
-extern "C" fn uart2_rx_cb(_port: u32, _readable_len: *const u32) { rx_event(2); }
+extern "C" fn uart2_rx_cb(_port: u32, _readable_len: *const u32) {
+    rx_event(2);
+}
 
 /// Number of RX notifications observed for a port (diagnostics only).
 #[cfg(feature = "embassy")]
@@ -84,7 +88,9 @@ pub fn rx_event_count(port: u32) -> u32 {
     }
 }
 #[cfg(not(feature = "embassy"))]
-pub fn rx_event_count(_port: u32) -> u32 { 0 }
+pub fn rx_event_count(_port: u32) -> u32 {
+    0
+}
 
 fn open_port<T: UartToken>(baud: u32, flow: bool) -> Result<u32, Error> {
     let port = T::PORT;
@@ -155,7 +161,9 @@ pub struct UartRx<'d, M> {
 }
 
 impl<'d, M> Uart<'d, M> {
-    pub fn port(&self) -> u32 { self.port }
+    pub fn port(&self) -> u32 {
+        self.port
+    }
 
     /// Split into read/write halves.  The port closes when the last half is
     /// dropped, not when the first half goes away.
@@ -164,8 +172,16 @@ impl<'d, M> Uart<'d, M> {
         PORT_REFS[port as usize].fetch_add(1, Ordering::AcqRel);
         core::mem::forget(self);
         (
-            UartTx { port, _mode: PhantomData, _lifetime: PhantomData },
-            UartRx { port, _mode: PhantomData, _lifetime: PhantomData },
+            UartTx {
+                port,
+                _mode: PhantomData,
+                _lifetime: PhantomData,
+            },
+            UartRx {
+                port,
+                _mode: PhantomData,
+                _lifetime: PhantomData,
+            },
         )
     }
 }
@@ -178,7 +194,11 @@ impl<'d> Uart<'d, Blocking> {
         baud: u32,
     ) -> Result<Self, Error> {
         let port = open_port::<T>(baud, false)?;
-        Ok(Self { port, _mode: PhantomData, _lifetime: PhantomData })
+        Ok(Self {
+            port,
+            _mode: PhantomData,
+            _lifetime: PhantomData,
+        })
     }
 
     pub fn new_with_flow<T: UartToken>(
@@ -190,7 +210,11 @@ impl<'d> Uart<'d, Blocking> {
     ) -> Result<Self, Error> {
         let port = open_port::<T>(baud, flow)?;
         let _ = (token, tx, rx);
-        Ok(Self { port, _mode: PhantomData, _lifetime: PhantomData })
+        Ok(Self {
+            port,
+            _mode: PhantomData,
+            _lifetime: PhantomData,
+        })
     }
 }
 
@@ -213,25 +237,53 @@ impl<'d> Uart<'d, Async> {
             close_port(port);
             return Err(Error(rc));
         }
-        Ok(Self { port, _mode: PhantomData, _lifetime: PhantomData })
+        Ok(Self {
+            port,
+            _mode: PhantomData,
+            _lifetime: PhantomData,
+        })
     }
 }
 
-impl<'d, M> Drop for Uart<'d, M> { fn drop(&mut self) { close_port(self.port); } }
-impl<'d, M> Drop for UartTx<'d, M> { fn drop(&mut self) { close_port(self.port); } }
-impl<'d, M> Drop for UartRx<'d, M> { fn drop(&mut self) { close_port(self.port); } }
+impl<'d, M> Drop for Uart<'d, M> {
+    fn drop(&mut self) {
+        close_port(self.port);
+    }
+}
+impl<'d, M> Drop for UartTx<'d, M> {
+    fn drop(&mut self) {
+        close_port(self.port);
+    }
+}
+impl<'d, M> Drop for UartRx<'d, M> {
+    fn drop(&mut self) {
+        close_port(self.port);
+    }
+}
 
-impl<'d, M> UartTx<'d, M> { pub fn port(&self) -> u32 { self.port } }
-impl<'d, M> UartRx<'d, M> { pub fn port(&self) -> u32 { self.port } }
+impl<'d, M> UartTx<'d, M> {
+    pub fn port(&self) -> u32 {
+        self.port
+    }
+}
+impl<'d, M> UartRx<'d, M> {
+    pub fn port(&self) -> u32 {
+        self.port
+    }
+}
 
 fn read_once(port: u32, buf: &mut [u8]) -> Result<usize, Error> {
-    if buf.is_empty() { return Ok(0); }
+    if buf.is_empty() {
+        return Ok(0);
+    }
     let n = unsafe { ffi::ql_uart_read(port, buf.as_mut_ptr(), buf.len() as u32) };
     if n < 0 { Err(Error(n)) } else { Ok(n as usize) }
 }
 
 fn write_once(port: u32, buf: &[u8]) -> Result<usize, Error> {
-    if buf.is_empty() { return Ok(0); }
+    if buf.is_empty() {
+        return Ok(0);
+    }
     let n = unsafe { ffi::ql_uart_write(port, buf.as_ptr(), buf.len() as u32) };
     if n < 0 { Err(Error(n)) } else { Ok(n as usize) }
 }
@@ -239,7 +291,9 @@ fn write_once(port: u32, buf: &[u8]) -> Result<usize, Error> {
 fn blocking_read(port: u32, buf: &mut [u8]) -> Result<usize, Error> {
     loop {
         let n = read_once(port, buf)?;
-        if n != 0 || buf.is_empty() { return Ok(n); }
+        if n != 0 || buf.is_empty() {
+            return Ok(n);
+        }
         let _ = Task::sleep_ms(1);
     }
 }
@@ -247,7 +301,9 @@ fn blocking_read(port: u32, buf: &mut [u8]) -> Result<usize, Error> {
 fn blocking_write(port: u32, buf: &[u8]) -> Result<usize, Error> {
     loop {
         let n = write_once(port, buf)?;
-        if n != 0 || buf.is_empty() { return Ok(n); }
+        if n != 0 || buf.is_empty() {
+            return Ok(n);
+        }
         let _ = Task::sleep_ms(1);
     }
 }
@@ -261,7 +317,9 @@ impl<'d> UartTx<'d, Blocking> {
     pub fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         blocking_write(self.port, buf)
     }
-    pub fn flush(&mut self) -> Result<(), Error> { Ok(()) }
+    pub fn flush(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 #[cfg(feature = "embassy")]
@@ -275,7 +333,9 @@ impl<'a> Future for RxFuture<'a> {
     type Output = Result<usize, Error>;
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        if this.buf.is_empty() { return Poll::Ready(Ok(0)); }
+        if this.buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
         match read_once(this.port, this.buf) {
             Ok(0) => {}
             Ok(n) => return Poll::Ready(Ok(n)),
@@ -303,7 +363,10 @@ impl<'a> Drop for RxFuture<'a> {
 #[cfg(feature = "embassy")]
 impl<'d> UartRx<'d, Async> {
     pub fn read<'a>(&mut self, buf: &'a mut [u8]) -> RxFuture<'a> {
-        RxFuture { port: self.port, buf }
+        RxFuture {
+            port: self.port,
+            buf,
+        }
     }
 }
 
@@ -311,7 +374,9 @@ impl<'d> UartRx<'d, Async> {
 async fn async_write(port: u32, buf: &[u8]) -> Result<usize, Error> {
     loop {
         let n = write_once(port, buf)?;
-        if n != 0 || buf.is_empty() { return Ok(n); }
+        if n != 0 || buf.is_empty() {
+            return Ok(n);
+        }
         // No verified TX callback exists in the ql_uart_register_cb ABI;
         // a timer wait is preferable to spinning in the executor.
         Timer::after_millis(1).await;
@@ -323,7 +388,9 @@ impl<'d> UartTx<'d, Async> {
     pub async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         async_write(self.port, buf).await
     }
-    pub async fn flush(&mut self) -> Result<(), Error> { Ok(()) }
+    pub async fn flush(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
 impl<'d> Uart<'d, Blocking> {
@@ -333,22 +400,36 @@ impl<'d> Uart<'d, Blocking> {
     pub fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         blocking_write(self.port, buf)
     }
-    pub fn flush(&mut self) -> Result<(), Error> { Ok(()) }
+    pub fn flush(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
 }
 #[cfg(feature = "embassy")]
 impl<'d> Uart<'d, Async> {
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
-        RxFuture { port: self.port, buf }.await
+        RxFuture {
+            port: self.port,
+            buf,
+        }
+        .await
     }
     pub async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         async_write(self.port, buf).await
     }
-    pub async fn flush(&mut self) -> Result<(), Error> { Ok(()) }
+    pub async fn flush(&mut self) -> Result<(), Error> {
+        Ok(())
+    }
 }
 
-impl<'d> embedded_io::ErrorType for Uart<'d, Blocking> { type Error = Error; }
-impl<'d> embedded_io::ErrorType for UartTx<'d, Blocking> { type Error = Error; }
-impl<'d> embedded_io::ErrorType for UartRx<'d, Blocking> { type Error = Error; }
+impl<'d> embedded_io::ErrorType for Uart<'d, Blocking> {
+    type Error = Error;
+}
+impl<'d> embedded_io::ErrorType for UartTx<'d, Blocking> {
+    type Error = Error;
+}
+impl<'d> embedded_io::ErrorType for UartRx<'d, Blocking> {
+    type Error = Error;
+}
 impl<'d> embedded_io::Read for Uart<'d, Blocking> {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         Uart::<'d, Blocking>::read(self, buf)
@@ -358,7 +439,9 @@ impl<'d> embedded_io::Write for Uart<'d, Blocking> {
     fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         Uart::<'d, Blocking>::write(self, buf)
     }
-    fn flush(&mut self) -> Result<(), Error> { Uart::<'d, Blocking>::flush(self) }
+    fn flush(&mut self) -> Result<(), Error> {
+        Uart::<'d, Blocking>::flush(self)
+    }
 }
 impl<'d> embedded_io::Read for UartRx<'d, Blocking> {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
@@ -369,15 +452,23 @@ impl<'d> embedded_io::Write for UartTx<'d, Blocking> {
     fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         UartTx::<'d, Blocking>::write(self, buf)
     }
-    fn flush(&mut self) -> Result<(), Error> { UartTx::<'d, Blocking>::flush(self) }
+    fn flush(&mut self) -> Result<(), Error> {
+        UartTx::<'d, Blocking>::flush(self)
+    }
 }
 
 #[cfg(feature = "embassy")]
-impl<'d> embedded_io::ErrorType for Uart<'d, Async> { type Error = Error; }
+impl<'d> embedded_io::ErrorType for Uart<'d, Async> {
+    type Error = Error;
+}
 #[cfg(feature = "embassy")]
-impl<'d> embedded_io::ErrorType for UartTx<'d, Async> { type Error = Error; }
+impl<'d> embedded_io::ErrorType for UartTx<'d, Async> {
+    type Error = Error;
+}
 #[cfg(feature = "embassy")]
-impl<'d> embedded_io::ErrorType for UartRx<'d, Async> { type Error = Error; }
+impl<'d> embedded_io::ErrorType for UartRx<'d, Async> {
+    type Error = Error;
+}
 #[cfg(feature = "embassy")]
 impl<'d> embedded_io_async::Read for Uart<'d, Async> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
@@ -389,7 +480,9 @@ impl<'d> embedded_io_async::Write for Uart<'d, Async> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         Uart::<'d, Async>::write(self, buf).await
     }
-    async fn flush(&mut self) -> Result<(), Error> { Uart::<'d, Async>::flush(self).await }
+    async fn flush(&mut self) -> Result<(), Error> {
+        Uart::<'d, Async>::flush(self).await
+    }
 }
 #[cfg(feature = "embassy")]
 impl<'d> embedded_io_async::Read for UartRx<'d, Async> {
@@ -402,5 +495,7 @@ impl<'d> embedded_io_async::Write for UartTx<'d, Async> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         UartTx::<'d, Async>::write(self, buf).await
     }
-    async fn flush(&mut self) -> Result<(), Error> { UartTx::<'d, Async>::flush(self).await }
+    async fn flush(&mut self) -> Result<(), Error> {
+        UartTx::<'d, Async>::flush(self).await
+    }
 }

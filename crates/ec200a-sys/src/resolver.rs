@@ -77,11 +77,7 @@ pub unsafe fn lookup(handoff_r0: u32, name: &str) -> Option<usize> {
     // buf[bytes.len()] is already 0 (NUL terminator)
     let resolver: unsafe extern "C" fn(*const u8) -> usize = unsafe { core::mem::transmute(f) };
     let addr = unsafe { resolver(buf.as_ptr()) };
-    if addr == 0 {
-        None
-    } else {
-        Some(addr)
-    }
+    if addr == 0 { None } else { Some(addr) }
 }
 
 /// Resolve an OSLO export and transmute its address to a function-pointer type.

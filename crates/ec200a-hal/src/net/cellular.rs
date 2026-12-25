@@ -281,10 +281,7 @@ impl Modem {
         if rc != 0 {
             return Err(Error::Os(rc));
         }
-        Ok(buf
-            .iter()
-            .position(|&b| b == 0)
-            .unwrap_or(buf.len()))
+        Ok(buf.iter().position(|&b| b == 0).unwrap_or(buf.len()))
     }
 
     /// Read the default APN (`index == 0`) into `buf`.
@@ -373,11 +370,7 @@ impl Modem {
     /// Deactivate the PDP context (`ql_stop_data_call(sim_id, ip_version)`).
     pub fn stop_data_call(&self, ip_version: u8) -> Result<(), Error> {
         let rc = unsafe { ql_stop_data_call(self.sim_id, ip_version) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(Error::Os(rc))
-        }
+        if rc == 0 { Ok(()) } else { Err(Error::Os(rc)) }
     }
 
     /// Enable/disable OSLO auto-connect for this SIM (`ql_set_auto_connect`).
@@ -389,11 +382,7 @@ impl Modem {
         let rc = unsafe {
             ec200a_sys::ffi::ql_set_auto_connect(self.sim_id, if enable { 1 } else { 0 })
         };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(Error::Os(rc))
-        }
+        if rc == 0 { Ok(()) } else { Err(Error::Os(rc)) }
     }
 
     /// Read the OSLO/lwIP DNS servers (`ql_get_lwip_dns(sim, out64)`; raw
@@ -401,11 +390,7 @@ impl Modem {
     /// numeric v4 DNS servers used by lwIP).
     pub fn read_lwip_dns(&self, buf: &mut [u8; 64]) -> Result<(), Error> {
         let rc = unsafe { ec200a_sys::ffi::ql_get_lwip_dns(self.sim_id as u32, buf.as_mut_ptr()) };
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(Error::Os(rc))
-        }
+        if rc == 0 { Ok(()) } else { Err(Error::Os(rc)) }
     }
 }
 

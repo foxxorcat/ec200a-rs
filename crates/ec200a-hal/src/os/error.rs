@@ -45,10 +45,6 @@ impl Error {
 
     #[inline(always)]
     pub(crate) fn from_rc(rc: i32) -> Result<(), Error> {
-        if rc == 0 {
-            Ok(())
-        } else {
-            Err(Error(rc))
-        }
+        if rc == 0 { Ok(()) } else { Err(Error(rc)) }
     }
 }

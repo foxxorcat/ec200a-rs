@@ -101,60 +101,52 @@ unsafe extern "C" fn offload_worker_entry(_arg: usize) {
     // The worker owns JOB while BUSY; all raw FFI calls are confined to this
     // explicitly unsafe ThreadX entry shim.
     unsafe {
-    loop {
-        // This is the only idle wait: no timer, no busy polling.
-        if sem().wait_forever().is_err() {
-            // An OS error should not turn into a hot loop either.
-            let _ = Task::sleep_ms(5);
-            continue;
+        loop {
+            // This is the only idle wait: no timer, no busy polling.
+            if sem().wait_forever().is_err() {
+                // An OS error should not turn into a hot loop either.
+                let _ = Task::sleep_ms(5);
+                continue;
+            }
+            if STATE.load(Ordering::Acquire) != PENDING {
+                continue;
+            }
+            STATE.store(BUSY, Ordering::Release);
+            let job = &mut *JOB.0.get();
+            let rc = match job.kind {
+                SPI_READ => ffi::ql_spi_read(job.port, job.rx.as_mut_ptr(), job.len),
+                SPI_WRITE => ffi::ql_spi_write(job.port, job.tx.as_ptr(), job.len),
+                SPI_XFER => {
+                    ffi::ql_spi_write_read(job.port, job.rx.as_mut_ptr(), job.tx.as_ptr(), job.len)
+                }
+                I2C_WRITE => {
+                    ffi::ql_i2c_write_ext(job.port, job.addr, null(), 0, job.tx.as_ptr(), job.len)
+                }
+                I2C_READ => ffi::ql_i2c_read_ext_delay(
+                    job.port,
+                    job.addr,
+                    null(),
+                    0,
+                    job.rx.as_mut_ptr(),
+                    job.len,
+                    0,
+                ),
+                I2C_WRITE_READ => ffi::ql_i2c_read_ext_delay(
+                    job.port,
+                    job.addr,
+                    job.tx.as_ptr(),
+                    job.cmd_len,
+                    job.rx.as_mut_ptr(),
+                    job.len,
+                    0,
+                ),
+                _ => -22,
+            };
+            job.result = rc;
+            STATE.store(DONE, Ordering::Release);
+            DONE_WAKER.wake();
+            BUSY_WAKER.wake();
         }
-        if STATE.load(Ordering::Acquire) != PENDING {
-            continue;
-        }
-        STATE.store(BUSY, Ordering::Release);
-        let job = &mut *JOB.0.get();
-        let rc = match job.kind {
-            SPI_READ => ffi::ql_spi_read(job.port, job.rx.as_mut_ptr(), job.len),
-            SPI_WRITE => ffi::ql_spi_write(job.port, job.tx.as_ptr(), job.len),
-            SPI_XFER => ffi::ql_spi_write_read(
-                job.port,
-                job.rx.as_mut_ptr(),
-                job.tx.as_ptr(),
-                job.len,
-            ),
-            I2C_WRITE => ffi::ql_i2c_write_ext(
-                job.port,
-                job.addr,
-                null(),
-                0,
-                job.tx.as_ptr(),
-                job.len,
-            ),
-            I2C_READ => ffi::ql_i2c_read_ext_delay(
-                job.port,
-                job.addr,
-                null(),
-                0,
-                job.rx.as_mut_ptr(),
-                job.len,
-                0,
-            ),
-            I2C_WRITE_READ => ffi::ql_i2c_read_ext_delay(
-                job.port,
-                job.addr,
-                job.tx.as_ptr(),
-                job.cmd_len,
-                job.rx.as_mut_ptr(),
-                job.len,
-                0,
-            ),
-            _ => -22,
-        };
-        job.result = rc;
-        STATE.store(DONE, Ordering::Release);
-        DONE_WAKER.wake();
-        BUSY_WAKER.wake();
-    }
     }
 }
 
@@ -294,7 +286,11 @@ fn try_start(
     job.port = port;
     job.addr = addr;
     job.cmd_len = cmd.len() as u32;
-    job.len = if copy_rx { out_len as u32 } else { data.len() as u32 };
+    job.len = if copy_rx {
+        out_len as u32
+    } else {
+        data.len() as u32
+    };
     job.result = 0;
     if !cmd.is_empty() {
         job.tx[..cmd.len()].copy_from_slice(cmd);
@@ -349,11 +345,7 @@ pub(crate) async fn spi_write(port: u32, data: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-pub(crate) async fn spi_transfer(
-    port: u32,
-    read: &mut [u8],
-    write: &[u8],
-) -> Result<(), Error> {
+pub(crate) async fn spi_transfer(port: u32, read: &mut [u8], write: &[u8]) -> Result<(), Error> {
     let common = read.len().min(write.len());
     for (r, w) in read[..common]
         .chunks_mut(BUF)
@@ -377,9 +369,18 @@ pub(crate) async fn spi_transfer_in_place(port: u32, words: &mut [u8]) -> Result
         let n = chunk.len();
         let mut tx = [0u8; BUF];
         tx[..n].copy_from_slice(chunk);
-        start(SPI_XFER, port, 0, &[], &tx[..n], chunk.as_mut_ptr(), n, true)
-            .await?
-            .await?;
+        start(
+            SPI_XFER,
+            port,
+            0,
+            &[],
+            &tx[..n],
+            chunk.as_mut_ptr(),
+            n,
+            true,
+        )
+        .await?
+        .await?;
     }
     Ok(())
 }
@@ -388,9 +389,18 @@ pub(crate) async fn i2c_write(port: u32, addr: u8, data: &[u8]) -> Result<(), Er
     if data.len() > BUF {
         return Err(Error(-22));
     }
-    start(I2C_WRITE, port, addr as u32, &[], data, null_mut(), 0, false)
-        .await?
-        .await
+    start(
+        I2C_WRITE,
+        port,
+        addr as u32,
+        &[],
+        data,
+        null_mut(),
+        0,
+        false,
+    )
+    .await?
+    .await
 }
 
 pub(crate) async fn i2c_read(port: u32, addr: u8, out: &mut [u8]) -> Result<(), Error> {
@@ -398,9 +408,18 @@ pub(crate) async fn i2c_read(port: u32, addr: u8, out: &mut [u8]) -> Result<(), 
         return Err(Error(-22));
     }
     let n = out.len();
-    start(I2C_READ, port, addr as u32, &[], &[], out.as_mut_ptr(), n, true)
-        .await?
-        .await
+    start(
+        I2C_READ,
+        port,
+        addr as u32,
+        &[],
+        &[],
+        out.as_mut_ptr(),
+        n,
+        true,
+    )
+    .await?
+    .await
 }
 
 pub(crate) async fn i2c_write_read(
@@ -426,4 +445,3 @@ pub(crate) async fn i2c_write_read(
     .await?
     .await
 }
-

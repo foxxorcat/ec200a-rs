@@ -36,18 +36,18 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::net::{Ipv4Addr, SocketAddrV4};
-use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
 
 use ec200a_hal::net::async_io::{self, AsyncTcpStream};
-use ec200a_hal::net::cellular::{Modem, NetworkStatus, IP_VERSION_IPV4};
+use ec200a_hal::net::cellular::{IP_VERSION_IPV4, Modem, NetworkStatus};
 use ec200a_hal::net::embedded_io::Write as _;
 use ec200a_hal::net::embedded_io_async::Write as _;
-use ec200a_hal::net::{sync, Error};
+use ec200a_hal::net::{Error, sync};
 use ec200a_hal::os::Task;
 use ec200a_hal::{download, port3};
 use ec200a_rt::embassy;
 use ec200a_sys::diag;
-use embassy_time::{with_timeout, Duration, Timer};
+use embassy_time::{Duration, Timer, with_timeout};
 
 // ===========================================================================
 // Limits
@@ -225,9 +225,8 @@ fn is_host_ok(host: &[u8]) -> bool {
     if host.is_empty() || host.len() > 63 {
         return false;
     }
-    host.iter().all(|&b| {
-        b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_'
-    })
+    host.iter()
+        .all(|&b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-' || b == b'_')
 }
 
 /// Build `GET / HTTP/1.0\r\nHost: <host>\r\nUser-Agent: ec200a-net/1\r\n\r\n`.
@@ -515,7 +514,13 @@ async fn cmd_dns(st: &'static NetState, arg: &[u8]) {
         }
     };
     if let Err(e) = submit_job(st, JOB_DNS, host).await {
-        Line::new().s("dns ").bytes(host).s(" err=").i(e).s("\r\n").send();
+        Line::new()
+            .s("dns ")
+            .bytes(host)
+            .s(" err=")
+            .i(e)
+            .s("\r\n")
+            .send();
         return;
     }
     wait_done(st).await;
@@ -524,7 +529,13 @@ async fn cmd_dns(st: &'static NetState, arg: &[u8]) {
     let ms = st.result_ms.load(Ordering::Relaxed);
     st.job_state.store(JOB_IDLE, Ordering::Release);
     if err != 0 {
-        Line::new().s("dns ").bytes(host).s(" err=").i(err).s("\r\n").send();
+        Line::new()
+            .s("dns ")
+            .bytes(host)
+            .s(" err=")
+            .i(err)
+            .s("\r\n")
+            .send();
     } else {
         st.dns_cnt.fetch_add(1, Ordering::Relaxed);
         Line::new()
@@ -548,7 +559,13 @@ async fn cmd_sync(st: &'static NetState, arg: &[u8]) {
         }
     };
     if let Err(e) = submit_job(st, JOB_SYNC, host).await {
-        Line::new().s("sync ").bytes(host).s(" err=").i(e).s("\r\n").send();
+        Line::new()
+            .s("sync ")
+            .bytes(host)
+            .s(" err=")
+            .i(e)
+            .s("\r\n")
+            .send();
         return;
     }
     wait_done(st).await;
@@ -563,7 +580,13 @@ async fn cmd_sync(st: &'static NetState, arg: &[u8]) {
     }
     st.job_state.store(JOB_IDLE, Ordering::Release);
     if err != 0 {
-        Line::new().s("sync ").bytes(host).s(" err=").i(err).s("\r\n").send();
+        Line::new()
+            .s("sync ")
+            .bytes(host)
+            .s(" err=")
+            .i(err)
+            .s("\r\n")
+            .send();
     } else {
         st.sync_cnt.fetch_add(1, Ordering::Relaxed);
         Line::new()
@@ -628,11 +651,7 @@ async fn cmd_async(st: &'static NetState, arg: &[u8]) {
             return;
         }
     };
-    Line::new()
-        .s("[async] 2:dns ip=")
-        .ip(ip)
-        .s("\r\n")
-        .send();
+    Line::new().s("[async] 2:dns ip=").ip(ip).s("\r\n").send();
     Line::new()
         .s("[async] 3:reactor init=")
         .u(ec200a_hal::net::async_io::is_initialized() as u32)
@@ -652,7 +671,11 @@ async fn cmd_async(st: &'static NetState, arg: &[u8]) {
         Line::new().s("[async] 4:socket\r\n").send();
         let mut s = AsyncTcpStream::connect(SocketAddrV4::new(ip, 80), 8000).await?;
         Line::new().s("[async] 5:connect ok\r\n").send();
-        Line::new().s("[async] 6:send len=").u(rn as u32).s("\r\n").send();
+        Line::new()
+            .s("[async] 6:send len=")
+            .u(rn as u32)
+            .s("\r\n")
+            .send();
         s.write_all(&req[..rn]).await?;
         Line::new().s("[async] 7:recv\r\n").send();
         let mut total = 0usize;
@@ -950,10 +973,18 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
         //    confirmed; the registration wait below is authoritative)
         match modem.sim_status() {
             Ok(s) => {
-                Line::new().s("net: sim status=").u(s.code()).s("\r\n").send();
+                Line::new()
+                    .s("net: sim status=")
+                    .u(s.code())
+                    .s("\r\n")
+                    .send();
             }
             Err(e) => {
-                Line::new().s("net: sim query err=").i(e.code()).s("\r\n").send();
+                Line::new()
+                    .s("net: sim query err=")
+                    .i(e.code())
+                    .s("\r\n")
+                    .send();
             }
         }
 
@@ -1002,7 +1033,10 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
         let apn_len = modem.read_default_apn(&mut apn_buf).unwrap_or(0);
         let apn_str = core::str::from_utf8(&apn_buf[..apn_len]).unwrap_or("");
         {
-            let mut l = Line::new().s("net: dial apn=\"").bytes(&apn_buf[..apn_len]).s("\"");
+            let mut l = Line::new()
+                .s("net: dial apn=\"")
+                .bytes(&apn_buf[..apn_len])
+                .s("\"");
             if apn_len == 0 {
                 l = l.s(" (empty -> network/default)");
             }

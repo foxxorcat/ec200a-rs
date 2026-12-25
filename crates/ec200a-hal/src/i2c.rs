@@ -8,8 +8,8 @@ use core::marker::PhantomData;
 
 use ec200a_sys::ffi;
 
-use crate::peripherals::{I2cToken, Peri};
 use crate::periph::{Async, Blocking, Error};
+use crate::peripherals::{I2cToken, Peri};
 
 /// Bus speed.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -166,7 +166,12 @@ impl<'d> embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>
         crate::worker::i2c_write(0, address, write).await
     }
 
-    async fn write_read(&mut self, address: u8, write: &[u8], read: &mut [u8]) -> Result<(), Error> {
+    async fn write_read(
+        &mut self,
+        address: u8,
+        write: &[u8],
+        read: &mut [u8],
+    ) -> Result<(), Error> {
         crate::worker::i2c_write_read(0, address, write, read).await
     }
 

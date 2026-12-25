@@ -32,8 +32,8 @@ use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
+use ec200a_hal::os::{Mutex, Queue, Task, block_on};
 use ec200a_hal::{download, port3};
-use ec200a_hal::os::{block_on, Mutex, Queue, Task};
 use ec200a_rt::embassy;
 use ec200a_sys::diag;
 

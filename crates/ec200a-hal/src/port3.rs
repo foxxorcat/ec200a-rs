@@ -21,9 +21,7 @@ use core::arch::asm;
 use core::ptr::{read_volatile, write_volatile};
 
 use ec200a_sys::addr::{UART_BAUD, UART_PORT_REPL, USB_TX_GATE};
-use ec200a_sys::ffi::{
-    ql_uart_get_rx_data_len, ql_uart_open, ql_uart_read, ql_uart_write,
-};
+use ec200a_sys::ffi::{ql_uart_get_rx_data_len, ql_uart_open, ql_uart_read, ql_uart_write};
 
 /// UART port index of the USB REPL (virtual) COM port.
 pub const PORT: u32 = UART_PORT_REPL;
@@ -93,6 +91,12 @@ pub unsafe fn rx_len() -> i32 {
 // Owned Port3 token and callback-driven async RX
 // ---------------------------------------------------------------------------
 
+#[cfg(feature = "periph")]
+use crate::os::Task;
+#[cfg(feature = "periph")]
+use crate::periph::Error;
+#[cfg(feature = "periph")]
+use crate::peripherals::Peri;
 #[cfg(all(feature = "periph", feature = "embassy"))]
 use core::future::Future;
 #[cfg(all(feature = "periph", feature = "embassy"))]
@@ -105,12 +109,6 @@ use core::sync::atomic::{AtomicU32, Ordering};
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 #[cfg(all(feature = "periph", feature = "embassy"))]
 use ec200a_sys::ffi;
-#[cfg(feature = "periph")]
-use crate::os::Task;
-#[cfg(feature = "periph")]
-use crate::peripherals::Peri;
-#[cfg(feature = "periph")]
-use crate::periph::Error;
 #[cfg(all(feature = "periph", feature = "embassy"))]
 use embassy_sync::waitqueue::AtomicWaker;
 
@@ -174,14 +172,20 @@ impl<'d> Port3<'d> {
 
     pub fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         let rc = unsafe { write_all(buf) };
-        if rc < 0 { Err(Error(rc)) } else { Ok(buf.len()) }
+        if rc < 0 {
+            Err(Error(rc))
+        } else {
+            Ok(buf.len())
+        }
     }
 
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         loop {
             let n = unsafe { read(buf) };
             if n >= 0 {
-                if n > 0 || buf.is_empty() { return Ok(n as usize); }
+                if n > 0 || buf.is_empty() {
+                    return Ok(n as usize);
+                }
             } else {
                 return Err(Error(n));
             }
@@ -223,10 +227,16 @@ impl<'a> Future for Port3RxFuture<'a> {
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         let this = self.get_mut();
-        if this.buf.is_empty() { return Poll::Ready(Ok(0)); }
+        if this.buf.is_empty() {
+            return Poll::Ready(Ok(0));
+        }
         let first = unsafe { read(this.buf) };
-        if first > 0 { return Poll::Ready(Ok(first as usize)); }
-        if first < 0 { return Poll::Ready(Err(Error(first))); }
+        if first > 0 {
+            return Poll::Ready(Ok(first as usize));
+        }
+        if first < 0 {
+            return Poll::Ready(Err(Error(first)));
+        }
         P3_WAKER.register(cx.waker());
         let second = unsafe { read(this.buf) };
         if second > 0 {

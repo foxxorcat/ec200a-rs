@@ -9,8 +9,8 @@ use core::marker::PhantomData;
 
 use ec200a_sys::ffi;
 
-use crate::peripherals::{Peri, SpiToken};
 use crate::periph::{Async, Blocking, Error};
+use crate::peripherals::{Peri, SpiToken};
 
 /// SPI master handle.  `M` is [`Blocking`] or [`Async`].
 pub struct Spi<'d, M> {
@@ -63,12 +63,7 @@ impl<'d> Spi<'d, Blocking> {
             .zip(write[..common].chunks(32))
         {
             Error::check(unsafe {
-                ffi::ql_spi_write_read(
-                    self.port,
-                    r.as_mut_ptr(),
-                    w.as_ptr(),
-                    r.len() as u32,
-                )
+                ffi::ql_spi_write_read(self.port, r.as_mut_ptr(), w.as_ptr(), r.len() as u32)
             })?;
         }
         if read.len() > common {
@@ -79,9 +74,7 @@ impl<'d> Spi<'d, Blocking> {
             }
         } else if write.len() > common {
             for w in write[common..].chunks(32) {
-                Error::check(unsafe {
-                    ffi::ql_spi_write(self.port, w.as_ptr(), w.len() as u32)
-                })?;
+                Error::check(unsafe { ffi::ql_spi_write(self.port, w.as_ptr(), w.len() as u32) })?;
             }
         }
         Ok(())

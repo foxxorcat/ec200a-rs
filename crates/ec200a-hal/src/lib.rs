@@ -42,8 +42,6 @@ pub mod os;
 pub mod periph;
 #[cfg(feature = "periph")]
 pub mod peripherals;
-#[cfg(all(feature = "periph", feature = "embassy"))]
-pub(crate) mod worker;
 #[cfg(feature = "periph")]
 pub mod pm;
 pub mod port3;
@@ -51,3 +49,5 @@ pub mod port3;
 pub mod spi;
 #[cfg(feature = "periph")]
 pub mod uart;
+#[cfg(all(feature = "periph", feature = "embassy"))]
+pub(crate) mod worker;

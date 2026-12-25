@@ -11,7 +11,6 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 
-
 use ec200a_hal::download;
 use ec200a_hal::fs::{Fs, OpenMode};
 use ec200a_hal::gpio::{ExtiInput, Output, Pull};
@@ -23,7 +22,7 @@ use ec200a_hal::spi::Spi;
 use ec200a_hal::uart::Uart;
 use ec200a_rt::embassy;
 use ec200a_sys::diag;
-use embassy_time::{with_timeout, Duration, Timer};
+use embassy_time::{Duration, Timer, with_timeout};
 use embedded_hal_async::i2c::I2c as AsyncI2c;
 use embedded_hal_async::spi::SpiBus as AsyncSpiBus;
 use embedded_io_async::Write as AsyncWrite;
@@ -44,7 +43,12 @@ struct Line {
 }
 
 impl Line {
-    fn new() -> Self { Self { buf: [0; 256], n: 0 } }
+    fn new() -> Self {
+        Self {
+            buf: [0; 256],
+            n: 0,
+        }
+    }
     fn s(mut self, s: &[u8]) -> Self {
         let n = s.len().min(self.buf.len() - self.n);
         self.buf[self.n..self.n + n].copy_from_slice(&s[..n]);
@@ -58,17 +62,24 @@ impl Line {
             i -= 1;
             t[i] = b'0' + (v % 10) as u8;
             v /= 10;
-            if v == 0 { break; }
+            if v == 0 {
+                break;
+            }
         }
         self.s(&t[i..])
     }
     fn i(self, v: i32) -> Self {
-        if v < 0 { self.s(b"-").u(v.unsigned_abs()) } else { self.u(v as u32) }
+        if v < 0 {
+            self.s(b"-").u(v.unsigned_abs())
+        } else {
+            self.u(v as u32)
+        }
     }
     fn x(self, v: u32, digits: u32) -> Self {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut out = [0u8; 10];
-        out[0] = b'0'; out[1] = b'x';
+        out[0] = b'0';
+        out[1] = b'x';
         let mut i = digits as usize;
         while i > 0 {
             i -= 1;
@@ -78,7 +89,9 @@ impl Line {
     }
 
     fn send(self) {
-        unsafe { let _ = port3::write_all(&self.buf[..self.n]); }
+        unsafe {
+            let _ = port3::write_all(&self.buf[..self.n]);
+        }
     }
 }
 
@@ -86,7 +99,13 @@ fn put_line(tag: &[u8], detail: &[u8]) {
     Line::new().s(tag).s(b": ").s(detail).s(b"\r\n").send();
 }
 fn put_err(tag: &[u8], rc: i32) {
-    Line::new().s(b"ERR ").s(tag).s(b" rc=").i(rc).s(b"\r\n").send();
+    Line::new()
+        .s(b"ERR ")
+        .s(tag)
+        .s(b" rc=")
+        .i(rc)
+        .s(b"\r\n")
+        .send();
 }
 
 // ---------------------------------------------------------------------------
@@ -108,14 +127,23 @@ fn periph() -> &'static mut Peripherals {
 // ---------------------------------------------------------------------------
 
 async fn cmd_gpio(p: &mut Peripherals) {
-    put_line(b"GPIO", b"out=GPIO28(pin1) in=GPIO29(pin2); 1k wire pin1<->pin2");
+    put_line(
+        b"GPIO",
+        b"out=GPIO28(pin1) in=GPIO29(pin2); 1k wire pin1<->pin2",
+    );
     let mut out = match Output::new_with(p.gpio28.reborrow(), false) {
         Ok(v) => v,
-        Err(e) => { put_err(b"gpio output", e.code()); return; }
+        Err(e) => {
+            put_err(b"gpio output", e.code());
+            return;
+        }
     };
     let mut ext = match ExtiInput::new(p.gpio29.reborrow(), Pull::Down) {
         Ok(v) => v,
-        Err(e) => { put_err(b"gpio exti", e.code()); return; }
+        Err(e) => {
+            put_err(b"gpio exti", e.code());
+            return;
+        }
     };
     for high in [true, false] {
         if let Err(e) = out.set_level(high) {
@@ -125,9 +153,14 @@ async fn cmd_gpio(p: &mut Peripherals) {
         Timer::after_millis(5).await;
         let level = ext.is_high().unwrap_or(false);
         Line::new()
-            .s(b"drive=").u(high as u32).s(b" read=").u(level as u32)
-            .s(b" ").s(if high == level { b"OK" } else { b"MISMATCH" })
-            .s(b"\r\n").send();
+            .s(b"drive=")
+            .u(high as u32)
+            .s(b" read=")
+            .u(level as u32)
+            .s(b" ")
+            .s(if high == level { b"OK" } else { b"MISMATCH" })
+            .s(b"\r\n")
+            .send();
     }
     let _ = out.set_low();
     let rising = ext.wait_for_rising_edge();
@@ -144,7 +177,11 @@ async fn cmd_gpio(p: &mut Peripherals) {
         Ok(Err(e)) => put_err(b"gpio falling", e.code()),
         Err(_) => put_line(b"GPIO falling", b"TIMEOUT (check wire)"),
     }
-    Line::new().s(b"exti_count=").u(ext.count()).s(b"\r\n").send();
+    Line::new()
+        .s(b"exti_count=")
+        .u(ext.count())
+        .s(b"\r\n")
+        .send();
     let _ = ext.release();
     let _ = out.release();
 }
@@ -162,7 +199,10 @@ async fn cmd_uart1(p: &mut Peripherals) {
         115200,
     ) {
         Ok(v) => v,
-        Err(e) => { put_err(b"uart1 open", e.code()); return; }
+        Err(e) => {
+            put_err(b"uart1 open", e.code());
+            return;
+        }
     };
     let (mut tx, mut rx) = uart.split();
     let frame = b"UART1-LOOPBACK-0123";
@@ -175,9 +215,17 @@ async fn cmd_uart1(p: &mut Peripherals) {
     match with_timeout(Duration::from_millis(800), op).await {
         Ok(Ok((n, buf))) => {
             let same = n == frame.len() && buf[..n] == frame[..];
-            Line::new().s(b"tx=").u(frame.len() as u32).s(b" rx=").u(n as u32)
-                .s(b" data=").s(&buf[..n]).s(b" ")
-                .s(if same { b"OK" } else { b"CHECK" }).s(b"\r\n").send();
+            Line::new()
+                .s(b"tx=")
+                .u(frame.len() as u32)
+                .s(b" rx=")
+                .u(n as u32)
+                .s(b" data=")
+                .s(&buf[..n])
+                .s(b" ")
+                .s(if same { b"OK" } else { b"CHECK" })
+                .s(b"\r\n")
+                .send();
         }
         Ok(Err(e)) => put_err(b"uart1 io", e.code()),
         Err(_) => put_line(b"UART1", b"TIMEOUT (check 1k wire)"),
@@ -189,7 +237,10 @@ async fn cmd_uart1(p: &mut Peripherals) {
 // ---------------------------------------------------------------------------
 
 async fn cmd_spi0(p: &mut Peripherals) {
-    put_line(b"SPI0", b"mode0 812.5kHz; 1k wire pin38(MOSI)<->pin39(MISO)");
+    put_line(
+        b"SPI0",
+        b"mode0 812.5kHz; 1k wire pin38(MOSI)<->pin39(MISO)",
+    );
     let mut spi = match Spi::new_async(
         p.spi0.reborrow(),
         p.gpio10.reborrow(),
@@ -200,17 +251,29 @@ async fn cmd_spi0(p: &mut Peripherals) {
         0,
     ) {
         Ok(v) => v,
-        Err(e) => { put_err(b"spi0 init", e.code()); return; }
+        Err(e) => {
+            put_err(b"spi0 init", e.code());
+            return;
+        }
     };
     let mut tx = [0u8; 16];
     let mut i = 0;
-    while i < tx.len() { tx[i] = 0xa0u8.wrapping_add(i as u8); i += 1; }
+    while i < tx.len() {
+        tx[i] = 0xa0u8.wrapping_add(i as u8);
+        i += 1;
+    }
     let mut rx = [0u8; 16];
     match with_timeout(Duration::from_millis(800), spi.transfer(&mut rx, &tx)).await {
         Ok(Ok(())) => {
-            Line::new().s(b"tx=").s(&tx).s(b" rx=").s(&rx)
-                .s(b" ").s(if rx == tx { b"OK" } else { b"CHECK" })
-                .s(b"\r\n").send();
+            Line::new()
+                .s(b"tx=")
+                .s(&tx)
+                .s(b" rx=")
+                .s(&rx)
+                .s(b" ")
+                .s(if rx == tx { b"OK" } else { b"CHECK" })
+                .s(b"\r\n")
+                .send();
         }
         Ok(Err(e)) => put_err(b"spi0 transfer", e.code()),
         Err(_) => put_line(b"SPI0", b"TIMEOUT"),
@@ -222,10 +285,14 @@ async fn cmd_spi0(p: &mut Peripherals) {
 // ---------------------------------------------------------------------------
 
 fn parse_u8(s: &[u8]) -> Option<u8> {
-    if s.is_empty() { return None; }
+    if s.is_empty() {
+        return None;
+    }
     let (d, radix) = if s.len() > 2 && s[0] == b'0' && (s[1] == b'x' || s[1] == b'X') {
         (&s[2..], 16u32)
-    } else { (s, 10u32) };
+    } else {
+        (s, 10u32)
+    };
     let mut v = 0u32;
     for c in d {
         let x = match *c {
@@ -234,32 +301,43 @@ fn parse_u8(s: &[u8]) -> Option<u8> {
             b'A'..=b'F' => (c - b'A') as u32 + 10,
             _ => return None,
         };
-        if x >= radix { return None; }
+        if x >= radix {
+            return None;
+        }
         v = v * radix + x;
-        if v > 255 { return None; }
+        if v > 255 {
+            return None;
+        }
     }
     Some(v as u8)
 }
 
 async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
     put_line(b"I2C", b"I2C0 SCL=41 SDA=42; external 1.8V pull-ups");
-    let mut i2c = match I2c0::new_async(
-        p.i2c0.reborrow(),
-        p.gpio35.reborrow(),
-        I2cMode::Standard,
-    ) {
+    let mut i2c = match I2c0::new_async(p.i2c0.reborrow(), p.gpio35.reborrow(), I2cMode::Standard) {
         Ok(v) => v,
-        Err(e) => { put_err(b"i2c init", e.code()); return; }
+        Err(e) => {
+            put_err(b"i2c init", e.code());
+            return;
+        }
     };
     if !arg.is_empty() {
         let addr = match parse_u8(arg) {
             Some(a) => a,
-            None => { put_line(b"I2C", b"bad address"); return; }
+            None => {
+                put_line(b"I2C", b"bad address");
+                return;
+            }
         };
         let mut b = [0u8; 1];
         match with_timeout(Duration::from_millis(100), i2c.read(addr, &mut b)).await {
-            Ok(Ok(())) => Line::new().s(b"read addr=").x(addr as u32, 2)
-                .s(b" ACK value=").x(b[0] as u32, 2).s(b"\r\n").send(),
+            Ok(Ok(())) => Line::new()
+                .s(b"read addr=")
+                .x(addr as u32, 2)
+                .s(b" ACK value=")
+                .x(b[0] as u32, 2)
+                .s(b"\r\n")
+                .send(),
             Ok(Err(e)) => put_err(b"i2c read", e.code()),
             Err(_) => put_line(b"I2C", b"TIMEOUT"),
         }
@@ -272,13 +350,21 @@ async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
         match with_timeout(Duration::from_millis(20), i2c.read(addr, &mut b)).await {
             Ok(Ok(())) => {
                 found += 1;
-                Line::new().s(b"ACK addr=").x(addr as u32, 2).s(b"\r\n").send();
+                Line::new()
+                    .s(b"ACK addr=")
+                    .x(addr as u32, 2)
+                    .s(b"\r\n")
+                    .send();
             }
             Ok(Err(_)) | Err(_) => {}
         }
         addr += 1;
     }
-    Line::new().s(b"I2C scan done found=").u(found).s(b"\r\n").send();
+    Line::new()
+        .s(b"I2C scan done found=")
+        .u(found)
+        .s(b"\r\n")
+        .send();
 }
 
 // ---------------------------------------------------------------------------
@@ -290,18 +376,41 @@ fn cmd_fs(p: &mut Peripherals) {
     {
         let mut f = match fs.open(FS_TEST, OpenMode::Write) {
             Ok(f) => f,
-            Err(e) => { put_err(b"fs open(wb)", e.code()); return; }
+            Err(e) => {
+                put_err(b"fs open(wb)", e.code());
+                return;
+            }
         };
-        if let Err(e) = f.write_all(FS_DATA) { put_err(b"fs write", e.code()); return; }
+        if let Err(e) = f.write_all(FS_DATA) {
+            put_err(b"fs write", e.code());
+            return;
+        }
     }
     let mut rx = [0u8; 64];
     let got = match fs.open(FS_TEST, OpenMode::Read) {
-        Ok(mut f) => match f.read(&mut rx) { Ok(n) => n, Err(e) => { put_err(b"fs read", e.code()); return; } },
-        Err(e) => { put_err(b"fs open(rb)", e.code()); return; }
+        Ok(mut f) => match f.read(&mut rx) {
+            Ok(n) => n,
+            Err(e) => {
+                put_err(b"fs read", e.code());
+                return;
+            }
+        },
+        Err(e) => {
+            put_err(b"fs open(rb)", e.code());
+            return;
+        }
     };
-    Line::new().s(b"write+read bytes=").u(got as u32)
-        .s(b" ").s(if got == FS_DATA.len() && rx[..got] == FS_DATA[..] { b"OK" } else { b"MISMATCH" })
-        .s(b"\r\n").send();
+    Line::new()
+        .s(b"write+read bytes=")
+        .u(got as u32)
+        .s(b" ")
+        .s(if got == FS_DATA.len() && rx[..got] == FS_DATA[..] {
+            b"OK"
+        } else {
+            b"MISMATCH"
+        })
+        .s(b"\r\n")
+        .send();
     match fs.stat(FS_TEST) {
         Ok(st) => Line::new().s(b"stat size=").u(st.size()).s(b"\r\n").send(),
         Err(e) => put_err(b"fs stat", e.code()),
@@ -313,10 +422,18 @@ fn cmd_fs(p: &mut Peripherals) {
     let mut rx2 = [0u8; 16];
     let got2 = match fs.open(FS_TEST, OpenMode::Read) {
         Ok(mut f) => f.read(&mut rx2).unwrap_or(0),
-        Err(e) => { put_err(b"fs reopen", e.code()); return; }
+        Err(e) => {
+            put_err(b"fs reopen", e.code());
+            return;
+        }
     };
-    Line::new().s(b"atomic bytes=").u(got2 as u32).s(b" data=").s(&rx2[..got2])
-        .s(b"\r\n").send();
+    Line::new()
+        .s(b"atomic bytes=")
+        .u(got2 as u32)
+        .s(b" data=")
+        .s(&rx2[..got2])
+        .s(b"\r\n")
+        .send();
     let _ = fs.remove(FS_TMP);
     let _ = fs.remove(FS_TEST);
 }
@@ -334,7 +451,13 @@ fn cmd_fs_read(p: &mut Peripherals) {
     let mut rx = [0u8; 64];
     match fs.open(FS_KEEP, OpenMode::Read) {
         Ok(mut f) => match f.read(&mut rx) {
-            Ok(n) => Line::new().s(b"bytes=").u(n as u32).s(b" data=").s(&rx[..n]).s(b"\r\n").send(),
+            Ok(n) => Line::new()
+                .s(b"bytes=")
+                .u(n as u32)
+                .s(b" data=")
+                .s(&rx[..n])
+                .s(b"\r\n")
+                .send(),
             Err(e) => put_err(b"fs_read", e.code()),
         },
         Err(e) => put_err(b"fs_read open", e.code()),
@@ -345,9 +468,16 @@ fn cmd_pm(p: &mut Peripherals) {
     let pm = Pm::new(p.pm.reborrow());
     match pm.autosleep_enable(true) {
         Ok(()) => {}
-        Err(e) => { put_err(b"autosleep", e.code()); return; }
+        Err(e) => {
+            put_err(b"autosleep", e.code());
+            return;
+        }
     }
-    Line::new().s(b"usb=").i(pm.usb_connect_state()).s(b"\r\n").send();
+    Line::new()
+        .s(b"usb=")
+        .i(pm.usb_connect_state())
+        .s(b"\r\n")
+        .send();
     match pm.sleep_lock(0x504d_5f31) {
         Ok(lock) => {
             put_line(b"PM", b"SleepLock held");
@@ -363,19 +493,39 @@ fn cmd_pm(p: &mut Peripherals) {
 // ---------------------------------------------------------------------------
 
 fn is_token(c: &[u8]) -> bool {
-    matches!(c, b"PING" | b"GPIO" | b"UART1" | b"SPI0" | b"I2C" | b"FS" | b"FS_KEEP" | b"FS_READ" | b"PM" | b"BOOT")
+    matches!(
+        c,
+        b"PING"
+            | b"GPIO"
+            | b"UART1"
+            | b"SPI0"
+            | b"I2C"
+            | b"FS"
+            | b"FS_KEEP"
+            | b"FS_READ"
+            | b"PM"
+            | b"BOOT"
+    )
 }
 
 async fn dispatch(p: &mut Peripherals, line: &[u8]) {
     let mut l = line;
     while let Some((&b, rest)) = l.split_last() {
-        if b == b' ' || b == b'\t' || b == b'\r' { l = rest; } else { break; }
+        if b == b' ' || b == b'\t' || b == b'\r' {
+            l = rest;
+        } else {
+            break;
+        }
     }
     let (cmd, arg) = match l.iter().position(|b| *b == b' ' || *b == b'\t') {
         Some(pos) => {
             let mut a = &l[pos + 1..];
             while let Some((&b, rest)) = a.split_first() {
-                if b == b' ' || b == b'\t' { a = rest; } else { break; }
+                if b == b' ' || b == b'\t' {
+                    a = rest;
+                } else {
+                    break;
+                }
             }
             (&l[..pos], a)
         }
@@ -392,7 +542,10 @@ async fn dispatch(p: &mut Peripherals, line: &[u8]) {
         b"FS_READ" => cmd_fs_read(p),
         b"PM" => cmd_pm(p),
         b"BOOT" => unsafe { download::enter_download() },
-        _ => put_line(b"periph", b"commands: PING GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM BOOT"),
+        _ => put_line(
+            b"periph",
+            b"commands: PING GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM BOOT",
+        ),
     }
 }
 
@@ -428,10 +581,16 @@ async fn command_task() {
                     let b = tmp[i];
                     i += 1;
                     if b == b'\r' || b == b'\n' {
-                        if n > 0 { dispatch(p, &line[..n]).await; n = 0; }
+                        if n > 0 {
+                            dispatch(p, &line[..n]).await;
+                            n = 0;
+                        }
                         continue;
                     }
-                    if n < line.len() { line[n] = b; n += 1; }
+                    if n < line.len() {
+                        line[n] = b;
+                        n += 1;
+                    }
                     if is_token(&line[..n]) {
                         dispatch(p, &line[..n]).await;
                         n = 0;
@@ -447,7 +606,9 @@ async fn command_task() {
 }
 
 fn idle() -> ! {
-    loop { let _ = ec200a_hal::os::Task::sleep_ms(1000); }
+    loop {
+        let _ = ec200a_hal::os::Task::sleep_ms(1000);
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -457,7 +618,9 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
         let open_rc = port3::open();
         diag::write(diag::OFF_GATE_BEFORE, gate_before as u32);
         diag::write(diag::OFF_OPEN_RC, open_rc as u32);
-        if embassy::init() != 0 { idle(); }
+        if embassy::init() != 0 {
+            idle();
+        }
         let p = match Peripherals::take() {
             Some(p) => p,
             None => idle(),
@@ -472,7 +635,10 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
             Ok(t) => spawner.spawn(t),
             Err(_) => idle(),
         }
-        put_line(b"periph_demo", b"ready; PING GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM BOOT");
+        put_line(
+            b"periph_demo",
+            b"ready; PING GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM BOOT",
+        );
         embassy::run();
     }
 }
