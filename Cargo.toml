@@ -5,6 +5,7 @@ members = [
     "crates/ec200a-rt",
     "crates/ec200a-hal",
     "apps/bringup",
+    "apps/embassy_demo",
 ]
 
 [workspace.package]

@@ -58,7 +58,12 @@ OSLO 镜像最高地址 ≈ `0x06BF9854`。本仓库用到的固定地址（`cra
 | 地址 | 含义 |
 |---|---|
 | `0x06A53E61` | `ql_rtos_task_create`（Thumb） |
-| `0x06A53EA7` | `ql_rtos_task_sleep_ms`（Thumb） |
+| `0x06A53EA7` | `ql_rtos_task_sleep_ms`（Thumb；`ms`，内部 /5 成 5 ms tick） |
+| `0x06A53EB5` | `ql_rtos_semaphore_create`（Thumb；`void **sem, u32 init_count`） |
+| `0x06A53EB9` | `ql_rtos_semaphore_wait`（Thumb；`void *sem, u32 timeout_ms`，**ms**） |
+| `0x06A53EBD` | `ql_rtos_semaphore_release`（Thumb；`void *sem`，非阻塞，`__pender` 用） |
+| `0x06A53EC5` | `ql_rtos_semaphore_delete`（Thumb） |
+| `0x06A53F15` | `ql_rtos_get_systicks`（Thumb；返回 `*(u32*)0x06B47AB8`，关中断下读） |
 | `0x06AB64A3` | `ql_power_reset`（Thumb） |
 | `0x06A54BE5` | `ql_uart_open`（Thumb） |
 | `0x06A55293` | `ql_uart_write`（Thumb） |
@@ -67,14 +72,29 @@ OSLO 镜像最高地址 ≈ `0x06BF9854`。本仓库用到的固定地址（`cra
 | `0x0694763C` | `cache_clean_invalidate`（ARM） |
 | `0x06B32F54` | USB REPL（port 3）TX 门控字节（`0x06B32F50` 为 `mvUsbATPOpen[chan]` 数组，chan4=REPL） |
 | `0x06B51BBC` | OSLO → APP 交接结构（`[+0]=0x06BF2F70`、`[+4]=0x06BF2F80`） |
-| `0x06BF2F84` | resolver 槽：BETA0905 为 `0x06ACB071`（`ql_sym_lookup`） |
+| `0x06BF2F84` | resolver 槽：BETA0905 为 `0x06ACB071`（`ql_sym_lookup`；表 `0x06BF4898` 见 `oslo_exports.md`） |
+| `0x06B47AB8` | OS tick 计数变量（`ql_rtos_get_systicks` 读取；ThreadX 5 ms tick） |
+| `0x06B546A8` | OSA 等待常量块：`+4 = 0xFFFFFFFF`（WAIT_FOREVER）、`+8 = 0`（NO_WAIT）——`ql_rtos_semaphore_wait` 的换算依据 |
+| `0xD4014090` | 32-bit 自由运行计数（**≈3.0–3.25 MHz，非 1 MHz**；非 OSLO 地址，MPU region 9 覆盖；仅登记，未作时间基准，见 §5） |
 
 ### 3.2 APP 区（`0x07330000..0x0747FFFC`）
 
 * 装载窗口 `0x07330000..0x0747FFFC`（0x14FFFC 字节，loader 硬编码上界）。
-* 镜像 = `[0x07330000, __bss_start)`：`.header`(16 B) + `.text` + `.rodata` + `.data`；`.bss` 不随镜像加载，由 `[app+0]` 逐字节清零。
-* 本仓库 bringup 镜像：`.header` 0x10 @0x07330000；`.text`；`.rodata`；`.data` 空；`.bss` 8 B（`TASK_HANDLE`、`OSLO_R0`）。
-* 任务栈：`ql_rtos_task_create` 分配（bringup 用 16 KiB = 0x4000）；原 `quecpython_task` 为 0x10000。
+  **仓库红线**：镜像 + `.bss` + heap 一律严格 `< 0x07470000`（`0x07480000` 起为 OSLO 运行期数据）；
+  `link.ld` 的 `RAM_END = 0x07470000`，并有断言保证（`__bss_end`、`__heap_start/__heap_end`）。
+* 镜像 = `[0x07330000, __data_end)`（文件内容，`.data` 为空即到 `__data_end`）：`.header`(16 B) + `.text` + `.rodata`；
+  `.bss` 不随镜像加载，由 `[app+0]` 逐字节清零；`.bss` 起始 = `ALIGN8(__data_end)`。
+* **heap 区** `[__heap_start, __heap_end) = [ALIGN8(__bss_end), 0x07470000)`：link.ld 导出符号，
+  `ec200a_rt::heap_region()` 返回 `(start, size)`。`ec200a-rt`/`ec200a-hal` **不含分配器**；
+  由应用决定用量并声明自己的 `#[global_allocator]`（`apps/embassy_demo` 用 `embedded_alloc::LlffHeap` 取整段）。
+* 镜像实例（`tools/build.ps1` 产物）：
+
+  | 应用 | raw 文件 | `.bss` | `__heap_start` | heap 大小 |
+  |---|---|---|---|---|
+  | `bringup` | 2,080 B（`0x820`） | 8 B @ `0x07330820` | `0x07330828` | `0x13F7D8` = 1,308,632 B |
+  | `embassy_demo` | 13,016 B（`0x32D8`） | `0x338` B @ `0x073332D8` | `0x07333610` | `0x13C9F0` = 1,296,880 B |
+
+* 任务栈：`ql_rtos_task_create` 分配（`bringup`、`embassy_demo` 均 16 KiB = 0x4000）；原 `quecpython_task` 为 0x10000。
 * 保留 RAM（`0x07C00000..0x07C7FFFF`，MPU region 5：Normal Non-cacheable shareable，跨热复位保留）：
 
 | 地址 | 用途 |
@@ -116,3 +136,17 @@ APP **不得修改 OSLO 的 MPU/cache 配置**（`crates/ec200a-hal` 只调用 `
 `cache_clean_invalidate()`（`0x0694763C`，ARM 态）：ICIALLU + DCCISW + DSB/ISB，保留 r0–r2。
 软进下载序列中的用法：写 `0x07C7F048` → `dsb sy` / `dmb sy` → `cache_clean_invalidate()` →
 `dsb sy` / `isb`（见 `crates/ec200a-hal/src/download.rs`）。
+
+## 5. 时间基准（OS tick = 5 ms；`[0xD4014090]` 计数约 3 MHz 未采用）
+
+| 基准 | 事实 | 证据 |
+|---|---|---|
+| `[0xD4014090]` | 32-bit **自由运行上计数**；**频率 ≈3.0–3.25 MHz**（最可能 3.25 MHz = 26 MHz DCXO/8；OBM 的秒换算用 3,000,000 近似）；回绕 ≈22–24 min；**不是 1 MHz** | OBM `sub_78034E8: return MEMORY[0xD4014090]`；`0x0780350C = (b-a)/3,000,000` 与 `21600`/`7200` 比较并打印 `"6H absolute timer"`/`"2H resume-charging absolute timer"`；µs 延时环 `sub_78035AC` 阈值 `(13*arg)>>2`（≈3.25 ticks/单位） |
+| 使能/可读性 | OBM 在 `0x07803548` 写 `[0xD4015034]=51`、`[0xD4014000]|=1` 并读初值（normal boot `0x07805DA4→0x07805DF4→0x07805C00→0x07803548`），从不关闭；OBM 用普通 `ldr r0,[r3,#0x90]` 读；MPU region 9（`0xC0000000` 1 GB Shared Device RW）覆盖 → **APP 任务可 `read_volatile(0xD4014090)`** | OBM 反汇编；`docs/memory_map.md` §3.3 |
+| USB 枚举超时 | `(now-t0)/3000 > 950` → 阈值 2,850,000 tick；按 ≈3.0–3.25 MHz → **≈0.88–0.95 s** | `sub_780352C` → `sub_78033D0`（÷3000）；`docs/boot_abi.md` §5 |
+| `ql_rtos_get_systicks()` | `0x06A53F15`：Thumb 桩 → `0x683C6F4` → `0x693D3EC`（`bx pc` 切 ARM）：`mrs/msr` 关 IRQ → 读 `*(u32*)0x06B47AB8` → 恢复 CPSR；**返回 ThreadX tick，1 tick = 5 ms（200 Hz）**，32-bit 回绕 ≈248.5 天；无锁、无 OS 调用 | 反汇编（见 `docs/boot_abi.md` §6.2）；`sleep_ms` 与 `semaphore_wait` 均把 ms ÷5 换算 tick |
+| 应用用法 | `ec200a_rt::embassy` 时间驱动以 `ql_rtos_get_systicks()` 为基准：critical-section 内 `wrapping_sub` 差值累加成 64-bit tick，×5 → **1 ms 的 embassy tick（`TICK_HZ = 1_000`）**；定时器粒度 5 ms；`[0xD4014090]` 仅登记在 `addr.rs`，不作基准 | `crates/ec200a-rt/src/embassy.rs` |
+
+> 说明：`[0xD4014090]` 的精确频率（3.0 vs 3.25 MHz）静态未能定死，若按 1 MHz 使用会让超时提前约 3 倍，
+> 因此 embassy 计时改用已知的 5 ms ThreadX tick。若将来要用该计数器：先上机标定（读 t0 → `ql_rtos_task_sleep_ms(1000)`
+> → 读 t1，应 ≈3.0–3.25e6），再设 `COUNTER_HZ`。APP 任务内的 5 ms tick/`elapsed_ms` 亦待 `embassy_demo` 上机核对。

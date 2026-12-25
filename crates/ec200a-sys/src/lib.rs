@@ -14,9 +14,12 @@
 //! * [`diag`]  — retained-RAM diagnostic block at `0x07C7F100`.
 //! * [`ffi`]   — `extern "C"` declarations of OSLO firmware functions, bound
 //!               to their absolute addresses by tiny interworking stubs.
+//! * [`resolver`] — dynamic lookup of the 474 OSLO exports through the
+//!               `ql_sym_lookup` resolver reached from the hand-off `r0`.
 
 #![no_std]
 
 pub mod addr;
 pub mod diag;
 pub mod ffi;
+pub mod resolver;

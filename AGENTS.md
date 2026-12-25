@@ -30,30 +30,39 @@
 
    ```powershell
    pwsh -File tools/build.ps1 -App bringup
+   pwsh -File tools/build.ps1 -App embassy_demo
    ```
 
-   要求 `check.txt`（汇编/ABI/镜像检查）、`verify.txt`（ZIP 校验）、
+   要求每个应用的 `check.txt`（汇编/ABI/镜像检查：通用 + 该 app 专属断言）、`verify.txt`（ZIP 校验）、
    `verify_orig_roundtrip.txt`（BETA0002 底座回环）**全部 PASS**，否则不得提交/交付。
-   只改 `docs/` 时可跳过，但要在提交说明里注明。
+   改动 `crates/` 时要两个 app 都跑（`bringup` 不得被 embassy/alloc 拖累，`embassy_demo` 不得破坏
+   通用 ABI）；只改 `docs/` 时可跳过，但要在提交说明里注明。
 
 ## 目录结构
 
 ```
 Cargo.toml                  workspace（crates/* + apps/*）
 .cargo/config.toml          默认 target = armv7r-none-eabi
-crates/ec200a-sys/          OSLO 固定地址常量 + extern "C" FFI 声明（+ 绝对地址 stub）+ 诊断保留区
-crates/ec200a-rt/           link.ld（基址 0x07330000）、APP 头 3 指针、entry0/4/8、.bss 清零、
-                            版本防呆（0x06B51BBC / 0x06ACB071）、panic_handler
+crates/ec200a-sys/          OSLO 固定地址常量 + extern "C" FFI 声明（+ 绝对地址 stub：UART/RTOS/
+                            信号量/时钟/复位/cache）+ 动态 resolver（ql_sym_lookup）+ 诊断保留区
+crates/ec200a-rt/           link.ld（基址 0x07330000，RAM_END 0x07470000，__heap_start/__heap_end）、
+                            APP 头 3 指针、entry0/4/8、.bss 清零、版本防呆（0x06B51BBC / 0x06ACB071）、
+                            panic_handler、heap_region()、critical-section（CPSR 保存/恢复）、
+                            可选 feature `embassy`（ThreadX 信号量唤醒的 raw Executor + 5 ms tick 时间驱动）
 crates/ec200a-hal/          USB port 3（TX 门控 0x06B32F54 + open/write/read）、软进下载
-                            （0x07C7F048=0x444B4E4F + cache flush + reset）
-apps/bringup/               bring-up 应用：每秒 "pure rust alive #<n>"，收到 "BOOT" 进下载
-tools/build.ps1             唯一构建入口（cargo → llvm-objcopy → LZMA → check → pack → verify）
+                            （0x07C7F048=0x444B4E4F + cache flush + reset）——仍是无堆
+apps/bringup/               bring-up 应用：每秒 "pure rust alive #<n>"，收到 "BOOT" 进下载（无 alloc/embassy）
+apps/embassy_demo/          no_std+alloc+embassy 示例：应用层 LlffHeap #[global_allocator]；
+                            2 个 async 任务（1 s Timer 心跳 + 动态分配；PING/MEM/BOOT shell）
+tools/build.ps1             唯一构建入口（cargo → llvm-objcopy → LZMA → check → pack → verify；
+                            -App bringup|embassy_demo）
 tools/lzma_alone.py         raw → LZMA-alone app.bin
-tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；含 LZMA 头校验）
+tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI/防呆/heap/LZMA + 按 --app 专属断言）
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
-tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；见其 README）
-docs/                       memory_map.md / boot_abi.md / usb_port3.md / ql_symbols.csv
+tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
+docs/                       memory_map.md / boot_abi.md / usb_port3.md / oslo_exports.md /
+                            oslo_exports.csv / ql_symbols.csv
 vendor/                     BETA0001 布局参考包 + BETA0002 源包（gitignore；本地必备）
 dist/<App>/                 构建产物（gitignore）
 ```
@@ -84,11 +93,24 @@ dist/<App>/                 构建产物（gitignore）
   `cargo test`，而是 `tools/check_image.py` + ZIP 校验（由 `tools/build.ps1` 串起）。
   edition 2024 写法：`unsafe fn` 内的 unsafe 操作也要显式 `unsafe { }` 块；`extern` 块写 `unsafe extern`；
   属性写 `#[unsafe(no_mangle)]` / `#[unsafe(link_section = ...)]` / `#[unsafe(naked)]`。
-* **文档**：`docs/memory_map.md`（Flash/RAM/MPU）、`docs/boot_abi.md`（LOGO 解压、OSLO 交接、
-  软进下载与 2.85 s 超时）、`docs/usb_port3.md`（port 3、TX 门控、错误码、诊断块）、
-  `docs/ql_symbols.csv`（符号表）。新事实写进对应主题文件并原地更新。
-* **代码**：`unsafe` 只出现在 `ec200a-sys`/`ec200a-rt`/`ec200a-hal` 的硬件/ABI 边界；
-  `apps/*` 只调用 HAL 封装。`#![no_std]`、无 `alloc`、`panic = abort`。
+* **文档**：`docs/memory_map.md`（Flash/RAM/MPU、APP 安全上限 0x07470000 + heap 区、时间基准）、
+  `docs/boot_abi.md`（LOGO 解压、OSLO 交接、软进下载与 USB 枚举超时（≈0.9 s）、RTOS 信号量/时间基准/resolver/
+  critical-section/embassy 运行时）、`docs/usb_port3.md`（port 3、TX 门控、错误码、诊断块）、
+  `docs/oslo_exports.md` + `docs/oslo_exports.csv`（474 静态项 + 1 预置项：名/地址/Thumb/分类；439 项已哈希核对，
+  未恢复名称留空，**不得猜测/编造**）、`docs/ql_symbols.csv`（`ql_*` 签名）。新事实写进对应主题文件并原地更新。
+* **代码**：`unsafe` 只出现在 `ec200a-sys`/`ec200a-rt`/`ec200a-hal` 的硬件/ABI 边界及
+  `apps/*` 启动胶水；`apps/*` 只调用 HAL 封装。`#![no_std]`、`panic = abort`。
+  **分配器只允许出现在应用层**：`ec200a-rt`/`ec200a-hal` 不得声明 `#[global_allocator]`、不得依赖
+  分配器 crate；`ec200a-rt` 只导出 `heap_region() -> (*mut u8, usize)`（link.ld 的
+  `[__heap_start, __heap_end) = [ALIGN8(__bss_end), 0x07470000)`，严格 `< 0x07480000` 的 OSLO 数据），
+  由应用决定用量。embassy 接入放在 `ec200a-rt` 的 feature `embassy`（默认关，不拖累 `bringup`）：
+  `__pender` 只释放 ThreadX 信号量；主循环 `poll()` 后用时间驱动的下一到期时间算 `ql_rtos_semaphore_wait`
+  的**毫秒**超时，且在临界区外调用；**禁止 WFE/WFI 空转**；`check_image.py` 对 `__pender`/等待/时间基准/
+  无 WFE 有断言。
+* **新增 FFI 前**：先在 `docs/oslo_exports.csv` 查名字/地址，再在归档 BETA0905 反汇编里核对 C 签名、
+  参数顺序、超时单位（ms vs tick）与返回值（`docs/boot_abi.md` §6 已核对的有：`ql_rtos_semaphore_*`、
+  `ql_rtos_get_systicks`、`ql_rtos_task_*`、`ql_uart_*`、`ql_power_reset`、`cache_clean_invalidate`）。
+  `docs/oslo_exports.csv` 由 `tools/ida/export_oslo_exports.py --archive <归档>` 生成（只读归档）。
 * **ABI 常量单一来源**：地址只在 `crates/ec200a-sys/src/addr.rs` 定义；`tools/check_image.py`
   保留一份独立期望表用于交叉核对（两者必须一致）。
 * **产物命名**：`dist/<App>/EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_<App>.zip`（刷机包）、

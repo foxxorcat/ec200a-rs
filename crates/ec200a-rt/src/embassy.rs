@@ -1,0 +1,293 @@
+//! ThreadX-backed `embassy` runtime (crate feature `embassy`).
+//!
+//! Enabled only when a consumer turns on `ec200a-rt/embassy`; `apps/bringup`
+//! does not use it and stays completely embassy-free.
+//!
+//! # Design
+//!
+//! * **Executor** — `embassy_executor::raw::Executor`.  Its pender
+//!   ([`__pender`]) releases a ThreadX counting semaphore
+//!   (`ql_rtos_semaphore_release`, ISR-safe, non-blocking); the main loop
+//!   ([`run`]) polls the executor and then blocks in `ql_rtos_semaphore_wait`
+//!   (called outside any critical section) for the next deadline or wake-up.
+//!   No bare `WFE` loop.
+//! * **Time driver** — `embassy_time_driver::Driver` on the **ThreadX tick**
+//!   read through `ql_rtos_get_systicks()` (`*(u32*)0x06B47AB8`, read under an
+//!   IRQ-disabled critical section; **1 tick = 5 ms**, 200 Hz).  The 32-bit
+//!   tick count is extended to a monotonic 64-bit tick count (wrap after
+//!   `2^32` ticks ≈ 248.5 days is therefore transparent) and multiplied by 5 to
+//!   give the embassy tick: `TICK_HZ = 1_000` → **1 embassy tick = 1 ms**.
+//!   Timers are kept in an `embassy_time_queue_utils::Queue` (capacity 32);
+//!   [`next_deadline`] drains expired wakers and returns the next deadline.
+//! * **Why not `[0xD4014090]`?**  That 32-bit free-running counter is readable
+//!   from APP (MPU region 9 covers it) but its exact frequency is NOT settled
+//!   statically: OBM's own second conversions use `/3_000_000` (6 h = 21600 s,
+//!   2 h = 7200 s) while its µs delay loop implies ~3.25 MHz (26 MHz / 8) —
+//!   i.e. ≈3.0–3.25 MHz, not 1 MHz.  Using it uncalibrated would fire every
+//!   timeout 3× early, so the statically known 5 ms ThreadX tick is used here.
+//!   (See `docs/memory_map.md` §5 / `docs/boot_abi.md` §6.2.)
+//! * **Waiting** — after `poll()`, the loop computes
+//!   `timeout_ms = max(next_deadline - now, 5)` (deadlines and `now` are in
+//!   1 ms ticks; minimum 5 ms because the OS tick is 5 ms and
+//!   `ql_rtos_semaphore_wait` truncates ms→ticks by /5; a 0 ms wait would be a
+//!   try and busy-spin).  No timers → `0xFFFF_FFFF` = wait forever (woken by
+//!   `__pender`).  `ql_rtos_semaphore_wait` takes **milliseconds**
+//!   (`0` = try, `0xFFFF_FFFF` = forever, others ÷5 → ThreadX ticks).
+//!
+//! # Usage
+//!
+//! ```ignore
+//! // in the application task (after the hand-off):
+//! let rc = unsafe { ec200a_rt::embassy::init() };     // semaphore + executor
+//! let spawner = ec200a_rt::embassy::spawner();
+//! spawner.spawn(my_task().unwrap());
+//! unsafe { ec200a_rt::embassy::run() };               // never returns
+//! ```
+//!
+//! `#[embassy_executor::task]` functions and `embassy_time::Timer` need
+//! `embassy-executor` and `embassy-time` (with `tick-hz-1_000`) in the
+//! application crate.
+
+use core::cell::{RefCell, UnsafeCell};
+use core::mem::MaybeUninit;
+use core::ptr::null_mut;
+use core::sync::atomic::{AtomicU32, Ordering};
+use core::task::Waker;
+
+use critical_section::Mutex as CsMutex;
+use embassy_executor::raw::Executor;
+use embassy_executor::Spawner;
+use embassy_time_driver::Driver;
+use embassy_time_queue_utils::Queue;
+
+use ec200a_sys::ffi::{
+    ql_rtos_get_systicks, ql_rtos_semaphore_create, ql_rtos_semaphore_release, ql_rtos_semaphore_wait,
+    ql_rtos_task_sleep_ms,
+};
+
+// ===========================================================================
+// Time base: ThreadX tick via ql_rtos_get_systicks()
+// ===========================================================================
+
+/// Embassy tick rate: 1 tick = 1 ms (`embassy-time-driver/tick-hz-1_000`,
+/// enabled by the `embassy` feature).
+pub const TICK_HZ: u64 = 1_000;
+
+/// Duration of one OS tick returned by `ql_rtos_get_systicks()`: 5 ms (200 Hz).
+/// Evidence: `ql_rtos_task_sleep_ms` does `ms / 5`, `ql_rtos_semaphore_wait`
+/// divides its ms timeout by 5 (except 0xFFFFFFFF / 0), i.e. ThreadX is
+/// configured with a 5 ms tick.
+pub const OS_TICK_MS: u64 = 5;
+
+/// `QL_WAIT_FOREVER` for `ql_rtos_semaphore_wait` (milliseconds argument).
+pub const WAIT_FOREVER_MS: u32 = 0xFFFF_FFFF;
+
+/// `ql_rtos_get_systicks()`: `*(u32*)0x06B47AB8` read under an IRQ-disabled
+/// critical section; wraps every `2^32 * 5 ms ≈ 248.5 days`; extended below.
+#[inline(always)]
+fn raw_systicks() -> u32 {
+    // Safe after the hand-off (OS tick timer is already running);
+    // `ql_rtos_get_systicks` itself takes no locks and can be called from any
+    // context.
+    unsafe { ql_rtos_get_systicks() }
+}
+
+struct TimeInner {
+    queue: Queue,
+    last_raw: u32,
+    /// Monotonic time in embassy ticks (1 tick = 1 ms).
+    ms: u64,
+}
+
+/// Time driver + timer queue.  `embassy_time_driver::time_driver_impl!` below
+/// exports `_embassy_time_now` / `_embassy_time_schedule_wake` for it.
+struct TimeDriver {
+    inner: CsMutex<RefCell<TimeInner>>,
+}
+
+impl TimeDriver {
+    const fn new() -> Self {
+        Self {
+            inner: CsMutex::new(RefCell::new(TimeInner {
+                queue: Queue::new(),
+                last_raw: 0,
+                ms: 0,
+            })),
+        }
+    }
+
+    /// Advance the 64-bit millisecond accumulator from the 32-bit OS tick
+    /// counter (wrap-safe: only the `wrapping_sub` delta is added).
+    /// Caller must hold the critical section (the `RefCell` borrow guarantees it).
+    fn now_locked(inner: &mut TimeInner) -> u64 {
+        let raw = raw_systicks();
+        let delta_ticks = raw.wrapping_sub(inner.last_raw);
+        inner.last_raw = raw;
+        inner.ms = inner.ms.wrapping_add((delta_ticks as u64) * OS_TICK_MS);
+        inner.ms
+    }
+}
+
+impl Driver for TimeDriver {
+    fn now(&self) -> u64 {
+        critical_section::with(|cs| {
+            let mut inner = self.inner.borrow(cs).borrow_mut();
+            Self::now_locked(&mut inner)
+        })
+    }
+
+    fn schedule_wake(&self, at: u64, waker: &Waker) {
+        critical_section::with(|cs| {
+            let mut inner = self.inner.borrow(cs).borrow_mut();
+            inner.queue.schedule_wake(at, waker);
+            let now = Self::now_locked(&mut inner);
+            // Wake timers that are already due (at <= now) right away: their
+            // wakers call `__pender` -> semaphore release -> main loop polls.
+            let _ = inner.queue.next_expiration(now);
+        });
+    }
+}
+
+embassy_time_driver::time_driver_impl!(static DRIVER: TimeDriver = TimeDriver::new());
+
+/// Current monotonic time in embassy ticks (1 tick = 1 ms, 5 ms granularity).
+#[inline]
+pub fn now_ticks() -> u64 {
+    embassy_time_driver::now()
+}
+
+/// Drain expired timers (waking their wakers) and return the next deadline in
+/// ticks, or `u64::MAX` when no timer is scheduled.
+#[inline]
+pub fn next_deadline() -> u64 {
+    critical_section::with(|cs| {
+        let mut inner = DRIVER.inner.borrow(cs).borrow_mut();
+        let now = TimeDriver::now_locked(&mut inner);
+        inner.queue.next_expiration(now)
+    })
+}
+
+// ===========================================================================
+// Executor + pender semaphore
+// ===========================================================================
+
+/// `raw::Executor` is `!Sync` and its constructor is not `const`; we place it in
+/// a `MaybeUninit` cell initialised once by [`init`] and only ever touch it
+/// from the application task (single executor thread).
+struct ExecutorCell(UnsafeCell<MaybeUninit<Executor>>);
+// SAFETY: initialised once before use by `init()`; `poll()`/`spawner()` are
+// only called from the application task; `__pender` never touches the cell.
+unsafe impl Sync for ExecutorCell {}
+
+static EXECUTOR: ExecutorCell = ExecutorCell(UnsafeCell::new(MaybeUninit::uninit()));
+
+/// ThreadX semaphore handle used as the executor's wake-up source (`0` = not
+/// created yet).  Stored as `u32` for atomic access from `__pender`.
+static PEND_SEM: AtomicU32 = AtomicU32::new(0);
+
+/// `__pender` — called by the embassy executor (from any context: task, or
+/// synchronously inside `poll()` when a waker fires).  It only releases the
+/// ThreadX semaphore; the actual `poll()` happens in [`run`] (never reentrant).
+#[unsafe(export_name = "__pender")]
+fn pender(_context: *mut ()) {
+    let h = PEND_SEM.load(Ordering::Acquire);
+    if h != 0 {
+        // ISR-safe, non-blocking ThreadX put; never blocks.
+        unsafe {
+            let _ = ql_rtos_semaphore_release(h as *mut u8);
+        }
+    }
+}
+
+fn executor() -> &'static Executor {
+    // SAFETY: `init()` wrote the `Executor` into the cell before any use.
+    unsafe { &*(*EXECUTOR.0.get()).as_ptr() }
+}
+
+/// Initialise the ThreadX-backed embassy runtime.
+///
+/// Creates the wake-up semaphore (`initial_count = 0` → maximum count is
+/// effectively `0xFFFF_FFFF`-1, so repeated `__pender` releases never fail
+/// with "at max") and constructs the raw executor.  Call once from the
+/// application task before spawning tasks / calling [`run`].  Returns `0` on
+/// success or the `ql_rtos_semaphore_create` error code.
+pub unsafe fn init() -> i32 {
+    let mut sem: *mut u8 = null_mut();
+    let rc = unsafe { ql_rtos_semaphore_create(&mut sem, 0) };
+    if rc != 0 {
+        return rc;
+    }
+    PEND_SEM.store(sem as u32, Ordering::Release);
+    unsafe {
+        (*EXECUTOR.0.get()).write(Executor::new(null_mut()));
+    }
+    0
+}
+
+/// A `Spawner` for the application executor (use it to spawn
+/// `#[embassy_executor::task]` tasks).
+#[inline]
+pub fn spawner() -> Spawner {
+    executor().spawner()
+}
+
+/// Main executor loop — never returns.
+///
+/// ```text
+/// loop {
+///     executor.poll();                  // run ready tasks (may schedule timers / wake pender)
+///     next = next_deadline();           // wake expired timers, get next deadline (ms ticks)
+///     now  = now_ticks();
+///     if next <= now { continue; }      // something is due: poll again without blocking
+///     wait_ms = max(next - now, 5)      // 1 ms ticks; min 5 ms = one OS tick (wait /5)
+///               or WAIT_FOREVER when no timers
+///     ql_rtos_semaphore_wait(sem, wait_ms);   // blocks OUTSIDE critical section
+/// }
+/// ```
+pub unsafe fn run() -> ! {
+    let sem = PEND_SEM.load(Ordering::Acquire) as *mut u8;
+    if sem.is_null() {
+        // `init()` was not called / failed: do not spin, just idle.
+        loop {
+            unsafe {
+                let _ = ql_rtos_task_sleep_ms(1000);
+            }
+        }
+    }
+    loop {
+        // 1) poll ready tasks
+        unsafe {
+            executor().poll();
+        }
+
+        // 2) let the time driver wake expired timers and get the next deadline
+        let now = now_ticks();
+        let next = next_deadline();
+        if next != u64::MAX && next <= now {
+            // Timers were due and just woken; poll again immediately.
+            continue;
+        }
+
+        // 3) compute the wait in milliseconds (ql_rtos_semaphore_wait unit)
+        let timeout_ms: u32 = if next == u64::MAX {
+            WAIT_FOREVER_MS
+        } else {
+            // next - now is in 1 ms ticks; OS tick is 5 ms and the wait wrapper
+            // truncates ms -> ticks (x/5), so never ask for less than 5 ms and
+            // never wake early.
+            let delta_ms = next - now;
+            let want = if delta_ms < OS_TICK_MS { OS_TICK_MS } else { delta_ms };
+            if want > (WAIT_FOREVER_MS - 1) as u64 {
+                WAIT_FOREVER_MS
+            } else {
+                want as u32
+            }
+        };
+
+        // 4) block until woken by __pender (semaphore release) or timeout.
+        //    Called outside any critical section (may sleep in ThreadX).
+        unsafe {
+            let _ = ql_rtos_semaphore_wait(sem, timeout_ms);
+        }
+    }
+}

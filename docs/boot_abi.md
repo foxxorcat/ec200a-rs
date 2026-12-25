@@ -48,6 +48,8 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
 * `outSize` 仅作**输出上限**：`decoded < outSize` 才继续。`outSize == 实际长度` 时流可以不带 EOS
   （原版即如此）；带 EOS 也兼容（本仓库 `FORMAT_RAW` 载荷带 EOS，实测/真机均通过）。
 * **压缩后长度 ≤ 0x90000**（loader 只读这么多）；解压输出必须 ≤ **0x14FFFC**（`0x07330000..0x0747FFFC`）。
+  本仓库红线更严：镜像 + `.bss` + heap 一律 `< 0x07470000`（`0x07480000` 起为 OSLO 运行期数据），
+  `link.ld` 的 `RAM_END=0x07470000` 与断言保证；heap 区 `[__heap_start, __heap_end)` 见 `memory_map.md` §3.2。
 * 流结束后的 `0xFF` 填充不检查。
 * 对照：原版 `app.bin` = 391,188 B（FBF 内 `size=0x5f814`、`check32=0xfea185e8`）。
 
@@ -97,7 +99,7 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
   不要停/重配 WDT；不要占 OSLO 的 MMIO 区（`0xB0000000` / `0xB002xxxx` 等）。
 * 不依赖 `[0x0746Fxxx]` 的 ql_boot 表；不清原 MP 的 GOT 区 `0x073EAAB8..0x07470144`。
 
-## 5. 软进下载（`0x07C7F048`）与 2.85 s 超时机制
+## 5. 软进下载（`0x07C7F048`）与 USB 枚举超时
 
 **真机验证序列**（`crates/ec200a-hal/src/download.rs`，`4117db09…` 实测）：
 
@@ -114,19 +116,102 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
 
 * 本机 GPIO `0xD428287C` **bit15 = 1** → OBM 走 `BoardType != 2 || magic == "DKNO"` 分支
   （`BoardType` = `[0x07840809]`）；旧 FUSB（`0x07C37400 = 0x46555342`）只在 bit15=0 分支里检查，**本机不生效**。
-* 下载入口 `0x07806A18` 先 `bl 0x07806788`（USB 枚举等待）；**无主机时约 2.85 s 超时**：
-  `sub_780352C(t0, now) > 0x3B6` → `(now - t0) / 3000 > 950` → 2,850,000 tick ≈ 2.85 s → 打印
+* 下载入口 `0x07806A18` 先 `bl 0x07806788`（USB 枚举等待）；**无主机时约 0.88–0.95 s 超时**：
+  `sub_780352C(t0, now) > 0x3B6` → `(now - t0) / 3000 > 950` → 阈值 2,850,000 tick；`[0xD4014090]`
+  实际 ≈3.0–3.25 MHz（见 §6.2）→ ≈0.88–0.95 s→ 打印
   `USB Enum timeout`；随后按 `[0x07840851]`（ResetDelay）延时并由 WDT 复位 → 表现为
-  "没有主机时几秒自动重启"（正常上电若未命中下载条件则不进入该路径）。
+  "没有主机时不到 1 秒自动重启"（正常上电若未命中下载条件则不进入该路径）。
 * TIMDL 下载模式下 host 发 `ResetUE` → `[0x07840850]=1` → `0x07806A18` 走 set FUSB + 复位。
 * 确认进入下载模式的手段只能是 host/外设侧（USB 重新枚举、QFlash 能连、OBM 调试串口
   `Force USB download` / `Downloading...` / `TIMDL: FlashNumber:`）。
 
-## 6. 真机验证记录
+## 6. OSLO 运行时服务：信号量、时间基准、resolver、critical-section
 
-* **BETA0002 底座 + 本结构**（旧 `4117db09…`，行为等价于本仓库 `bringup`）：
+### 6.1 RTOS 信号量（`crates/ec200a-sys/src/ffi.rs`，全部经反汇编核对）
+
+| 导出 | 地址 | Rust 声明 | 语义（由反汇编确认） |
+|---|---|---|---|
+| `ql_rtos_semaphore_create` | `0x06A53EB5`（桩 `0x06A53EB4: b.w 0x6A86244`） | `fn(sem: *mut *mut u8, initial_count: u32) -> i32` | 适配器 `sub_6A86244(out, count)` → `sub_675EB56(out, count, 0xB)` 构造 `{init=count, max=0, type=11}` → OSA/ThreadX 信号量，句柄写 `*sem`；**max 语义**：`initial_count == 0` → max=`0xFFFFFFFE`（实际上限），`initial_count != 0` → **max = initial_count**（`create(&s,1)` 即二值信号量，第二次 release 返回 `-1`）；`0` 成功，负值错误（`-1` 参数、`-6722` 无内存、`-6729` 池/上限…）；ISR 中 → `-6726`；每次分配 44 B OSA 对象 + 信号量对象 |
+| `ql_rtos_semaphore_wait` | `0x06A53EB9`（桩 `0x06A53EB8: b.w 0x6A86096`） | `fn(sem: *mut u8, timeout_ms: u32) -> i32` | **超时单位 = 毫秒**：先与 `[0x6B546AC]=0xFFFFFFFF`（forever）、`[0x6B546B0]=0`（try）比较并原样传递，否则 `UDIV /5` 成 5 ms ThreadX tick（**1–4 ms 截成 0 → 立即返回**）；再 `sub_680AE54` → `tx_semaphore_get`；`0` = 取得令牌，**超时 = `-6711`**（ThreadX `TX_NO_INSTANCE`=0x0D → 映射表 → OSA 12 → `-6711`；NULL/魔数不符句柄同码），ISR 中非 0 超时 → `-6737`；`[0x6B217C0] != 0`（OS 未起）直接返回 0 |
+| `ql_rtos_semaphore_release` | `0x06A53EBD`（桩 `0x06A53EBC: b.w 0x6A85E98`） | `fn(sem: *mut u8) -> i32` | 适配器 → `sub_680AECE(sem)`：计数已达 max（无符号 `BHS` 比较）→ 返回 `-1`，否则 `tx_semaphore_put`；**ISR 安全、不阻塞**（无任务上下文检查；`__pender` 调用它） |
+| `ql_rtos_semaphore_delete` | `0x06A53EC5`（桩 `0x06A53EC4: b.w 0x6A86966`） | `fn(sem: *mut u8) -> i32` | 适配器 → `sub_68392F8`：`tx_semaphore_delete` + 释放 44 B 对象；ISR 中 → `-6726` |
+| `ql_rtos_get_systicks` | `0x06A53F15`（桩 `0x06A53F14: movs r0,#0; b.w 0x683C6F4` → `0x693D3EC`） | `fn() -> u32` | Thumb→ARM veneer（`bx pc`）：`mrs`/`msr` 关 IRQ → 读 `*(u32*)0x06B47AB8` → 恢复 CPSR；返回 **ThreadX tick（1 tick = 5 ms，200 Hz）**；32-bit，回绕 ≈248.5 天；`0x0693D410` 为同变量的 `tx_time_set` |
+
+`ql_rtos_task_sleep_ms(ms)`：`ms < 5` 钳到 5，`ticks = ms/5`；返回 `0` 成功 / `+19` 非任务上下文（不是负码）。
+`ql_rtos_disable_interrupts() -> u32` 返回旧 APSR（清 bits7:6 前后）、`ql_rtos_restore_interrupts(u32)` 仅恢复 bits7:6。
+
+### 6.2 时间基准：`ql_rtos_get_systicks()`（5 ms tick，embassy 采用）与 `[0xD4014090]`（≈3 MHz 计数，未采用）
+
+* **`ql_rtos_get_systicks()`**：`*(u32*)0x06B47AB8`，在关 IRQ 的临界区内读（`0x693D3EC` Thumb→ARM veneer：
+  `mrs r1,apsr; orr r0,r1,#0x80; msr cpsr_c,r0; ldr r0,=0x06B47AB8; ldr r0,[r0]; msr cpsr_c,r1; bx lr`）。
+  **1 tick = 5 ms（ThreadX 200 Hz）**：`ql_rtos_task_sleep_ms` 与 `ql_rtos_semaphore_wait` 都把 ms ÷5 换成 tick
+  （仅 0xFFFFFFFF/0 特判）。32-bit，回绕 ≈248.5 天；无锁、无 OS 调用（初始化后任务/ISR 均可调用）。
+* `[0xD4014090]`：32-bit 自由运行上计数，**频率 ≈3.0–3.25 MHz**（最可能 3.25 MHz = 26 MHz DCXO/8；OBM 秒换算用
+  `3,000,000` 近似：`0x0780350C = (b-a)/3,000,000` 与 21600/7200 比较；µs 延时环 `sub_78035AC` 阈值
+  `(13*arg)>>2` ≈3.25 ticks/单位）。OBM 在 `0x07803548` 使能（`[0xD4015034]=51`、`[0xD4014000]|=1`）且从不关闭；
+  OBM 用普通 `ldr` 读；MPU region 9（`0xC0000000` 1 GB Shared Device RW）覆盖 → APP 任务可 `read_volatile`。
+  回绕 ≈22–24 min。**不是 1 MHz**。
+* **本仓库不把它当时间基准**：精确频率静态未能定死（3.0 vs 3.25 MHz），按 1 MHz 用会让所有超时提前约 3 倍；
+  `0xD4014090` 只作为可读外设登记在 `addr.rs`。若将来要用：先上机标定（读 t0 → `ql_rtos_task_sleep_ms(1000)` →
+  读 t1，应 ≈3.0–3.25e6），再设 `COUNTER_HZ`。
+* **embassy 时间驱动（`ec200a_rt::embassy`）**：以 `ql_rtos_get_systicks()` 为唯一时间源；在 critical-section 内
+  用 `wrapping_sub` 差值做 32→64 位扩展（对初值与回绕不敏感），×5 得到 **1 ms 的 embassy tick**
+  （`TICK_HZ = 1_000`，`embassy-time-driver/tick-hz-1_000`；消费方 `embassy-time` 必须同 tick 率）。
+  `embassy_time::Timer` 的 `Duration` 换算为 ms，**定时器粒度 5 ms**。
+* 未决/待实测：5 ms tick 的硬件定时器初始化未在归档中定位；`elapsed_ms` 与 1 s 周期的实测待 `embassy_demo` 上机。
+
+### 6.3 动态 resolver（`crates/ec200a-sys/src/resolver.rs`）
+
+* `void *ql_sym_lookup(const char *name)` @ `0x06ACB070`（Thumb `0x06ACB071`）：`NULL` 名或未命中返回 0，
+  否则返回表项 `fn` 原值（Thumb 奇指针）；**无锁、无 OS 调用**（初始化后任务/ISR 均可调）。
+* 表 `0x06BF4898`（`{u32 hash, u32 fn}`）：**474 个静态项 + 1 个预置项**（`0x06BF5768`：
+  `hash=0x60BCEA5A, fn=0x06ADADF5`）；镜像内 `u16[0x06BF41B4]=0`，启动初始化 `0x06ACB180` 调 `0x06ADAE24`
+  写入 `1` → **运行期 count = 1 + 474 = 475**，并对全表快排。详见 `docs/oslo_exports.md` / `oslo_exports.csv`
+  （名称靠哈希核对恢复：439/474；35 项未恢复，不猜测）。
+* 指针链：`[app+0]` 的 `r0`（`0x06B51BBC`，`entry0_body` 存入 `OSLO_R0`）→ `[r0+4] = 0x06BF2F80`
+  → `[+4] = 0x06ACB071`；`ec200a_sys::resolver::lookup(handoff_r0, name)` 先校验 `r0` 与 resolver 槽，
+  再把 NUL 结尾名字（栈缓冲 ≤ 64 B）传给解析器；`lookup_fn::<F>` 直接返回函数指针；
+  `ec200a_rt::handoff_r0()` / `ec200a_rt::resolver_lookup(name)` 为便捷封装。
+* 适用：按名调用未静态声明的导出；热路径仍用 `ffi.rs` 的绝对地址桩。
+
+### 6.4 critical-section（`crates/ec200a-rt/src/lib.rs`）
+
+* `critical_section` 1.2.0，`restore-state-u32`；直接定义 `_critical_section_1_0_acquire/release`
+  （`#[unsafe(no_mangle)]`，Rust ABI；不用 `set_impl!`，因其宏仍发裸 `#[no_mangle]`，edition 2024 拒绝）。
+* `acquire`: `mrs rX, cpsr; cpsid i`，返回旧 CPSR；`release`: `msr cpsr_c, rX` 恢复 I/F/T/M 位。
+  **嵌套安全**：内层退出时恢复“进入前”的 IRQ 屏蔽状态（不是盲目 `cpsie i`）。
+* 被 `embassy-executor`、`embassy-time`、`embedded-alloc` 的 `LlffHeap` 共同使用（同一实现）。
+
+### 6.5 embassy 运行时（`crates/ec200a-rt/src/embassy.rs`，feature `embassy`，默认关闭）
+
+* **Executor**：`embassy_executor::raw::Executor`（`!Sync`、`new()` 非 const → 放入 `UnsafeCell<MaybeUninit<Executor>>`
+  静态单元，由 `init()` 写入；`init()` 同时 `ql_rtos_semaphore_create(&mut sem, 0)` 建二值唤醒信号量）。
+* **pender**：`#[unsafe(export_name = "__pender")] fn pender(_: *mut ())` → `ql_rtos_semaphore_release(sem)`
+  （仅释放信号量，不重入 `poll()`；未初始化时安全跳过）。
+* **时间驱动**：`embassy_time_driver::Driver`（`now()` = 64-bit 毫秒计数 = `ql_rtos_get_systicks()` 回绕扩展 ×5；
+  `schedule_wake(at, waker)` 入 `embassy_time_queue_utils::Queue`（容量 32，`generic-queue-32`）并立即唤醒已到期 waker；
+  `embassy_time_driver::time_driver_impl!` 导出 `_embassy_time_now` / `_embassy_time_schedule_wake`；
+  `embassy-time-driver/tick-hz-1_000` 由 rt 的 `embassy` feature 打开，消费方 `embassy-time` 必须同 tick 率）。
+* **主循环 `run()`**（不返回）：
+  `poll()` → `now = now_ticks()` → `next = next_deadline()`（内部 `queue.next_expiration(now)` 唤醒到期 waker）
+  → 若 `next <= now` 立即 `continue` 再 `poll()` → 否则 `timeout_ms = max(next - now, 5)`（1 ms tick；
+  下限 5 ms = 一个 OS tick，避免 ms→tick 的 /5 截断与 0 等待空转；无定时器 `next == u64::MAX` →
+  `0xFFFFFFFF` = 等待唤醒）→ **在临界区之外**调用
+  `ql_rtos_semaphore_wait(sem, timeout_ms)` → 返回后继续循环。**无 WFE/WFI 空转**（`check_image.py` 有断言）。
+* 唤醒语义：`__pender` 释放信号量 → `wait` 返回 → `poll()`；定时器到期 → `wait` 超时返回（≥1 个 OS tick，
+  不会早醒；周期粒度 5 ms）→ `next_deadline()` 唤醒 waker → 再 `poll()`。
+* 失败语义：`init()` 失败时应用记录 `TASK_RC` 并 `ql_rtos_task_sleep_ms(1000)` 空转，**不复位**（OSLO/AT 存活）。
+
+## 7. 真机验证记录与构建检查
+
+* **BETA0002 底座 + `bringup` 结构**（旧 `4117db09…`，行为等价于当前 `bringup`）：
   REPL 稳定输出 `pure rust alive #<n>`（每秒递增）；发送 `BOOT` 后打印
   `"DL magic set, reset to download"` 并切换出下载口。
 * 版本防呆：在 BETA0606 镜像上（同址 `[0x06BF2F84]=0x04000092`）不建任务、不复位，OSLO/AT 存活。
-* 构建产物检查：`tools/build.ps1 -App bringup` 的 `check.txt`（31/31）、`verify.txt`（23/23）、
-  `verify_orig_roundtrip.txt`（22/22）全部 PASS。
+* 构建产物检查（`tools/build.ps1`）：
+  * `-App bringup`：`check.txt` 32/32、`verify.txt` 23/23、`verify_orig_roundtrip.txt` 22/22 全部 PASS；
+  * `-App embassy_demo`：`check.txt` 40/40、`verify.txt` 23/23、`verify_orig_roundtrip.txt` 22/22 全部 PASS。
+* `embassy_demo` 尚**未上真机**：`ql_rtos_get_systicks`/5 ms tick、`ql_rtos_semaphore_*` 运行期返回码、
+  `__pender` 唤醒与 `Timer::after_secs(1)` 的实际周期需上机核对（预期串口：每秒
+  `pure rust alive #<n> tick=<n> elapsed_ms=<1000n..1000n+5> alloc_len=.. probe_ok=true heap_used=.. heap_free=..`；
+  `PING`→`PONG`，`MEM`→`MEM start=0x07333610 end=0x07470000 total=1296880 used=.. free=..`，`BOOT`→下载）。

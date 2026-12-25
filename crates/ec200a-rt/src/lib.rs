@@ -31,6 +31,9 @@
 
 #![no_std]
 
+#[cfg(feature = "embassy")]
+pub mod embassy;
+
 use core::arch::{asm, global_asm, naked_asm};
 use core::panic::PanicInfo;
 use core::ptr::{addr_of, addr_of_mut, null_mut, read_volatile, write_volatile};
@@ -39,10 +42,12 @@ use ec200a_sys::addr;
 use ec200a_sys::diag;
 use ec200a_sys::ffi::ql_rtos_task_create;
 
-// Linker-provided symbols of the `.bss` range (see `link.ld`).
+// Linker-provided symbols of the `.bss` range and the heap region (see `link.ld`).
 unsafe extern "C" {
     static __bss_start: u8;
     static __bss_end: u8;
+    static __heap_start: u8;
+    static __heap_end: u8;
 }
 
 // ===========================================================================
@@ -273,7 +278,102 @@ pub unsafe extern "C" fn entry8_body() -> u32 {
 }
 
 // ===========================================================================
-// 5. Panic handler: never calls OSLO; bkpt + spin
+// 5. Heap region (addresses only — no allocator in rt/hal)
+// ===========================================================================
+
+/// Heap region exported by `link.ld`: `[__heap_start, __heap_end)`, 8-byte
+/// aligned, strictly below `0x07470000` (OSLO data lives at `0x07480000`).
+///
+/// Returns `(start, size)`.  `ec200a-rt` / `ec200a-hal` never allocate: the
+/// application decides how much of the region to hand to its own
+/// `#[global_allocator]` (e.g. `apps/embassy_demo` initialises an
+/// `embedded_alloc::LlffHeap` with this range).
+#[inline(always)]
+pub fn heap_region() -> (*mut u8, usize) {
+    let start = core::ptr::addr_of!(__heap_start) as *mut u8;
+    let end = core::ptr::addr_of!(__heap_end) as usize;
+    let size = end.saturating_sub(start as usize);
+    (start, size)
+}
+
+// ===========================================================================
+// 6. OSLO hand-off access + dynamic resolver lookup
+// ===========================================================================
+
+/// Hand-off `r0` captured by `[app+0]` (`0x06B51BBC` on BETA0905).
+///
+/// `[r0 + 4]` points to the second OSLO table whose `+4` word is the
+/// `ql_sym_lookup` resolver; `ec200a_sys::resolver` uses it for dynamic export
+/// lookups (`docs/oslo_exports.csv`).
+#[inline(always)]
+pub fn handoff_r0() -> u32 {
+    unsafe { read_volatile(addr_of!(OSLO_R0) as *const u32) }
+}
+
+/// Dynamic OSLO export lookup by name, using the hand-off `r0` saved by
+/// `[app+0]`.  Returns the Thumb function address (bit0 = 1) or `None`.
+///
+/// # Safety
+/// Call only after the hand-off (`[app+8]` / application task).
+pub unsafe fn resolver_lookup(name: &str) -> Option<usize> {
+    unsafe { ec200a_sys::resolver::lookup(handoff_r0(), name) }
+}
+
+// ===========================================================================
+// 7. critical-section (ARMv7-R, nesting-safe CPSR IRQ save/restore)
+// ===========================================================================
+
+/// Critical-section implementation token for `critical-section` 1.x.
+///
+/// `acquire` saves the current `CPSR` and masks IRQ (`cpsid i`); `release`
+/// writes the saved control bits back (`msr cpsr_c`).  Because the *previous*
+/// IRQ mask state is restored instead of unconditionally re-enabling IRQs
+/// (`cpsie i`), nested critical sections and callers that already had IRQs
+/// disabled both behave correctly.
+pub struct RtCriticalSection;
+
+#[inline(always)]
+fn irq_save_disable() -> u32 {
+    let cpsr: u32;
+    unsafe {
+        asm!("mrs {0}, cpsr", "cpsid i", out(reg) cpsr, options(nostack, preserves_flags));
+    }
+    cpsr
+}
+
+#[inline(always)]
+fn irq_restore(cpsr: u32) {
+    unsafe {
+        // Only the control byte (I/F/T/M) is written back; flags are untouched.
+        asm!("msr cpsr_c, {0}", in(reg) cpsr, options(nostack, preserves_flags));
+    }
+}
+
+unsafe impl critical_section::Impl for RtCriticalSection {
+    unsafe fn acquire() -> u32 {
+        irq_save_disable()
+    }
+
+    unsafe fn release(restore_state: u32) {
+        irq_restore(restore_state);
+    }
+}
+
+// `critical-section` 1.x calls these two symbols (Rust ABI).  We define them
+// directly instead of using `critical_section::set_impl!` because that macro
+// still emits a bare `#[no_mangle]`, which is rejected in edition 2024 crates.
+#[unsafe(no_mangle)]
+unsafe fn _critical_section_1_0_acquire() -> u32 {
+    irq_save_disable()
+}
+
+#[unsafe(no_mangle)]
+unsafe fn _critical_section_1_0_release(restore_state: u32) {
+    irq_restore(restore_state);
+}
+
+// ===========================================================================
+// 8. Panic handler: never calls OSLO; bkpt + spin
 // ===========================================================================
 
 #[panic_handler]

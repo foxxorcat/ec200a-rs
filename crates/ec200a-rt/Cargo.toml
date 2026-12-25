@@ -7,6 +7,30 @@ description = "EC200A runtime: APP header, entry shims, .bss init, base guard, p
 
 [dependencies]
 ec200a-sys = { path = "../ec200a-sys" }
+# critical-section: ARMv7-R implementation lives in this crate (CPSR IRQ save/restore,
+# nesting-safe).  `restore-state-u32` selects RawRestoreState = u32 (saved CPSR).
+critical-section = { version = "1.2", features = ["restore-state-u32"] }
+# Optional ThreadX-backed embassy executor + time driver (feature `embassy`).
+# Off by default: apps/bringup does not pull any embassy code.
+embassy-executor = { version = "0.10", optional = true }
+embassy-time-driver = { version = "0.2.2", optional = true }
+embassy-time-queue-utils = { version = "0.3", optional = true, features = ["generic-queue-32"] }
+
+[features]
+default = []
+# ThreadX-backed embassy runtime:
+#   * embassy-executor raw::Executor with __pender -> ql_rtos_semaphore_release,
+#     main loop waits in ql_rtos_semaphore_wait for the next time-driver deadline
+#   * embassy-time-driver implementation on the ThreadX 5 ms tick
+#     (ql_rtos_get_systicks): 1 embassy tick = 1 ms (tick-hz-1_000)
+# Enables embassy-time-driver/tick-hz-1_000; consumers (embassy-time) must
+# use the same tick rate.
+embassy = [
+    "dep:embassy-executor",
+    "dep:embassy-time-driver",
+    "dep:embassy-time-queue-utils",
+    "embassy-time-driver/tick-hz-1_000",
+]
 
 # The target is bare-metal (no `libtest` / `std`): disable the test harness target so
 # `cargo check --all-targets` / rust-analyzer do not try to build `libtest`

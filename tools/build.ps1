@@ -8,7 +8,8 @@
       1. cargo build --release -p <App>
       2. llvm-objcopy -O binary  (ELF -> flat image, base 0x07330000)
       3. LZMA-alone compress     (raw -> app.bin, tools/lzma_alone.py)
-      4. assembly / ABI checks   (tools/check_image.py)
+      4. assembly / ABI checks   (tools/check_image.py --app <App>: generic +
+                                  app-specific assertions)
       5. pack single-layer ZIP   (tools/pack_zip.py; layout from vendor BETA0001,
                                   100% of images from vendor BETA0002/BETA0905)
       6. verify ZIP              (tools/verify_zip.py; hard FBF == 9,534,100 assert)
@@ -31,7 +32,7 @@
     pwsh -File tools/build.ps1 -App bringup
 #>
 param(
-    [ValidateSet('bringup')]
+    [ValidateSet('bringup', 'embassy_demo')]
     [string]$App = 'bringup',
 
     [string]$Python = '',
@@ -135,7 +136,7 @@ Invoke-Step '3/7 LZMA-alone app.bin' {
 
 # ---- 4. assembly / ABI / image checks ---------------------------------------
 Invoke-Step '4/7 assembly / ABI / image checks' {
-    & $Python (Join-Path $Tools 'check_image.py') --elf $Elf --raw $Raw --app $AppBin --report (Join-Path $Dist 'check.txt')
+    & $Python (Join-Path $Tools 'check_image.py') --app $App --elf $Elf --raw $Raw --expect-bin $AppBin --report (Join-Path $Dist 'check.txt')
 }
 
 # ---- 5. pack single-layer ZIP -----------------------------------------------
