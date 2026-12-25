@@ -34,6 +34,14 @@
 //!   try and busy-spin).  No timers → `0xFFFF_FFFF` = wait forever (woken by
 //!   `__pender`).  `ql_rtos_semaphore_wait` takes **milliseconds**
 //!   (`0` = try, `0xFFFF_FFFF` = forever, others ÷5 → ThreadX ticks).
+//! * **Cross-thread wake-up (`ARMED_WAIT`)** — a background ThreadX thread
+//!   (e.g. `ec200a_os::block_on(Timer::...)`) can register a timer while the
+//!   executor loop is blocked.  Before `sem.wait()` the loop publishes the
+//!   deadline it is about to sleep until in [`ARMED_WAIT`] (`u64::MAX` when it
+//!   waits forever), then **re-checks** the queue; [`TimeDriver::schedule_wake`]
+//!   compares the new `at` against `ARMED_WAIT` and releases the wake-up
+//!   semaphore (same effect as `__pender`) when the new timer is earlier.  See
+//!   `docs/boot_abi.md` §6.5 for the ordering proof.
 //!
 //! # Usage
 //!
@@ -52,7 +60,7 @@
 use core::cell::{RefCell, UnsafeCell};
 use core::mem::MaybeUninit;
 use core::ptr::null_mut;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::task::Waker;
 
 use critical_section::Mutex as CsMutex;
@@ -142,6 +150,18 @@ impl Driver for TimeDriver {
             // Wake timers that are already due (at <= now) right away: their
             // wakers call `__pender` -> semaphore release -> main loop polls.
             let _ = inner.queue.next_expiration(now);
+            // Cross-thread wake-up: the main loop may be blocked in
+            // `sem.wait(timeout_ms)` until the deadline it published in
+            // ARMED_WAIT (or forever, `u64::MAX`).  If this new timer is
+            // earlier than that deadline, release the wake-up semaphore (the
+            // same effect as `__pender`; ISR-safe, non-blocking) so the loop
+            // returns from `wait`, re-reads the queue and arms the earlier
+            // timeout.  A timer at/after the armed deadline needs no extra
+            // release: the armed timeout already fires first.  `at` is in the
+            // same extended millisecond tick coordinate as `now`/`next`.
+            if at < ARMED_WAIT.load(Ordering::Acquire) {
+                pender(null_mut());
+            }
         });
     }
 }
@@ -182,6 +202,18 @@ static EXECUTOR: ExecutorCell = ExecutorCell(UnsafeCell::new(MaybeUninit::uninit
 /// ThreadX semaphore handle used as the executor's wake-up source (`0` = not
 /// created yet).  Stored as `u32` for atomic access from `__pender`.
 static PEND_SEM: AtomicU32 = AtomicU32::new(0);
+
+/// Deadline (extended millisecond ticks, same coordinate as [`Driver::now`])
+/// that the main loop has committed to sleep until, or `u64::MAX` when it is
+/// about to wait with no timer (forever).  The main loop stores it before
+/// `sem.wait()`; [`TimeDriver::schedule_wake`] (which may run on another
+/// ThreadX thread) loads it and releases the wake-up semaphore when a newly
+/// scheduled timer is earlier, so the loop recomputes its timeout instead of
+/// sleeping past the new deadline.  The sentinel `u64::MAX` ("armed to wait
+/// forever") is written by [`init`] before the wake-up semaphore is published;
+/// the static itself is zero-initialised so it stays in `.bss` (the image
+/// keeps an empty `.data`, checked by `check_image.py` L3).
+static ARMED_WAIT: AtomicU64 = AtomicU64::new(0);
 
 /// Owning handle of the wake-up semaphore for the executor loop.  Only the
 /// application task touches this cell; `__pender` goes through the atomic
@@ -228,6 +260,10 @@ pub unsafe fn init() -> i32 {
         // publish the owning handle first, then the atomic mirror used by __pender
         *PEND_SEM_OBJ.0.get() = Some(sem);
     }
+    // Arm "no timer / wait forever" before `__pender` can see a live handle:
+    // a timer scheduled before the first `run()` wait then compares earlier
+    // than u64::MAX and wakes the loop through `pender`.
+    ARMED_WAIT.store(u64::MAX, Ordering::Release);
     PEND_SEM.store(handle, Ordering::Release);
     unsafe {
         (*EXECUTOR.0.get()).write(Executor::new(null_mut()));
@@ -252,6 +288,8 @@ pub fn spawner() -> Spawner {
 ///     if next <= now { continue; }      // something is due: poll again without blocking
 ///     wait_ms = max(next - now, 5)      // 1 ms ticks; min 5 ms = one OS tick (wait /5)
 ///               or WAIT_FOREVER when no timers
+///     ARMED_WAIT.store(next);           // publish the deadline we are about to sleep until
+///     if next_deadline() != next { continue; }   // re-check: a timer arrived/was due
 ///     ql_rtos_semaphore_wait(sem, wait_ms);   // blocks OUTSIDE critical section
 /// }
 /// ```
@@ -296,7 +334,25 @@ pub unsafe fn run() -> ! {
             }
         };
 
-        // 4) block until woken by __pender (semaphore release) or timeout.
+        // 4) publish the deadline we are about to sleep until, then re-check
+        //    the queue before blocking.  Ordering (see docs/boot_abi.md §6.5):
+        //    * store(Release) -> schedule_wake's load(Acquire): a timer
+        //      enqueued after the store is seen by schedule_wake, which then
+        //      calls pender() if it is earlier than `next`;
+        //    * a timer enqueued before the store is seen by the re-check
+        //      below (both take the time driver critical section), so its
+        //      earlier deadline makes us `continue` instead of sleeping.
+        //    `next2 != next` also catches a timer that expired in between
+        //    (its waker was just woken, so polling again is due) or an earlier
+        //    timer: either way recompute/re-poll rather than sleep on stale
+        //    `next`.
+        ARMED_WAIT.store(next, Ordering::Release);
+        let next2 = next_deadline();
+        if next2 != next {
+            continue;
+        }
+
+        // 5) block until woken by __pender (semaphore release) or timeout.
         //    Called outside any critical section (may sleep in ThreadX).
         let _ = sem.wait(timeout_ms);
     }

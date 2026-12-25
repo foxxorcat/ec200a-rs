@@ -32,12 +32,14 @@
    pwsh -File tools/build.ps1 -App bringup
    pwsh -File tools/build.ps1 -App embassy_demo
    pwsh -File tools/build.ps1 -App os_demo
+   pwsh -File tools/build.ps1 -App net_demo
    ```
 
    要求每个应用的 `check.txt`（汇编/ABI/镜像检查：通用 + 该 app 专属断言）、`verify.txt`（ZIP 校验）、
    `verify_orig_roundtrip.txt`（BETA0002 底座回环）**全部 PASS**，否则不得提交/交付。
-   改动 `crates/` 时要三个 app 都跑（`bringup` 不得被 embassy/alloc 拖累，`embassy_demo` 不得破坏
-   通用 ABI，`os_demo` 必须保持零 alloc 且不引入全局分配器）；只改 `docs/` 时可跳过，但要在提交说明里注明。
+   改动 `crates/` 时要四个 app 都跑（`bringup` 不得被 embassy/alloc 拖累，`embassy_demo` 不得破坏
+   通用 ABI，`os_demo`/`net_demo` 必须保持零 alloc 且不引入全局分配器）；只改 `docs/` 时可跳过，
+   但要在提交说明里注明。
 
 ## 目录结构
 
@@ -45,13 +47,20 @@
 Cargo.toml                  workspace（crates/* + apps/*）
 .cargo/config.toml          默认 target = armv7r-none-eabi
 crates/ec200a-sys/          OSLO 固定地址常量 + extern "C" FFI 声明（+ 绝对地址 stub：UART/RTOS 任务/
-                            信号量/mutex/queue/flag/时钟/复位/cache）+ 动态 resolver（ql_sym_lookup）+ 诊断保留区
+                            信号量/mutex/queue/flag/SIM/驻网/拨号/lwIP/时钟/复位/cache）+ 动态 resolver + 诊断保留区
 crates/ec200a-rt/           link.ld（基址 0x07330000，RAM_END 0x07470000，__heap_start/__heap_end）、
                             APP 头 3 指针、entry0/4/8、.bss 清零、版本防呆（0x06B51BBC / 0x06ACB071）、
                             panic_handler、heap_region()、critical-section（CPSR 保存/恢复）、
                             可选 feature `embassy`（ThreadX 信号量唤醒的 raw Executor + 5 ms tick 时间驱动）
 crates/ec200a-hal/          USB port 3（TX 门控 0x06B32F54 + open/write/read）、软进下载
                             （0x07C7F048=0x444B4E4F + cache flush + reset）——仍是无堆
+crates/ec200a-net/          4G 蜂窝管理 + lwIP Socket（零分配；依赖 ec200a-sys、ec200a-os、embedded-io；
+                            可选 feature embassy 引入 embedded-io-async + embassy-time）：
+                            cellular（Modem/DataCall/SIM/驻网/显式 PDP/IPv4+DNS/wait_register）、
+                            sync（TcpStream/embedded-io Read+Write/UdpSocket/resolve_v4）、
+                            async_io（feature embassy：8 槽 + net_reactor ThreadX 线程 +
+                            O_NONBLOCK/lwip_select 20 ms 轮询；AsyncTcpStream/AsyncUdpSocket）；
+                            全局 lwIP 锁（ec200a-os::Mutex）+ select 分片保证同步/异步共存
 crates/ec200a-os/           零分配 OS 原语（仅依赖 ec200a-sys，禁 alloc/embassy/全局分配器）：
                             Semaphore、Mutex<T>+MutexGuard、Queue<T: Copy>、Task、block_on
                             （局部 Semaphore + RawWaker，可配 embassy-time Timer 跨线程用）；
@@ -62,8 +71,12 @@ apps/embassy_demo/          no_std+alloc+embassy 示例：应用层 LlffHeap #[g
 apps/os_demo/               零分配 OS 原语验证：后台 ThreadX 线程（Mutex/Queue 生产者 +
                             block_on(Timer::after_millis(200))）+ 主线程 embassy 每秒打印
                             mutex_val/queue_rx/block_on_cnt；PING/STATS/BOOT
+apps/net_demo/              零分配 4G/lwIP 验证：SIM 状态 → ql_nw_wait_register 循环等驻网 →
+                            显式 start_data_call 激活 PDP → 打印 IPv4/DNS；后台 ThreadX 同步
+                            worker（DNS/SYNC/DIAL）+ 主线程 embassy 心跳（net alive）与 shell
+                            （PING/STATUS/DNS/SYNC/ASYNC/DIAL/BOOT）；ASYNC 用 AsyncTcpStream
 tools/build.ps1             唯一构建入口（cargo → llvm-objcopy → LZMA → check → pack → verify；
-                            -App bringup|embassy_demo|os_demo）
+                            -App bringup|embassy_demo|os_demo|net_demo）
 tools/lzma_alone.py         raw → LZMA-alone app.bin
 tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI/防呆/heap/LZMA + 按 --app 专属断言）
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
@@ -123,10 +136,18 @@ dist/<App>/                 构建产物（gitignore）
   `block_on` 用局部 `Semaphore` + `RawWaker`（零堆），waker 生命周期仅在调用期内有效。
   `ec200a-rt` 的 embassy 模块复用 `ec200a-os::Semaphore`/`systicks`/`Task`，不得重新直连
   `ql_rtos_semaphore_*`。`apps/os_demo` 是零分配应用（无 `#[global_allocator]`/`alloc`）。
+* **网络层**：`ec200a-net` 只依赖 `ec200a-sys`/`ec200a-os`/`embedded-io`（feature `embassy` 才引入
+  `embedded-io-async` + `embassy-time`；禁 alloc/全局分配器）。全局 lwIP 锁为 `ec200a_os::Mutex<()>`，
+  所有 lwIP 调用持锁、`errno` 在锁内读取；所有 socket 非阻塞，阻塞等待只以 20 ms `lwip_select`
+  分片持锁（同步/异步可共存）。async 为固定 8 槽 + 后台 ThreadX `net_reactor` 线程（`select`
+  轮询窗口 20 ms）+ `ReadyFuture` 槽 waker；`Drop` 必须清槽并 `lwip_close`；禁止在 async 路径
+  busy-poll/WFE。`apps/net_demo` 零分配、无全局分配器；PDP 必须显式 `ql_start_data_call`。
 * **新增 FFI 前**：先在 `docs/oslo_exports.csv` 查名字/地址，再在归档 BETA0905 反汇编里核对 C 签名、
   参数顺序、超时单位（ms vs tick）与返回值（`docs/boot_abi.md` §6 已核对的有：`ql_rtos_semaphore_*`、
   `ql_rtos_mutex_*`、`ql_rtos_queue_*`、`ql_rtos_flag_*`、`ql_rtos_task_*`（含 `task_delete`/`task_get_current_ref`）、
-  `ql_rtos_get_systicks`、`ql_uart_*`、`ql_power_reset`、`cache_clean_invalidate`）。
+  `ql_rtos_get_systicks`、`ql_uart_*`、`ql_power_reset`、`cache_clean_invalidate`；
+  网络/lwIP 见 `docs/net_abi.md`：`ql_sim_*`、`ql_nw_*`、`ql_start/stop_data_call`、
+  `ql_get_data_call_info`、`lwip_*`、`netif_get_default_nw`）。
   `docs/oslo_exports.csv` 由 `tools/ida/export_oslo_exports.py --archive <归档>` 生成（只读归档）。
 * **ABI 常量单一来源**：地址只在 `crates/ec200a-sys/src/addr.rs` 定义；`tools/check_image.py`
   保留一份独立期望表用于交叉核对（两者必须一致）。

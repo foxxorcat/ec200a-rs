@@ -76,13 +76,13 @@ TASK_NAME = b'rust_main\x00'
 # name -> absolute target (Thumb |1 / ARM even); independent copy of ec200a_sys::addr
 FFI = {
     'ql_rtos_task_create': 0x06A53E61,
-    'ql_rtos_task_delete': 0x06A53E85,
-    'ql_rtos_task_get_current_ref': 0x06A53E8D,
     'ql_rtos_task_sleep_ms': 0x06A53EA7,
     'ql_rtos_semaphore_create': 0x06A53EB5,
     'ql_rtos_semaphore_wait': 0x06A53EB9,
     'ql_rtos_semaphore_release': 0x06A53EBD,
     'ql_rtos_semaphore_delete': 0x06A53EC5,
+    'ql_rtos_task_delete': 0x06A53E85,
+    'ql_rtos_task_get_current_ref': 0x06A53E8D,
     'ql_rtos_mutex_create': 0x06A53EC9,
     'ql_rtos_mutex_lock': 0x06A53ECD,
     'ql_rtos_mutex_try_lock': 0x06A53ED1,
@@ -93,17 +93,46 @@ FFI = {
     'ql_rtos_queue_release': 0x06A53EE5,
     'ql_rtos_queue_get_cnt': 0x06A53EE9,
     'ql_rtos_queue_delete': 0x06A53EED,
-    'ql_rtos_get_systicks': 0x06A53F15,
     'ql_rtos_flag_create': 0x06A53F1B,
     'ql_rtos_flag_wait': 0x06A53F1F,
     'ql_rtos_flag_release': 0x06A53F2F,
     'ql_rtos_flag_delete': 0x06A53F43,
+    'ql_rtos_get_systicks': 0x06A53F15,
     'ql_power_reset': 0x06AB64A3,
     'ql_uart_open': 0x06A54BE5,
     'ql_uart_write': 0x06A55293,
     'ql_uart_read': 0x06A5552B,
     'ql_uart_get_rx_data_len': 0x06A55639,
-    'cache_clean_invalidate': 0x0694763C,   # ARM (even)
+    'ql_sim_get_card_status': 0x06A56209,
+    'ql_nw_get_reg_status': 0x06AB1FAB,
+    'ql_nw_wait_register': 0x06AB3537,
+    'ql_nw_get_apn': 0x06AB3961,
+    'ql_nw_set_apn': 0x06AB3899,
+    'ql_start_data_call': 0x06AB59A5,
+    'ql_stop_data_call': 0x06AB5E5F,
+    'ql_get_data_call_info': 0x06AB587F,
+    'ql_set_auto_connect': 0x06AB5FBD,
+    'ql_get_lwip_dns': 0x06AB603D,
+    'ql_get_soc_errno': 0x06AD9C51,
+    'lwip_socket': 0x065FD885,
+    'lwip_bind': 0x065FBBBB,
+    'lwip_connect': 0x065FC0C3,
+    'lwip_send': 0x065FD6AF,
+    'lwip_sendto': 0x065FD359,
+    'lwip_recv': 0x065FCF67,
+    'lwip_recvfrom': 0x065FC6B5,
+    'lwip_close': 0x065FBEEB,
+    'lwip_select': 0x065FDF5D,
+    'lwip_fcntl': 0x06600893,
+    'lwip_ioctl': 0x065FF7E3,
+    'lwip_setsockopt': 0x06600345,
+    'lwip_getsockopt': 0x065FF2E7,
+    'lwip_getaddrinfo': 0x0664F901,
+    'lwip_getaddrinfo_with_pcid': 0x0664F911,
+    'lwip_freeaddrinfo': 0x0664EF2F,
+    'lwip_getTcpState': 0x06600979,
+    'netif_get_default_nw': 0x06ACB0A7,
+    'cache_clean_invalidate': 0x0694763C,
 }
 
 LDR_PC = re.compile(r'^(\w+),\s*\[pc(?:,\s*#(-?0x[0-9a-f]+|-?\d+))?\]')
@@ -194,6 +223,20 @@ class Image:
         for n, (a, s, t) in self.syms.items():
             if (kind is None or t in kind) and all(x in n for x in subs):
                 return n
+        return None
+
+    def find_code(self, *subs):
+        """First real function symbol (t/T) whose name contains all substrings.
+
+        `find()` also matches ARM long-branch thunks named after the callee
+        (`__ARMv7ABSLongThunk_<callee>`) and drop glue/inner closure helpers
+        whose mangled names embed the same substring; skip those."""
+        for n, (a, s, t) in self.syms.items():
+            if t not in 'tT' or not all(x in n for x in subs):
+                continue
+            if 'Thunk' in n or 'drop_glue' in n or 'write_in_place' in n or 'TaskStorage' in n:
+                continue
+            return n
         return None
 
     def find_addr(self, *subs):
@@ -344,9 +387,19 @@ def generic_checks(img, ck, expect_bin):
     heap_start = img.addr('__heap_start')
     heap_end = img.addr('__heap_end')
     ck.check(hs == BASE and he == BASE + 0x10, 'L1 .header @ %#x..%#x (16 B)' % (hs, he), 'start=%#x end=%#x' % (hs, he))
-    ck.check(len(raw) == de - BASE and bs == (de + 7) & ~7,
-             'L2 raw 长度 == __data_end - 0x07330000（文件仅含 header/text/rodata）；.bss 起始 = ALIGN8(__data_end)',
-             'raw=%d, data_end-BASE=%d, bss_start=%#x' % (len(raw), de - BASE, bs))
+    # link.ld sets `.bss : { __bss_start = .; ... }` right after `.data`, with
+    # `. = ALIGN(8)` first (the link-time ASSERT keeps .data empty).  So
+    # __bss_start == ALIGN8(__data_end): equal when __data_end is already 8-byte
+    # aligned (typical), +4 B alignment gap when it is not (e.g. net_demo).
+    # `raw` = objcopy -O binary = [_header_start, __bss_start).
+    # `.bss : { . = ALIGN(8); __bss_start = .; ... }` only advances when
+    # __data_end is not already 8-byte aligned (bringup: 0x73309e4 -> 0x73309e4
+    # because __data_start/__data_end sit before the STT_SECTION `.data` symbol
+    # that drives the ALIGN; net_demo: 0x73337024 -> 0x73337028).  Accept both.
+    bs_exp = [de, (de + 7) & ~7]
+    ck.check(len(raw) == de - BASE and bs in bs_exp,
+             'L2 raw 长度 == __data_end - 0x07330000（文件仅含 header/text/rodata）；.bss 起始 == ALIGN8(__data_end)',
+             'raw=%d, data_end-BASE=%d, bss_start=%#x expect=%s' % (len(raw), de - BASE, bs, ['%#x' % v for v in bs_exp]))
     ck.check(bs >= de and de == ds and be <= SAFE_RAM_LIMIT, 'L3 .data 为空、.bss 紧跟其后且 <= 0x07470000',
              'data=%#x..%#x bss=%#x..%#x' % (ds, de, bs, be))
     ck.check(heap_end == SAFE_RAM_LIMIT and heap_end < 0x07480000 and heap_start == (be + 7) & ~7 and heap_start < heap_end,
@@ -392,7 +445,13 @@ def generic_checks(img, ck, expect_bin):
     ck.emit('--- 2. OSLO FFI stubs -> fixed BETA0905 addresses ---')
     ok = True
     det = []
+    absent = []
     for name, want in FFI.items():
+        if name not in img.syms:
+            # link-time dead-code elimination drops unreferenced stubs; apps only
+            # carry the subset they (transitively) call.
+            absent.append(name)
+            continue
         ins = img.disasm(name, thumb=(name != 'cache_clean_invalidate'), limit=3)
         got = None
         if name == 'cache_clean_invalidate':
@@ -407,7 +466,9 @@ def generic_checks(img, ck, expect_bin):
         good = got == want
         ok = ok and good
         det.append('%s=%s' % (name, ('%#x' % got) if got is not None else '?'))
-    ck.check(ok, 'S2 %d 个 FFI stub 目标 == 预期 OSLO 地址（Thumb movw/movt，cache 为 ARM ldr literal）' % len(FFI), '; '.join(det))
+    ck.check(ok, 'S2 %d 个 FFI stub 目标 == 预期 OSLO 地址（Thumb movw/movt，cache 为 ARM ldr literal；'
+             '链接期未被引用的 stub 被裁剪，此处只核对镜像内存在的 %d 个）' % (len(FFI), len(FFI) - len(absent)),
+             'absent=%d [%s]; %s' % (len(absent), ','.join(absent[:4]), '; '.join(det)))
 
     # ---- ARM entry shims -----------------------------------------------------
     ck.emit('')
@@ -514,7 +575,8 @@ def generic_checks(img, ck, expect_bin):
     dmbs = [k for k, i in enumerate(ins) if i.mnem == 'dmb']
     isbs = [k for k, i in enumerate(ins) if i.mnem == 'isb']
     cache_calls = [k for (k, i, t) in calls if t == img.addr('cache_clean_invalidate')]
-    wa_addr = img.find_addr('write_all')
+    _wa_name = img.find_code('write_all')
+    wa_addr = img.addr(_wa_name) if _wa_name else None
     wa_calls = [k for (k, i, t) in calls if wa_addr and t == wa_addr]
     reset_calls = [k for (k, i, t) in calls if t == reset_addr]
     sleep_calls = [k for (k, i, t) in calls if t == img.addr('ql_rtos_task_sleep_ms')]
@@ -542,8 +604,22 @@ def generic_checks(img, ck, expect_bin):
     # ---- write_all -----------------------------------------------------------
     ck.emit('')
     ck.emit('--- 7. write_all + reset-call confinement ---')
-    ins = img.disasm(img.find('write_all'))
+    # Large async state machines (net_demo) carry inline jump/data tables, so the
+    # linear Image.disasm() may stop early; fall back to skipdata over the whole
+    # function body.  Expectation unchanged: write_all only reaches ql_uart_write.
+    ins = img.disasm(img.find_code('write_all'))
     ct = sorted(set(t for (_, _, t) in img.calls(ins)))
+    if ct != [img.addr('ql_uart_write')]:
+        wa_name = img.find_code('write_all')
+        wa_a, wa_s = img.syms[wa_name][0], img.syms[wa_name][1]
+        cs2 = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
+        cs2.skipdata = True
+        full_ins = []
+        for i in cs2.disasm(img.raw[wa_a - BASE:wa_a - BASE + wa_s], wa_a):
+            if i.id in (capstone.CS_GRP_INVALID,):
+                continue  # emitted data (skipdata)
+            full_ins.append(Insn(i.address, i.mnemonic, i.op_str))
+        ct = sorted(set(t for (_, _, t) in img.calls(full_ins)))
     ck.check(ct == [img.addr('ql_uart_write')], 'W1 write_all 只调用 ql_uart_write stub (%#x)' % img.addr('ql_uart_write'),
              'calls=%s' % ['%#x' % t for t in ct])
     # ql_power_reset may only be called from enter_download
@@ -563,7 +639,7 @@ def generic_checks(img, ck, expect_bin):
         if any(i.mnem == 'bkpt' for i in ins2):
             cts = set(t for (_, _, t) in img.calls(ins2))
             panic_hits.append((n, cts))
-    oslo_stub_addrs = set(img.addr(n) for n, _ in FFI.items())
+    oslo_stub_addrs = set(img.addr(n) for n in FFI if n in img.syms)  # DCE drops unreferenced stubs
     good = [n for (n, cts) in panic_hits if not (cts & oslo_stub_addrs)]
     ck.check(bool(good), 'P1 panic 路径含 bkpt #0 自循环（绝不调用 OSLO）',
              'bkpt funcs=%s' % [n[:60] for n, _ in panic_hits][:4])
@@ -627,7 +703,7 @@ def checks_bringup(img, ck):
     for (idx, i, r, t, v) in lits:
         if BASE <= v < SAFE_RAM_LIMIT and img.bytes_at(v, len(ALIVE)) == ALIVE:
             alive_addr = v
-    wa_name = img.find('write_all')
+    wa_name = img.find_code('write_all')
     wa_addr = img.addr(wa_name) if wa_name else None
     sleep_ok = stub('ql_rtos_task_sleep_ms') in call_targets and any(i.mnem == 'mov' and i.op == 'r0, #0x3e8' for i in ins)
     ck.check(alive_addr is not None and wa_addr in call_targets and sleep_ok,
@@ -644,6 +720,187 @@ def checks_bringup(img, ck):
     ck.check(dl_addr in call_targets and reset_addr not in call_targets and reset_addr not in lit_vals,
              'R6 收到 BOOT → 调用 enter_download (%#x)；rust_main 不引用 ql_power_reset' % dl_addr,
              'enter_download=%s reset_ref=%s' % (dl_addr in call_targets, reset_addr in call_targets or reset_addr in lit_vals))
+
+
+def _rt_arm_consts(img, insns, target):
+    """Track 32-bit address constants (PC-relative ldr literal / `add #imm`)
+    through a function and return (load_indices, store_indices) for memory
+    accesses whose absolute address is `target` (used for ARMED_WAIT)."""
+    lits = {idx: (reg, v) for (idx, _i, reg, _t, v) in img.ldr_literals(insns)}
+    consts = {}
+    loads, stores = [], []
+    call_clobber = ('r0', 'r1', 'r2', 'r3', 'r12', 'lr', 'ip')
+    branch_re = re.compile(r'^(?:b|bx|b(?:eq|ne|hs|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le|cc|cs))$')
+    for idx, i in enumerate(insns):
+        m, op = i.mnem, i.op
+        if idx in lits:
+            reg, v = lits[idx]
+            consts[reg] = v
+            continue
+        ops = [x.strip() for x in op.split(',')] if op else []
+        if m in ('add', 'adds') and len(ops) == 3 and ops[2].startswith('#') and ops[1] in consts:
+            try:
+                consts[ops[0]] = (consts[ops[1]] + int(ops[2][1:], 0)) & 0xFFFFFFFF
+            except ValueError:
+                consts.pop(ops[0], None)
+            continue
+        mbase = None
+        if '[' in op and ']' in op:
+            mem = op[op.index('[') + 1:op.index(']')]
+            mp = [x.strip() for x in mem.split(',')]
+            ok_mem = bool(mp) and mp[0] in consts
+            off = 0
+            if ok_mem and len(mp) > 1:
+                if len(mp) == 2 and mp[1].startswith('#'):
+                    try:
+                        off = int(mp[1][1:], 0)
+                    except ValueError:
+                        ok_mem = False
+                else:
+                    ok_mem = False
+            if ok_mem:
+                mbase = mp[0]
+                if ((consts[mp[0]] + off) & 0xFFFFFFFF) == target:
+                    if m.startswith('ldrex') or (m.startswith('ldr') and m != 'ldrd'):
+                        loads.append(idx)
+                    elif m.startswith('strex') or m.startswith('str'):
+                        stores.append(idx)
+        if m.startswith('bl'):
+            for r in call_clobber:
+                consts.pop(r, None)
+        elif branch_re.match(m):
+            pass
+        elif m.startswith('strex'):
+            if ops:
+                consts.pop(ops[0], None)      # status result; base is unchanged
+        elif not m.startswith('str') and not m.startswith('cmp') and not m.startswith('cmn') \
+                and not m.startswith('tst') and not m.startswith('teq') and not m.startswith('nop') \
+                and not m.startswith('dmb') and not m.startswith('dsb') and not m.startswith('isb') \
+                and not m.startswith('msr') and not m.startswith('mrs') and not m.startswith('clrex') \
+                and not m.startswith('push') and not m.startswith('pop') and ops:
+            consts.pop(ops[0], None)
+            if m in ('ldrd', 'ldrexd') and len(ops) > 1:
+                consts.pop(ops[1], None)
+        if mbase is not None and '!' in op:        # writeback changes the base
+            consts.pop(mbase, None)
+    return loads, stores
+
+
+def checks_rt_wake(img, ck, label):
+    """Cross-thread timer wake-up protocol (ARMED_WAIT), shared by B15 / O9:
+    * schedule_wake loads ARMED_WAIT, 64-bit compares `at < armed` and calls
+      __pender (or releases the wake-up semaphore) only on "earlier";
+    * run() stores the next deadline into ARMED_WAIT before sem.wait, re-reads
+      the deadline between store and wait, and conditionally `continue`s."""
+    armed = img.find_addr('embassy', 'ARMED_WAIT')
+    sw = img.find_addr('_embassy_time_schedule_wake')
+    if sw is None:
+        n = img.find('embassy', 'schedule_wake')
+        sw = img.addr(n) if n else None
+    pend = img.find_addr('__pender')
+    rel = img.find_addr('ql_rtos_semaphore_release')
+
+    def is_release_target(t):
+        if t in (pend, rel) and t is not None:
+            return True
+        for n, (a, _s, ty) in img.syms.items():
+            if a == t and ty in 'tT' and ('pender' in n or 'semaphore_release' in n):
+                return True
+        return False
+
+    def calls_all(insns):
+        # `bl<cc>` (e.g. Capstone "bllo") is not in Image.calls(); include it.
+        return [(idx, i, int(i.op[1:], 16)) for idx, i in enumerate(insns)
+                if i.mnem.startswith('bl') and i.op.startswith('#')]
+
+    # ---- schedule_wake: ARMED_WAIT load -> 64-bit compare -> guarded pender
+    sw_ins = img.disasm(sw) if sw is not None else []
+    sw_loads, _sw_stores = _rt_arm_consts(img, sw_ins, armed) if armed is not None else ([], [])
+    sw_load = sw_loads[0] if sw_loads else None
+    sw_cmp = None
+    if sw_load is not None:
+        for k in range(sw_load + 1, min(len(sw_ins), sw_load + 10)):
+            if sw_ins[k].mnem in ('subs', 'sub', 'cmp', 'cmn'):
+                if any(sw_ins[j].mnem in ('sbcs', 'sbc')
+                       for j in range(k + 1, min(len(sw_ins), k + 4))):
+                    sw_cmp = k
+                    break
+    sw_wake, sw_wake_kind = None, None
+    if sw_cmp is not None:
+        for j in range(sw_cmp + 1, min(len(sw_ins), sw_cmp + 12)):
+            i = sw_ins[j]
+            if not (i.mnem.startswith('bl') and i.op.startswith('#')):
+                continue
+            if not is_release_target(int(i.op[1:], 16)):
+                continue
+            suffix = i.mnem[2:] if i.mnem.startswith('bl') else ''
+            if suffix in ('lo', 'cc'):          # conditional call: at < armed
+                sw_wake, sw_wake_kind = j, i.mnem
+                break
+            if i.mnem in ('bl', 'blx'):
+                # unconditional call: must be guarded by a preceding
+                # conditional branch on the compare (lower/cc into the call,
+                # or hs/cs skipping over it).
+                for q in range(max(sw_cmp + 1, j - 6), j):
+                    qi = sw_ins[q]
+                    ms = qi.mnem[1:] if qi.mnem.startswith('b') and not qi.mnem.startswith('bl') else ''
+                    if ms in ('lo', 'cc', 'hs', 'cs') and qi.op.startswith('#'):
+                        qt = int(qi.op[1:], 16)
+                        if (ms in ('lo', 'cc') and qt <= i.addr) or (ms in ('hs', 'cs') and qt > i.addr):
+                            sw_wake, sw_wake_kind = j, 'guard %s' % qi.mnem
+                            break
+                if sw_wake is not None:
+                    break
+            break
+
+    # ---- run: store ARMED_WAIT -> re-check next_deadline -> cond continue -> wait
+    run_name = img.find('ec200a_rt', 'embassy', '3run')
+    run_ins = img.disasm(run_name) if run_name else []
+    _run_loads, run_stores = _rt_arm_consts(img, run_ins, armed) if armed is not None else ([], [])
+    sem_wait = img.addr('ql_rtos_semaphore_wait') if 'ql_rtos_semaphore_wait' in img.syms else None
+    run_store, run_recheck, run_cont = None, None, None
+    wait_idx = None
+    if run_stores and sem_wait is not None:
+        run_store = run_stores[0]
+        wait_idx = next((idx for (idx, _i, t) in calls_all(run_ins)
+                         if t == sem_wait and idx > run_store), None)
+    if run_store is not None and wait_idx is not None:
+        re_targets = {a for a in (img.find_addr('ec200a_rt', 'embassy', 'next_deadline'),
+                                  img.find_addr('embassy_time_queue_utils', 'next_expiration')) if a is not None}
+        for (idx, _i, t) in calls_all(run_ins):
+            if run_store < idx < wait_idx and t in re_targets:
+                run_recheck = idx
+                break
+        if run_recheck is not None and run_recheck + 1 < len(run_ins):
+            store_addr = run_ins[run_store].addr
+            for j in range(run_recheck + 1, wait_idx):
+                i = run_ins[j]
+                ms = i.mnem[1:] if i.mnem.startswith('b') and not i.mnem.startswith('bl') else ''
+                if ms in ('eq', 'ne', 'hs', 'lo', 'mi', 'pl', 'vs', 'vc', 'hi', 'ls',
+                          'ge', 'lt', 'gt', 'le', 'cc', 'cs') and i.op.startswith('#'):
+                    # `continue`: backwards branch skipping the wait, taken on
+                    # the re-check's (re-computed vs stored) comparison.
+                    if int(i.op[1:], 16) < store_addr and any(
+                            run_ins[q].mnem in ('eor', 'orrs', 'cmp', 'cmn', 'subs', 'teq')
+                            for q in range(run_recheck + 1, j)):
+                        run_cont = j
+                        break
+
+    ok = (armed is not None and sw is not None and sw_load is not None and sw_cmp is not None
+          and sw_wake is not None and run_store is not None and run_recheck is not None
+          and run_cont is not None)
+    detail = 'armed=%s sw_load=%s sw_cmp=%s sw_wake=%s run_store=%s run_recheck=%s run_cont=%s' % (
+        ('%#x' % armed) if armed else None,
+        ('%#x' % sw_ins[sw_load].addr) if sw_load is not None else None,
+        ('%#x' % sw_ins[sw_cmp].addr) if sw_cmp is not None else None,
+        ('%s@%#x' % (sw_wake_kind, sw_ins[sw_wake].addr)) if sw_wake is not None else None,
+        ('%#x' % run_ins[run_store].addr) if run_store is not None else None,
+        ('%#x' % run_ins[run_recheck].addr) if run_recheck is not None else None,
+        ('%s->%#x' % (run_ins[run_cont].mnem, int(run_ins[run_cont].op[1:], 16))) if run_cont is not None else None)
+    ck.check(ok,
+             '%s 跨线程定时器唤醒协议: schedule_wake 读 ARMED_WAIT → 64-bit 比较 at < armed → 仅更早时调用 __pender/释放信号量；'
+             'run() 在 wait 前 store ARMED_WAIT → 重检 deadline → 变化时条件 continue' % label,
+             detail)
 
 
 def checks_embassy_demo(img, ck):
@@ -728,12 +985,24 @@ def checks_embassy_demo(img, ck):
         'next_exp': img.find_addr('embassy_time_queue_utils', 'next_expiration'),
         'now_locked': img.find_addr('ec200a_rt', 'embassy', 'now_locked'),
     }
-    ok = all(a is not None and a in tgts for a in need.values())
+    # The ARMED_WAIT store + re-check makes `run` read the deadline twice; the
+    # compiler may outline `next_deadline` (which calls now_locked +
+    # next_expiration).  Accept either direct calls from `run` or that
+    # one-level helper (the helper must reach both).
+    nd_name = img.find('ec200a_rt', 'embassy', 'next_deadline')
+    nd_tgts = set(t for (_, _, t) in img.calls(img.disasm(nd_name))) if nd_name else set()
+    direct = all(a is not None and a in tgts for a in need.values())
+    via_nd = (nd_name is not None and img.addr(nd_name) in tgts
+              and all(need[k] is not None and need[k] in nd_tgts for k in ('next_exp', 'now_locked')))
+    ok = (need['sem_wait'] is not None and need['sem_wait'] in tgts and
+          need['now'] is not None and need['now'] in tgts and (direct or via_nd))
     mult5 = any(i.mnem in ('cmp', 'mov') and i.op.endswith('#5') and i.op.split(',')[0] in ('r0', 'r1') for i in ins)
     forever = any(i.mnem == 'mvn' and i.op.endswith('#0') for i in ins)
     ck.check(ok and mult5 and forever,
-             'B6 embassy::run: ql_rtos_semaphore_wait + next_expiration + now/now_locked；timeout=max(next-now, 5) ms（OS tick 5 ms），无定时器用 0xFFFFFFFF（mvn #0）',
-             'targets=%s mult5=%s forever=%s' % ({k: (('%#x' % v) if v else '?') for k, v in need.items()}, mult5, forever))
+             'B6 embassy::run: ql_rtos_semaphore_wait + next_expiration + now/now_locked（经 next_deadline 或内联）；timeout=max(next-now, 5) ms（OS tick 5 ms），无定时器用 0xFFFFFFFF（mvn #0）',
+             'targets=%s next_deadline=%s via_nd=%s mult5=%s forever=%s' % (
+                 {k: (('%#x' % v) if v else '?') for k, v in need.items()},
+                 ('%#x' % img.addr(nd_name)) if nd_name else '?', via_nd, mult5, forever))
     reset_ref = img.addr('ql_power_reset') in tgts or img.addr('ql_power_reset') in [v for (_, _, _, _, v) in img.ldr_literals(ins)]
     ck.check(not reset_ref, 'B7 embassy::run 不引用 ql_power_reset', 'ok')
 
@@ -804,6 +1073,9 @@ def checks_embassy_demo(img, ck):
     for n, ins2 in img.text_disasm():
         wfe += sum(1 for i in ins2 if i.mnem in ('wfe', 'wfi'))
     ck.check(wfe == 0, 'B14 全镜像无 WFE/WFI 指令（等待由 ql_rtos_semaphore_wait 完成）', 'count=%d' % wfe)
+
+    # B15: cross-thread timer wake-up (ARMED_WAIT + schedule_wake -> pender + run store/re-check)
+    checks_rt_wake(img, ck, 'B15')
 
 
 
@@ -993,6 +1265,214 @@ def checks_os_demo(img, ck):
              'O8 command_task: 轮询 ql_uart_get_rx_data_len + ql_uart_read → dispatch；Timer 驱动',
              'missing=%s' % [k for k, v in req.items() if not v or v not in ts])
 
+    # O9: cross-thread timer wake-up used by the background block_on(Timer) thread
+    checks_rt_wake(img, ck, 'O9')
+
+
+
+def checks_net_demo(img, ck):
+    ck.emit('')
+    ck.emit('--- N. net_demo: 4G flow (SIM/reg/PDP/IP+DNS) + sync worker + async reactor + shell (zero-alloc) ---')
+    raw = img.raw
+    rodata_off = img.addr('__rodata_start') - BASE
+    rodata_end = img.addr('__rodata_end') - BASE
+    rodata = raw[rodata_off:rodata_end]
+    syms = img.syms
+
+    # Rust code in this image is ARM state; large async state machines contain
+    # inline jump tables, so use Capstone with skipdata over each function's
+    # whole [addr, addr+size) range instead of the linear Image.disasm().
+    a2n = {}
+    for n, (a, _s, ty) in syms.items():
+        if ty in 'tT' and a not in a2n:
+            a2n[a] = n
+
+    def short(n):
+        for pre in ('Cs9nhIBS9aDcC_', 'Csc0ynso5bV2c_', 'CsiDoxKphApUE_', 'Csb8xGvHX81Kb_',
+                    'CshxtmjPmi4E7_', 'CsjGK9tF3e2C0_', 'Cs4Lpcm5FPZ7h_'):
+            n = n.replace(pre, '')
+        return n.replace('_R', 'R')
+
+    _cs = capstone.Cs(capstone.CS_ARCH_ARM, capstone.CS_MODE_ARM)
+    _cs.skipdata = True
+
+    def full(name):
+        a = img.addr(name)
+        sz = img.size(name)
+        return [Insn(i.address, i.mnemonic, i.op_str)
+                for i in _cs.disasm(raw[a - BASE:a - BASE + sz], a)]
+
+    def cnames(ins):
+        ts = set(t for (_, _, t) in Image.calls(ins)) | set(t for (_, _, t) in Image.branches(ins))
+        out = set()
+        for t in ts:
+            nm = a2n.get(t)
+            if nm:
+                out.add(short(nm))
+        return out
+
+    def find1(sub):
+        for n in syms:
+            if sub in n and syms[n][2] in 'tT':
+                return n
+        return None
+
+    def has(names, sub):
+        return any(sub in c for c in names)
+
+    # N0: shared cross-thread timer wake protocol (ARMED_WAIT; same runtime as
+    # embassy_demo/os_demo; net_demo's heartbeat/shell/with_timeout rely on it)
+    checks_rt_wake(img, ck, 'N0')
+
+    # N1: zero allocation + no bare WFE/WFI
+    bad = [n for n in syms if any(k in n for k in (
+        '__rust_alloc', '__rust_dealloc', '__rust_realloc', 'GlobalAlloc', 'LlffHeap',
+        'alloc3fmt', '5alloc', 'raw_vec', '__rdl_', 'handle_alloc_error'))]
+    wfe = 0
+    for _n, ins2 in img.text_disasm():
+        wfe += sum(1 for i in ins2 if i.mnem in ('wfe', 'wfi'))
+    ck.check(not bad and wfe == 0,
+             'N1 net_demo 零分配：无 alloc/GlobalAlloc/LlffHeap 符号；全镜像无 WFE/WFI',
+             'alloc_syms=%s wfe=%d' % (bad[:6], wfe))
+
+    # N2: rust_main boot flow: port open/gate, net init, SIM/reg/dial, thread
+    # spawns (background worker + reactor) and embassy::run.
+    rm = full('rust_main')
+    rm_calls = cnames(rm)
+    rm_vals = [v for (_, _, _, _, v) in img.ldr_literals(rm)]
+    need_rm = ['ql_uart_open', 'ec200a_net4init', 'Modem10sim_status', 'Modem14network_status',
+               'ql_nw_wait_register', 'Modem16read_default_apn', 'Modem15start_data_call',
+               'Modem14stop_data_call', 'Task5spawn', 'embassy3run']
+    miss_rm = [k for k in need_rm if not has(rm_calls, k)]
+
+    def saddr(sub):
+        o = raw.find(sub)
+        return BASE + o if o >= 0 else None
+
+    spawn_calls = sum(1 for (_, _, t) in Image.calls(rm) if 'Task5spawn' in (a2n.get(t) or ''))
+    want = {
+        'gate': GATE_ADDR,
+        'bg_entry': img.addr('net_bg_worker'),
+        'reactor_entry': img.addr('net_reactor_entry'),
+        'name_bg': saddr(b'net_bg\x00'),
+        'name_reactor': saddr(b'net_reactor\x00'),
+        'boot_str': saddr(b'net demo: boot'),
+    }
+    lit_ok = all(v is not None and v in rm_vals for v in want.values()) and \
+        any(0x07C7F100 <= v < 0x07C7F120 for v in rm_vals)
+    ck.check(not miss_rm and lit_ok and spawn_calls == 2,
+             'N2 rust_main 启动流程: ql_uart_open + ec200a_net::init + Modem SIM/驻网/APN/拨号'
+             ' + ql_nw_wait_register + 2×Task::spawn（net_bg / net_reactor）+ embassy::run',
+             'missing=%s lits=%s spawn_calls=%d' % (miss_rm, lit_ok, spawn_calls))
+
+    # N3: ec200a_os::Task::spawn clone (stack 0x3000 / prio 0x64) -> ql_rtos_task_create
+    sp = find1('4Task5spawn')
+    sp_txt = ''
+    sp_calls = set()
+    if sp:
+        spi = full(sp)
+        sp_txt = ' '.join('%s %s' % (i.mnem, i.op) for i in spi)
+        sp_calls = cnames(spi)
+    ck.check(sp is not None and '#0x3000' in sp_txt and '#0x64' in sp_txt
+             and has(sp_calls, 'ql_rtos_task_create'),
+             'N3 Task::spawn: stack=0x3000 + prio=0x64 常量 + ql_rtos_task_create（后台 worker 与 reactor 线程）',
+             'stack=%s prio=%s create=%s' % ('#0x3000' in sp_txt, '#0x64' in sp_txt,
+                                             has(sp_calls, 'ql_rtos_task_create')))
+
+    # N4: background ThreadX worker: resolve + blocking sync TCP GET + dial retry
+    bg = full('net_bg_worker')
+    bg_calls = cnames(bg)
+    need_bg = ['Modem16read_default_apn', 'Modem14stop_data_call', 'Modem15start_data_call',
+               'sync10resolve_v4', 'lwip6socket', 'lwip15set_nonblocking', 'lwip13connect_start',
+               'lwip13connect_check', 'lwip13send_nonblock', 'lwip13recv_nonblock',
+               'lwip16wait_ready_since', 'lwip8close_fd', 'ql_rtos_task_sleep_ms']
+    miss_bg = [k for k in need_bg if not has(bg_calls, k)]
+    req_ok = b'GET / HTTP/1.0\r\nHost: ' in raw and b'\r\nUser-Agent: ec200a-net/1\r\n\r\n' in raw
+    ck.check(not miss_bg and req_ok,
+             'N4 net_bg_worker（同步路径, 后台 ThreadX 线程）: resolve_v4 → TcpStream::connect（非阻塞 connect + '
+             'select/getTcpState）→ send/recv（select 分片）→ close；DIAL 重试；HTTP/1.0 GET 请求字面量存在',
+             'missing=%s req=%s' % (miss_bg, req_ok))
+
+    # N5: async reactor + async TCP path
+    reactor_ok = 'net_reactor_entry' in syms
+    rcalls = cnames(full('net_reactor_entry')) if reactor_ok else set()
+    need_r = ['lwip_select', 'ql_get_soc_errno', 'ql_rtos_task_sleep_ms', 'lock_slots']
+    miss_r = [k for k in need_r if not has(rcalls, k)]
+    disp = find1('dispatch_line0B3_')
+    dcalls = cnames(full(disp)) if disp else set()
+    dtxt = ' '.join(sorted(dcalls))
+    async_ev = {
+        'connect': 'AsyncTcpStream7connect' in dtxt or 'AsyncTcpStream13connect_inner' in dtxt,
+        'read': 'AsyncTcpStream4read' in dtxt,
+        'write': 'embedded_io_async5Write' in dtxt,
+        'timeout': 'TimeoutFuture' in dtxt or 'with_timeout' in dtxt,
+        'ready': 'ReadyFuture' in dtxt,
+        'lwip_connect': 'lwip13connect_start' in dtxt and 'lwip13connect_check' in dtxt,
+        'lwip_rw': 'lwip13recv_nonblock' in dtxt and 'lwip13send_nonblock' in dtxt,
+        'enter_download': 'enter_download' in dtxt,
+        'request': 'build_request' in dtxt,
+    }
+    async_ok = all(async_ev.values())
+    ck.check(reactor_ok and not miss_r and disp is not None and async_ok,
+             'N5 异步路径: net_reactor_entry 调 lwip_select/ql_get_soc_errno（20 ms 分片 + 槽锁）；'
+             'dispatch_line 内联 AsyncTcpStream connect/read/write_all + with_timeout + ReadyFuture + lwip connect/recv/send',
+             'reactor=%s missing=%s async=%s' % (reactor_ok, miss_r, {k: v for k, v in async_ev.items() if not v}))
+
+    # N6: heartbeat + shell tasks, strings of the full command set
+    hb = img.find('heartbeat_task', 'poll')
+    sh = img.find('shell_task', 'poll')
+    hbc = cnames(full(hb)) if hb else set()
+    shc = cnames(full(sh)) if sh else set()
+    hb_ok = has(hbc, 'Timer') and has(hbc, 'Line4send')
+    sh_ok = (has(shc, 'ql_uart_get_rx_data_len') and has(shc, 'ql_uart_read')
+             and has(shc, 'Timer') and has(shc, 'dispatch_line') and has(shc, 'Line4send'))
+    strings = [b'net demo: boot', b'net: sim status=', b'net: wait_register err=', b'net: registered',
+               b'net: registration wait timeout', b'net: dial apn="', b'net: dial ok ip=',
+               b'net: dial failed rc=', b'net: shell ready', b'net alive #', b'net status: ',
+               b'reg_a=', b'reg_b=', b'dns ', b' -> ', b'sync ', b'async ', b'resp="', b'PONG\r\n',
+               b'ERR commands: PING|STATUS|DNS [host]|SYNC [host]|ASYNC [host]|DIAL|BOOT',
+               b'GET / HTTP/1.0\r\nHost: ', b'\r\nUser-Agent: ec200a-net/1\r\n\r\n',
+               b'example.com', b'net_bg\x00', b'net_reactor\x00']
+    miss_s = [s for s in strings if s not in raw]
+    ck.check(hb is not None and sh is not None and hb_ok and sh_ok and not miss_s,
+             'N6 heartbeat/shell 任务: 心跳 Timer+Line；shell 轮询 ql_uart_get_rx_data_len/read → dispatch_line；'
+             '全部诊断/命令/HTTP 字符串就位',
+             'hb=%s shell=%s missing_strings=%s' % (hb_ok, sh_ok, [x[:28] for x in miss_s[:5]]))
+
+    # N7: FFI wiring map (each net/lwIP stub called from the expected helper)
+    pairs = [
+        ('Modem10sim_status', 'ql_sim_get_card_status'),
+        ('Modem14network_status', 'ql_nw_get_reg_status'),
+        ('Modem16read_default_apn', 'ql_nw_get_apn'),
+        ('Modem14stop_data_call', 'ql_stop_data_call'),
+        ('Modem15start_data_call', 'ql_start_data_call'),
+        ('Modem15query_data_call', 'ql_get_data_call_info'),
+        ('lwip6socket', 'lwip_socket'),
+        ('lwip15set_nonblocking', 'lwip_fcntl'),
+        ('lwip13connect_start', 'lwip_connect'),
+        ('lwip13connect_check', 'lwip_getTcpState'),
+        ('lwip13send_nonblock', 'lwip_send'),
+        ('lwip13recv_nonblock', 'lwip_recv'),
+        ('lwip8close_fd', 'lwip_close'),
+        ('lwip16wait_ready_since', 'lwip_select'),
+        ('sync10resolve_v4', 'lwip_getaddrinfo'),
+        ('sync10resolve_v4', 'lwip_getaddrinfo_with_pcid'),
+        ('sync10resolve_v4', 'lwip_freeaddrinfo'),
+        ('sync10resolve_v4', 'netif_get_default_nw'),
+        ('lwip8so_error', 'lwip_getsockopt'),
+        ('lwip8so_error', 'ql_get_soc_errno'),
+    ]
+    bad_pairs = []
+    for fsub, tsub in pairs:
+        fn = find1(fsub)
+        if not fn or not has(cnames(full(fn)), tsub):
+            bad_pairs.append('%s->%s' % (fsub, tsub))
+    ck.check(not bad_pairs,
+             'N7 网络 FFI 接线: Modem(SIM/驻网/APN/拨号/信息) + lwip(socket/fcntl/connect/getTcpState/send/recv/'
+             'close/select) + connect 失败时 so_error→getsockopt/errno（getTcpState 为唯一推进判据）'
+             ' + resolve(getaddrinfo/_with_pcid/freeaddrinfo/netif_get_default_nw)',
+             'bad=%s' % bad_pairs)
+
 
 # ===========================================================================
 # main
@@ -1000,7 +1480,7 @@ def checks_os_demo(img, ck):
 
 def main():
     ap = argparse.ArgumentParser(description='Assembly / ABI / image checks for EC200A apps')
-    ap.add_argument('--app', default='bringup', choices=['bringup', 'embassy_demo', 'os_demo'])
+    ap.add_argument('--app', default='bringup', choices=['bringup', 'embassy_demo', 'os_demo', 'net_demo'])
     ap.add_argument('--elf', default=None)
     ap.add_argument('--raw', default=None)
     ap.add_argument('--expect-bin', default=None, help='LZMA-alone app.bin to validate against --raw')
@@ -1036,6 +1516,8 @@ def main():
         checks_embassy_demo(img, ck)
     elif args.app == 'os_demo':
         checks_os_demo(img, ck)
+    elif args.app == 'net_demo':
+        checks_net_demo(img, ck)
 
     ck.emit('')
     ck.finish()

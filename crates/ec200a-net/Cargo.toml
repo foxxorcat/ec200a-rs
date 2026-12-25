@@ -1,0 +1,29 @@
+[package]
+name = "ec200a-net"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "EC200A cellular (SIM/reg/PDP) + lwIP sockets: zero-alloc sync and (feature embassy) async APIs"
+
+[dependencies]
+ec200a-sys = { path = "../ec200a-sys" }
+# Safe zero-alloc OS primitives: global lwIP mutex (Mutex), reactor worker
+# thread spawn (Task), timeout clock (systicks).  No alloc / no global allocator.
+ec200a-os = { path = "../ec200a-os" }
+# Sync byte-stream traits (Read/Write), no_std, no alloc.
+embedded-io = "0.7"
+# Optional async traits for `async_io` (feature `embassy`), still no alloc.
+embedded-io-async = { version = "0.7", optional = true }
+# Optional timer for async connect timeouts; the final binary selects the tick
+# rate (apps/net_demo enables tick-hz-1_000, matching ec200a-rt's time driver).
+embassy-time = { version = "0.5", optional = true }
+
+[features]
+default = []
+embassy = ["dep:embedded-io-async", "dep:embassy-time"]
+
+# Bare-metal target: disable the test harness target (see crates/*/Cargo.toml).
+[lib]
+test = false
+doctest = false
+bench = false

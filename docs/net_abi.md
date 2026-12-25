@@ -13,36 +13,65 @@
 > * **[推]** 由 APP 调用点 / OSLO 调用链推断（给出调用点地址），签名或语义未逐条反汇编确认；
 > * **[未]** 静态无法确认，或本轮未追到，下一轮需实测/补查。
 >
-> 本轮 IDA 工作副本（只读归档的拷贝，归档原 DB 未打开）：`tools/scratch/net_ida/{oslo_p2,oslo_p4,app}.dec*`；
-> 脚本与输出：`tools/scratch/net_*.py` / `net_*.out.txt`（清单见 §6）。
+> IDA 工作副本（只读归档的拷贝，归档原 DB 未打开）：`tools/scratch/net_ida/{oslo_p2,oslo_p4,app}.dec*`
+> （headless `ida_eval.py` + idalib；本机 `mcp__ida__*` 连接被拒）。脚本与输出：`tools/scratch/net_*.py` /
+> `net_*.out.txt`（第一轮 `net_{p2,p4,app}_*`；第二轮 `net_ida_p{2,p4}*.py`、`net_ida_app*.py`、
+> `net_{p2,p4,app}*.out.txt`、`net_find*.py` / `net_scan_imm.py`，清单见 §6）。
+>
+> 对应 FFI 落盘：`crates/ec200a-sys/src/{addr.rs,ffi.rs}`（`QL_*`/`LWIP_*`/`NETIF_GET_DEFAULT_NW` 常量 +
+> `OSLO_THUMB_STUB` + 声明，含 `ql_nw_wait_register`）。
 
 ---
 
 ## 0. 结论速查
 
 1. **驻网（attach/register）是自动的**：OSLO 自己管 modem/RIL；原 APP 的 `net`/`sim` 模块只**查询**状态
-   （`ql_nw_get_reg_status`、`ql_sim_get_card_status`），不存在「APP 调某函数去注册」的路径。**[核+推]**
-2. **PDP 不是无条件自动激活的**：OSLO 有自动拨号监听线程（`datacall_connect_deel_task`，日志
+   （`ql_nw_get_reg_status`、`ql_sim_get_card_status`），不存在「APP 调某函数去注册」的路径。**[核]**
+2. **「驻网成功」判据 [核]**：`ql_nw_get_reg_status(out48)`（`0x06AB1FAA`）的 48B = 两块 24B；两块各自的
+   第一个字段就是 3GPP `stat`：**`out[0]`（u32，取低字节）** 与 **`out[24]`（u8）**，值 **`1`=本地注册、
+   `5`=漫游注册** → 成功；`0/2/3/4` = 未注册/搜索中/拒绝/未知（标准 `+CEREG`/`+CGREG` stat 语义）。
+   证据：OSLO 自己的 `ql_nw_wait_register(timeout_s, domain)`（`0x06AB3536`）与自动拨号监听
+   `datacall_connect_network_listen_task`（`0x06AB5402`）都只认 `==1 || ==5`；`domain 0` 只查 `out[24]`、
+   `domain 1` 只查 `out[0]`、`domain 2` 两者。`out[24]` = **PS（分组域）** 注册状态（拨号任务用它；
+   对应 `AT+CGREG?`），`out[0]` = **LTE/EPS** 注册状态（对应 `AT+CEREG?`；两域命名对应关系 **[推]**）。
+   判据：`(out[0]&0xFF)∈{1,5} && out[24]∈{1,5}`，或直接 `ql_nw_wait_register(timeout_s, 2)==0`
+   （内部按 ≤20 s 分片睡眠；0=只查一次；`0xFFFFFFFF`=永久；0=成功/1=超时）。详见 §3.2。
+3. **PDP 不是无条件自动激活的**：OSLO 有自动拨号监听线程（`datacall_connect_deel_task`，日志
    `listening network!` / `start datacall!` / `datacall reconnect!`），但它受**每 SIM 的 auto-connect 标志**
    `[0x6F11B74 + 436*(sim-1)]` 控制；该标志**只由 `ql_set_auto_connect(sim, enable)` 写**，
    镜像里没有静态初始化（位于 OSLO 运行期 RAM，未核对 BSS 清零/NV 加载）。原 APP 的 **C 启动代码从不调用
    `ql_start_data_call`/`ql_set_auto_connect`**；只有 Python 层 `dial.start(...)` / `dial.setAutoConnect(...)`
    才会调用。**[核]**
-3. 因此纯 Rust APP **必须显式拨号**（推荐直接 `ql_start_data_call`，或先 `ql_set_auto_connect(sim,1)` 再轮询）。
+4. 因此纯 Rust APP **必须显式拨号**（推荐直接 `ql_start_data_call`，或先 `ql_set_auto_connect(sim,1)` 再轮询）。
    最稳的最小序列（默认同步模式，内部等驻网 + 激活 PDP 后返回）：
 
    ```text
-   ql_start_data_call(sim_id=1, ip_version=0, apn, user, pass, auth_type)   // 0=成功，-1=失败（阻塞）
+   ql_nw_wait_register(60, 2)                                               // 等两域都注册（1/5）；0=成功
+   ql_start_data_call(sim_id=1, ip_version=0, apn, user, pass, auth_type)  // 0=成功，-1=失败（阻塞）
    ql_get_data_call_info(1, 2, &info84)                                     // info.v4.state==1 即已激活；取 IP/DNS
    lwip_socket / lwip_connect / lwip_send(to) / lwip_recv(from) / lwip_close
    ```
 
    详见 §1、§4。
-4. 原 APP 的拨号实现链（可直接照抄调用顺序）：`dial` 模块表 `0x73D3EF4` → `dial.start` `0x736093C` →
+5. 原 APP 的拨号实现链（可直接照抄调用顺序）：`dial` 模块表 `0x73D3EF4` → `dial.start` `0x736093C` →
    `app_datacall_start` `0x738FF88` → `ql_get_data_call_info`（查状态）→ `ql_set_data_call_asyn_mode` →
    `ql_stop_data_call` → `ql_wan_start(回调)` → `ql_start_data_call(6 参)`。**[核]**
-5. lwIP 侧不需要 APP 做 `lwip_init`（OSLO 启动即初始化）；`lwip_*` 失败返回 `-1`，错误码用
+6. **第一参是 1 基 slot 索引 `sim_id`（1..8）**，不是 profile/cid（`ip_version` 才分 v4/v6）。`ql_start_data_call`
+   校验 `1..8`；`ql_get_data_call_info`/`ql_set_auto_connect` 还接受 `0xFF`（但 `ql_get_data_call_info` 传 255
+   会越界，别传）；`ql_stop_data_call` 只接受 `1..8`。三者与 `ql_set_auto_connect` 共用同一张 8 槽 × 436 B 表
+   `0x6F11B74`。默认用 `1`。详见 §2.2/§5.3。
+7. lwIP 侧不需要 APP 做 `lwip_init`（OSLO 启动即初始化）；`lwip_*` 失败返回 `-1`，错误码用
    `ql_get_soc_errno()` 读（`0x06AD9C50`，无参，返回 `*(u16*)0x6B521F0`）。**[核]**
+8. **lwIP fd / fd_set / 非阻塞 connect [核]**：`lwip_socket` 从 128 项 × 44 B 的 socket 表
+   （`0x6EEA4F8`）里 **从索引 0 起**分配 → **fd = 0..127，无 `LWIP_SOCKET_OFFSET`**（fd 可以等于 0；
+   无效用 -1 表示）。`fd_set` = 32 B 位图，**位下标就是 fd 本身**（`bits[fd>>3] |= 1<<(fd&7)`，
+   不减去 offset）；`maxfdp1 = fd+1`。`lwip_select` 的**写就绪** = socket 的 `sendevent` 计数 != 0
+   （`sock+12`；事件回调 `0x65FB53C` 在 SENDPLUS(2) 置 1、SENDMINUS(3) 清 0）；连上后
+   **`lwip_getTcpState(fd)==4`（ESTABLISHED）** 即成功；APP 的连接路径其实只等 `select`（写集合），
+   不用 `SO_ERROR`。详见 §3.5、§4.2。
+9. `ql_sim_get_card_status` 的 `*status` 是 0..20 的复合码（由 modem 内部 `gSimStatus` + SIM 状态机
+   映射，上电初值 `20`）；APP `sim.getStatus()` 基本透传（20→21）。**「就绪」对应哪个码尚未定论**，
+   net_demo 建议打印该值并以 `ql_nw_wait_register` 成功为准；详见 §3.2。
 
 ---
 
@@ -152,8 +181,9 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 
 | 函数 | oslo_addr | 签名 | 返回 | 证据 |
 |---|---|---|---|---|
-| `ql_sim_get_card_status` | `0x06A56208` | `int ql_sim_get_card_status(int *status)` | 0=成功；`*status` 为 0..20 的状态码（modem 状态→码表见 §3.2） | 反编译 `0x6A56208`；APP 调用 `0x7390CA0` 传 1 个指针 **[核]**；返回码 0=成功由 APP `!=0 → -1` 推 **[推]** |
-| `ql_nw_get_reg_status` | `0x06AB1FAA` | `int ql_nw_get_reg_status(void *out48)` | 0=成功；1=参数 NULL；填 48 字节（两块 24 字节） | 反编译 `0x6AB1FAA`：`if (a1==0) return 1;` 拷 24+24 字节 **[核]**；字段语义 **[未]** |
+| `ql_sim_get_card_status` | `0x06A56208` | `int ql_sim_get_card_status(int *status)` | 恒返回 0；`*status` 为 0..20 的复合码（内部 `gSimStatus`+SIM 状态机→码表，上电初值 20，见 §3.2） | 反编译 `0x6A56208`（switch + 映射）**[核]**；APP 包装 `0x7390C94` 把 `!=0` 当错误、把 20→21 透传 **[核]**；「就绪」码 **[未]** |
+| `ql_nw_get_reg_status` | `0x06AB1FAA` | `int ql_nw_get_reg_status(void *out48)` | 0=成功；1=`out48==NULL`；填 48B=两块 24B；`out[0]`/`out[24]` 为两域 3GPP stat（1/5=已注册），见 §3.2 | 反编译 `0x6AB1FAA`：`if(a1==0) return 1;` 拷 24+24B **[核]**；字段语义由 `ql_nw_wait_register`/拨号任务用法确认 **[核]** |
+| `ql_nw_wait_register` | `0x06AB3536` | `int ql_nw_wait_register(u32 timeout_s, u32 domain)` | 0=已注册，1=超时/错误；`domain 0`→查`out[24]`、`1`→查`out[0]`、`2`→两者；`timeout_s`：0=单次检查、`0xFFFFFFFF`=永久、其它按 ≤20 s 分片睡眠 | 反编译 `0x6AB3536`；调用 `ql_nw_get_reg_status` 并判 `==1||==5` **[核]**；导出 CSV idx 对应 `0x06AB3537` |
 | `ql_nw_get_apn` | `0x06AB3960` | `int ql_nw_get_apn(char *buf, u32 idx)` | 0=成功，1=失败（`idx>=2` 或 AT 失败） | 反编译 `0x6AB3960` **[核]** |
 | `ql_nw_set_apn` | `0x06AB3898` | `int ql_nw_set_apn(const char *apn, u32 idx)` | 0=成功，1=失败 | 反编译 `0x6AB3898` **[核]** |
 | `ql_nw_get_signal_strength` | `0x06AB2150` | **[未]**（APP 调用点 `0x7390900`） | — | 仅登记 |
@@ -163,18 +193,22 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 | `ql_nw_add_event_handler` | `0x06AB352C` | **[未]**（APP 调用点 `0x7390608`） | — | 仅登记（注册网络事件回调，内部会调 `ql_nw_get_reg_status`） |
 | `ql_sim_get_imsi` / `ql_sim_get_iccid` | `0x06A562C6` / `0x06A56312` | **[未]** | — | 仅登记（内部会检查 `ql_sim_get_card_status`） |
 
-> 注：`ql_nw_get_reg_status` 的 48 字节输出：前 24 字节来自 OSLO 网络状态表（`0x6F110D0/0x6F110E8` 一组，
-> 另一组 `0x6F11118/0x6F11130`，按 `v7=(nw_state==0)` 选择），后 24 字节来自第二块（`0x6F11070/0x6F11160` 等）；
-> 原 APP `net.getState` 把 12 个 `u32` 重排成 2 个 6 元组返回，见 §3.2。**哪个字段是「已注册/已附着」本轮未确认**。
+> 注：`ql_nw_get_reg_status` 的 48B 来源（反编译 `0x6AB1FAA`）：块 1 取 `24*v7 + 0x6F110D0`（新鲜）或
+> `24*v7 + 0x6F11160`（陈旧），块 2 取 `0x6F11100/0x6F11118`（新鲜）或 `0x6F11190/0x6F111A8`（陈旧），
+> 两组基址各 `+48*v7`；`v7 = (*(u8*)0x6B378D5 == 0)`（0/1 两套状态），新鲜度 = `now_sec - [0x6BDF2B8] <= 20`
+> （`now_sec` 由 `0x66695BC` 取；块 1 另看 `[0x6BDF2B0]`、块 2 看 `[0x6BDF2A8]`）。字段语义见 §3.2。
+>
+> 另：`ql_nw_add_event_handler`（`0x06AB352C`）紧邻 `ql_nw_wait_register`（`0x06AB3536`，两者同一函数块），
+> 注册网络事件回调；`ql_nw_wait_register` 的 OSLO 内部调用方是 `datacall` 连接任务（见 §3.2）。
 
 ### 2.2 数据拨号 / PDP / APN（p4）
 
 | 函数 | oslo_addr | 签名 | 返回 / 阻塞 | 证据 |
 |---|---|---|---|---|
-| **`ql_start_data_call`** | `0x06AB59A4` | `int ql_start_data_call(u8 sim_id, u8 ip_version, const char *apn, const char *username, const char *password, u8 auth_type)` | **0=成功，-1=失败**；默认**同步阻塞**（等 `connect_task` 结果）；`ql_set_data_call_asyn_mode(1,0)` 后立即返回 | 反汇编 `0x6AB59A4..0x6AB5E5E`：`r7=sim`(1..8)、`r6=ip_version`(0/1/2)、`r2=apn`→`+16`、`r3=user`→`+145`、`[sp+0xA0]=pass`→`+274`、`[sp+0xA4]=auth`(<4)→`+404`；APP 调用点 `0x739010A..0x739011A` 完全一致 **[核]** |
-| **`ql_stop_data_call`** | `0x06AB5E5E` | `int ql_stop_data_call(u8 sim_id, u8 ip_version)` | 0=成功，-1=失败 | 反汇编 `0x6AB5E5E`：`sl=sim`(1..8)、`r6=ip_version`(0..2)；APP 调用点 `0x7390050` 传 `(sim, state+4)` **[核]** |
-| **`ql_get_data_call_info`** | `0x06AB587E` | `int ql_get_data_call_info(u8 sim_id, u8 ip_version, void *info84)` | 0=成功，-1=失败（`sim` 非 1..8/255、`ip_version>2`、`info==NULL`）；`memset(info,0,84)` 后填 §3.3 | 反编译 `0x6AB587E` **[核]**；APP 调用 `0x7390134`→`0x738FFA0`（`sim, 2, &info`） |
-| `ql_set_auto_connect` | `0x06AB5FBC` | `int ql_set_auto_connect(u8 sim_id, u8 enable)` | 0=成功，-1=失败；`sim_id` 1..8 或 `0xFF`（全部） | 反编译 + 反汇编 `0x6AB5FBC`：写 `0x6F11B74+436*(sim-1)` **[核]** |
+| **`ql_start_data_call`** | `0x06AB59A4` | `int ql_start_data_call(u8 sim_id, u8 ip_version, const char *apn, const char *username, const char *password, u8 auth_type)` | **0=成功，-1=失败**；默认**同步阻塞**（等 `connect_task` 结果）；`ql_set_data_call_asyn_mode(1,0)` 后立即返回 | 反汇编 `0x6AB59A4..0x6AB5E5E`：`r7=a1`（先原样传给 `ql_get_data_call_info(a1,a2,&info84)`，随后 `subs r0,r7,#1; cmp r0,#8; bcc` → **1..8**）、`r6=ip_version`(0/1/2)、`r2=apn`→`+16`、`r3=user`→`+145`、`[sp+0xA0]=pass`→`+274`、`[sp+0xA4]=auth`(<4)→`+404`；`r4=109*(a1-1); base=[0x6F11B74]+(r4<<2)` = `0x6F11B74+436*(a1-1)`；APP 调用点 `0x739010A..0x739011A` 完全一致 **[核]** |
+| **`ql_stop_data_call`** | `0x06AB5E5E` | `int ql_stop_data_call(u8 sim_id, u8 ip_version)` | 0=成功，-1=失败 | 反汇编 `0x6AB5E5E`：`(a1-1)<8`（**无 255**）且 `a2<=2` 且 `[0x6BDF398]!=0`；`436*(a1-1)` 槽里读 event flag（`+0x1AC`/`+0x1B0`）并投递 `{sim, cmd=3, ip_version}` 到 `[0x6BDF39C]` 队列；APP 调用点 `0x7390050` 传 `(sim, state+4)` **[核]** |
+| **`ql_get_data_call_info`** | `0x06AB587E` | `int ql_get_data_call_info(u8 sim_id, u8 ip_version, void *info84)` | 0=成功，-1=失败（`sim` 非 1..8 且非 255、`ip_version>2`、`info==NULL`）；`memset(info,0,84)` 后填 §3.3；**`info[0]=a1` 回显** | 反编译 `0x6AB587E`：`(a1-1)<8 \|\| a1==255`；**注意 255 通过范围检查后会按 `436*(255-1)` 越界索引**（别传 255）；APP 调用 `0x7390134`→`0x738FFA0`（`sim, 2, &info`）**[核]** |
+| `ql_set_auto_connect` | `0x06AB5FBC` | `int ql_set_auto_connect(u8 sim_id, u8 enable)` | 0=成功，-1=失败；`sim_id` 1..8 或 `0xFF`（全部） | 反编译 `0x6AB5FBC`：`(a1-1)<8 \|\| a1==255`；255 → `for v3 in 0..7: *(u8*)(0x6F11B74+436*v3)=a2`；否则 `*(u8*)(0x6F11B74+436*(a1-1))=a2`。**与 start/stop/info 同一张 8 槽表、同一 1 基语义** **[核]** |
 | `ql_set_data_call_asyn_mode` | `0x06AB6008` | `int ql_set_data_call_asyn_mode(u8 mode, u32 arg)` | 0（恒成功）；`mode=1` 异步、`0` 同步；`arg` 存 `0x6BDF394`（APP 恒传 0，语义 **[未]**） | 反汇编 `0x6AB6008`：`[0x6BDF38C]=mode; [0x6BDF394]=arg; return 0` **[核]** |
 | `ql_wan_start` | `0x06AB5874` | `int ql_wan_start(void (*cb)(int profile, int status))` | 0；`cb(profile_0based, status)`，`status==1`=已连接；存 `0x6BDF390` | 反汇编 10 字节 + APP 回调 `sub_738FF10` `0x738FF10` **[核]**（profile 0 基为 **[推]**） |
 | `ql_datacall_get_apn` | `0x06AB608C` | `int ql_datacall_get_apn(int src, u32 idx, char *out, int sim_id)` | 0/-1；`src` 2=`AT+CGDCONT?` 读，3=缓存；`idx<2` | 反编译 `0x6AB608C`（varargs 是 `push {r0-r3}` 造成的伪影） **[核]** |
@@ -210,29 +244,29 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 
 | 函数 | oslo_addr | 签名 | 说明 |
 |---|---|---|---|
-| `lwip_socket` | `0x065FD884` | `int lwip_socket(int domain, int type, int protocol)` | 返回 fd≥0 或 -1；`type` 1=STREAM、2=DGRAM（反编译 switch） **[核]** |
+| `lwip_socket` | `0x065FD884` | `int lwip_socket(int domain, int type, int protocol)` | 返回 **fd=0..127**（socket 表 `0x6EEA4F8`，128×44 B，从索引 0 起分配；**无 `LWIP_SOCKET_OFFSET`**；fd 可为 0）或 -1（errno 105 ENOBUFS / 22 EINVAL / 9）；`type` 1=STREAM、2=DGRAM（反编译 switch） **[核]** |
 | `lwip_bind` | `0x065FBBBA` | `int lwip_bind(int s, const struct sockaddr *name, socklen_t namelen)` | `namelen` 必须 16 或 24；family 必须 2/10（`0x65FBC8E`/`0x65FBC92`） **[核]** |
-| `lwip_connect` | `0x065FC0C2` | `int lwip_connect(int s, const struct sockaddr *name, socklen_t namelen)` | 非阻塞时返回 -1 且 errno=115（EINPROGRESS）；APP 判据 `v9==-1 && errno!=115`（`0x7365390` 区域） **[核]** |
+| `lwip_connect` | `0x065FC0C2` | `int lwip_connect(int s, const struct sockaddr *name, socklen_t namelen)` | 0=已连接；-1+errno。非阻塞时 netconn 返回 `-5 (ERR_INPROGRESS)` → `errno=115`（EINPROGRESS）；APP 判据 `v9==-1 && errno!=115`（`0x7365390` 区域）；阻塞 socket 等握手完成 **[核]** |
 | `lwip_listen` | `0x065FC4C6` | `int lwip_listen(int s, int backlog)` | 标准 |
 | `lwip_accept` | `0x065FB662` | `int lwip_accept(int s, struct sockaddr *addr, socklen_t *addrlen)` | 标准 |
 | `lwip_send` | `0x065FD6AE` | `int lwip_send(int s, const void *data, size_t size, int flags)` | 标准 |
 | `lwip_sendto` | `0x065FD358` | `int lwip_sendto(int s, const void *data, size_t size, int flags, const struct sockaddr *to, socklen_t tolen)` | APP 调用点 `0x73651A6`：`(fd, data, len, 0, &sa, 16)`；`tolen` 用 16 **[核]** |
-| `lwip_recv` | `0x065FCF66` | `int lwip_recv(int s, void *mem, size_t len, int flags)` | 标准 |
-| `lwip_recvfrom` | `0x065FC6B4` | `int lwip_recvfrom(int s, void *mem, size_t len, int flags, struct sockaddr *from, socklen_t *fromlen)` | APP 调用点 `0x7364ECA`/`0x736538C` |
+| `lwip_recv` | `0x065FCF66` | `int lwip_recv(int s, void *mem, size_t len, int flags)` | = `lwip_recvfrom(s,mem,len,flags,NULL,NULL)`（18 B thunk）；返回 `>0` 字节 / **`0`=对端关闭（FIN）** / `-1`+errno（`11`=EAGAIN 暂无数据）；APP 以 `errno==11` 重试 **[核]** |
+| `lwip_recvfrom` | `0x065FC6B4` | `int lwip_recvfrom(int s, void *mem, size_t len, int flags, struct sockaddr *from, socklen_t *fromlen)` | 同上；`from`/`fromlen` 可同时为 NULL（APP 的 recv 包装 `0x73953E8` 只传 3 参）；APP 调用点 `0x7364ECA`/`0x736538C`；`0`=FIN 由 APP `v22==0 → 置 EOF 标志` 确认 **[核]** |
 | `lwip_read` / `lwip_write` | `0x065FCF58` / `0x065FDB7E` | `int lwip_read(int s, void *mem, size_t len)` / `int lwip_write(int s, const void *data, size_t size)` | APP 的 TCP 收发用到 `lwip_write`（`0x7364FB0` 等） |
-| `lwip_close` | `0x065FBEEA` | `int lwip_close(int s)` | 返回 0/-1 |
+| `lwip_close` | `0x065FBEEA` | `int lwip_close(int s)` | 成功 `0`（errno 清 0）；失败 `-1`+errno（无效 fd→`9` EBADF；`netconn_close` 失败→`err2errno` 映射）；fd 128..255（第二 socket 表）只清标志并返回 0 **[核]** |
 | `lwip_shutdown` | `0x065FE622` | `int lwip_shutdown(int s, int how)` | 标准 |
-| `lwip_select` | `0x065FDF5C` | `int lwip_select(int maxfdp1, fd_set *readset, fd_set *writeset, fd_set *exceptset, struct timeval *timeout)` | 返回就绪 fd 数 / 0 超时 / -1 错误（errno 9）；`fd_set`=32 B、`timeval`={u32 sec,u32 usec}；详见 §3.4 **[核]** |
-| `lwip_ioctl` | `0x065FF7E2` | `int lwip_ioctl(int s, long cmd, void *argp)` | 仅见 `cmd==0x8004667E`（FIONBIO）：`argp` 指向 int，非 0→置 socket 非阻塞（flags+50 的 bit1=0x2）；返回 0/-1 **[核]**；其它 cmd（FIONREAD 等）未核对 **[未]** |
-| `lwip_fcntl` | `0x06600892` | `int lwip_fcntl(int s, int cmd, int arg)` | `cmd=3`(F_GETFL) 返回 0/1；`cmd=4`(F_SETFL) 只接受 `arg∈{0,1}`，1=置非阻塞（同上 bit1）、0=清；其它 cmd→-1；无效 fd→-1。**fcntl 层 `O_NONBLOCK=1`**；详见 §3.5 **[核]** |
-| `lwip_setsockopt` | `0x06600344` | `int lwip_setsockopt(int s, int level, int optname, const void *optval, socklen_t optlen)` | APP 用 `SOL_SOCKET(0xFFF)` + `0x1005`/`0x1006`（SO_SNDTIMEO/SO_RCVTIMEO，optlen=8，`timeval`）；另有 `SO_REUSEADDR=4` 等（usocket 常量） **[核部分]** |
-| `lwip_getsockopt` | `0x065FF2E6` | `int lwip_getsockopt(int s, int level, int optname, void *optval, socklen_t *optlen)` | 标准；APP 调用点 `0x7365028`/`0x73656E6`（`SO_ERROR` 等） **[推]** |
-| `lwip_getaddrinfo` | `0x0664F900` | `int lwip_getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res)` | 0=成功，非 0=lwIP `EAI_*`；成功需 `lwip_freeaddrinfo` **[核]** |
-| `lwip_getaddrinfo_with_pcid` | `0x0664F910` | `int lwip_getaddrinfo_with_pcid(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res, u8 pcid)` | 第 5 参 **1 基**（内部 `netif_find_by_pcid(pcid-1)`）；APP 传 1 **[核]** |
-| `lwip_freeaddrinfo` | `0x0664EF2E` | `void lwip_freeaddrinfo(struct addrinfo *ai)` | APP 调用点 `0x736533C` 等 |
-| `lwip_getTcpState` | `0x06600978` | `int lwip_getTcpState(int s)` | 返回 TCP 状态字节（lwIP `tcp_state`：0 CLOSED…4 ESTABLISHED…10 TIME_WAIT）或 -1（errno 9）；APP 以 `<=3` 视为未建立（`0x7364F1E`） **[核]** |
+| `lwip_select` | `0x065FDF5C` | `int lwip_select(int maxfdp1, fd_set *readset, fd_set *writeset, fd_set *exceptset, struct timeval *timeout)` | 返回就绪位数 / 0 超时 / -1 错误（errno 9）；`fd_set`=32 B 位图（**位下标=fd**）、`timeval`={u32 sec,u32 usec}；`maxfdp1`=循环上界（传 `fd+1`）；写就绪=`sendevent!=0`、读就绪=`lastdata!=0\|\|rcvevent>0`、异常=`errevent!=0`；详见 §3.5 **[核]** |
+| `lwip_ioctl` | `0x065FF7E2` | `int lwip_ioctl(int s, u32 cmd, void *argp)` | `cmd==0x8004667E`（FIONBIO）：`*(int*)argp!=0`→置 `conn+50` bit1（非阻塞），否则清；返回 0。`cmd==0x4004667F`（**FIONREAD**）：写 `*(u32*)argp`=可读字节数，返回 0。其它 cmd→`-1`+errno `38`；`argp==NULL` 或无效 fd→`-1`（22/9）**[核]** |
+| `lwip_fcntl` | `0x06600892` | `int lwip_fcntl(int s, int cmd, int arg)` | `cmd=3`(F_GETFL) 返回 `(conn+50)>>1 & 1`（0/1）；`cmd=4`(F_SETFL) 仅接受 `arg∈{0,1}`：1=置非阻塞（`conn+50` 的 bit1=0x2）、0=清，返回 0；`arg>>1!=0`→-1；其它 cmd→-1；无效 fd→-1。**`O_NONBLOCK=1`**；fcntl 不写 errno（反汇编 `0x6600914..0x66009AC` **[核]**）；详见 §3.5 |
+| `lwip_setsockopt` | `0x06600344` | `int lwip_setsockopt(int s, int level, int optname, const void *optval, socklen_t optlen)` | `level=0xFFF`(SOL_SOCKET)：`SO_REUSEADDR=4`(len 4)、`SO_KEEPALIVE=8`(len 4)、`SO_SNDTIMEO=0x1005`/`SO_RCVTIMEO=0x1006`(len 4 或 8，`timeval`)、`0x1007` 等；`level=6`(IPPROTO_TCP)：`TCP_KEEPIDLE/INTVL/CNT=3/4/5`(len 4)。APP 实测：`setsockopt(fd,0xFFF,4,&int,4)`、`(fd,0xFFF,8,&1,4)`、`(fd,0xFFF,0x1005/0x1006,&{0,100000},8)`、`(fd,6,3/4/5,&int,4)` **[核]** |
+| `lwip_getsockopt` | `0x065FF2E6` | `int lwip_getsockopt(int s, int level, int optname, void *optval, socklen_t *optlen)` | `level=0xFFF` 接受 optname `2(SO_ACCEPTCONN),4,8,0x20,0x100,0x200,0x400,0x800,0x1000,0x1002,0x1007,0x1008,0x100E,0x2000`（均要求 `*optlen>=4`）、`0x80`（len≥8）、`0x1005/0x1006`（len 4 或 8）、`0x100A`（len≥4）；`level=6` 走 TCP 选项；`level=41` 走 IPv6。APP 只用 `(fd,0xFFF,2)`（SO_ACCEPTCONN）和 `(fd,6,11)` **[核]**；`SO_ERROR=0x1007` 在支持列表内，但实际取值由 OSLO 内部 worker（`0x65FE988` 回调）完成，本轮未逐行追踪 **[未]** |
+| `lwip_getaddrinfo` | `0x0664F900` | `int lwip_getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res)` | 16 B thunk：`sub_664F4A4(node, svc, hints, res, netif=0)`；0=成功，非 0=lwIP `EAI_*`；成功需 `lwip_freeaddrinfo` **[核]** |
+| `lwip_getaddrinfo_with_pcid` | `0x0664F910` | `int lwip_getaddrinfo_with_pcid(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res, u8 pcid)` | 第 5 参 `pcid` **1 基**：`netif = netif_find_by_pcid((u8)(pcid-1))`，`netif ? 0x683CA90(netif+0xBC) : 0` 作为第 5 参交给核心；APP 传 `1` **[核]** |
+| `lwip_freeaddrinfo` | `0x0664EF2E` | `void lwip_freeaddrinfo(struct addrinfo *ai)` | 语义 `void`：沿 `*(ai+28)`（`ai_next`）逐节点 `memp_free(12, node)`；`NULL` 不处理；r0 残留最后一次 free 的返回值，调用方忽略 **[核]** |
+| `lwip_getTcpState` | `0x06600978` | `int lwip_getTcpState(int s)` | `sock=get_socket(s)`；无效/`conn==NULL`/非 TCP（`conn->type>>4 != 1`）/无 pcb → `-1` 且 `errno=9`；否则返回 `*(u8*)(tcp_pcb+0x3D)`（lwIP `tcp_state`：0 CLOSED、1 LISTEN、2 SYN_SENT、3 SYN_RCVD、**4 ESTABLISHED**、5 FIN_WAIT_1、6 FIN_WAIT_2、7 CLOSE_WAIT、8 CLOSING、9 LAST_ACK、10 TIME_WAIT）。APP 以 `<=3` 视为未建立（`0x7364F1A`）**[核]**（5..10 的名称按 lwIP 标准，**[推]**） |
 | `netif_find_by_pcid` | `0x06628200` | `struct netif *netif_find_by_pcid(int pcid)` | 0 基；返回 netif 或 NULL（`sub_6628200` → `sub_662816E(0, pcid)`）；APP 传 `(u8)(sim_map-1)` **[核]** |
-| `netif_get_default_nw` | `0x06ACB0A6` | `struct netif *netif_get_default_nw(void)` | 返回默认网卡或 NULL；APP 用它决定 `lwip_getaddrinfo` vs `_with_pcid`（`0x736523C` 区域） **[核]** |
+| `netif_get_default_nw` | `0x06ACB0A6` | `struct netif *netif_get_default_nw(void)` | 读 `[0x6B51F50]`：非 0 且 `0x683CA90(netif+212)<<31`、`0x683CA90(netif+216)<<31` 均非 0（两个标志位都置位）才返回该 netif，否则 NULL；APP 用它决定 `lwip_getaddrinfo` vs `_with_pcid`（`0x736523C`/`0x7365BD2`）**[核]** |
 | `inet_pton` / `inet_ntop` | `0x06649802` / `0x06649658` | `int inet_pton(int af, const char *src, void *dst)` / `const char *inet_ntop(int af, const void *src, char *dst, socklen_t size)` | 标准（APP `0x73654DC` 等） **[推]** |
 | `ipaddr_addr` / `ipaddr_aton` / `ipaddr_ntoa` | `0x066485C0` / `0x066484AC` / `0x06648652` | lwIP `ip_addr_t` 版本（`u32 ipaddr_addr(const char*)` 等） | 仅登记，签名未核对 **[未]** |
 | `lwip_gethostbyname` | `0x0664EF08` | **[未]** | 仅登记 |
@@ -267,22 +301,58 @@ ssl_read/ssl_write/ssl_free`、`mbedtls_net_init/connect/free`、`mbedtls_ctr_dr
 
 ### 3.2 `ql_nw_get_reg_status` 输出（48 字节）与 `ql_sim_get_card_status` 状态码
 
-**48 字节输出**（`ql_nw_get_reg_status(void *out48)`，`[核]` 偏移来自反编译与 APP 映射）：
+**48 字节输出**（`ql_nw_get_reg_status(void *out48)`，`0x06AB1FAA`）：两块 24 字节，`out[0..23]`（块 1）+
+`out[24..47]`（块 2）。两块各自**第一个字段**就是 3GPP 注册状态 `stat`，这是 OSLO 自己判定「已注册」用的字段：
 
-| 偏移 | 大小 | 含义 |
-|---|---|---|
-| +0..+23 | 24 | 块 A（当前状态块；`net.getState` 返回的第 1 个 6 元组） |
-| +24..+47 | 24 | 块 B（第 2 个 6 元组） |
+| 偏移 | 大小 | 字段 | 值 / 判据 | 证据 |
+|---|---|---|---|---|
+| **+0** | u32（低字节） | **块 1 `stat`**（LTE/EPS 域，`+CEREG` 语义） | **`1`=本地注册、`5`=漫游注册**；`0` 未注册、`2` 搜索中、`3` 拒绝、`4` 未知 | `ql_nw_wait_register` 判 `v10[0]==1\|\|5`（domain 1/2）；`ql_nw_get_reg_status` 拷自 `0x6F110D0` **[核]**；「LTE/EPS」命名 **[推]** |
+| +4 | u32 | 未定（位置/小区类） | — | **[未]** |
+| +8 | u32 | 未定 | — | **[未]** |
+| +12 | u8 | 未定（AcT 类） | — | **[未]** |
+| +16 | u32 | 未定 | — | **[未]** |
+| +20 | u32 | 未定（`stat==0` 时的回退值） | — | **[未]** |
+| **+24** | u8 | **块 2 `stat`**（PS/分组域，`+CGREG` 语义） | **`1`=本地注册、`5`=漫游注册**（同上枚举） | `ql_nw_wait_register` 判 `v11==1\|\|5`（domain 0/2）；自动拨号 `datacall_connect_network_listen_task`（`0x6AB5402`）直接读 `out[24]` 判 `1/5` 后才启动 PDP；`ql_nw_get_reg_status` 拷自 `0x6F11100`/`0x6F11118` **[核]** |
+| +28 | u32 | 未定 | — | **[未]** |
+| +32 | u32 | 未定 | — | **[未]** |
+| +36 | u8 | 未定 | — | **[未]** |
+| +40 | u32 | 未定（`stat==0` 时的回退值） | — | **[未]** |
+| +44 | u32 | 未定 | — | **[未]** |
 
-APP `net.getState`（`0x7363635`）的返回顺序（`[核]` 反编译）：
-`((A[0],A[2],A[3],A[1],A[5],A[4]), (B[0],B[2],B[3],B[1],B[5],B[4]))`，其中 `A[i]=out[4*i]`、`B[i]=out[24+4*i]`。
-**每个 int 的语义（注册状态/漫游/LAC/CI/…）本轮未确认 → [未]**；不要拿某个固定下标当「已注册」判据，
-建议直接用 `ql_start_data_call` 的同步返回值判定拨号成功。
+**「已注册」判据（推荐，[核]）**：`(out[0] & 0xFF) == 1 || 5` **且** `out[24] == 1 || 5`（两域都注册）；
+或直接调 OSLO 自己的等待函数 `ql_nw_wait_register(timeout_s, 2) == 0`。`ql_nw_wait_register` 的 `domain`：
+`0` → 只看 `out[24]`（PS；OSLO 拨号任务用 `domain=0`），`1` → 只看 `out[0]`，`2` → 两者都要。
+`timeout_s`：`0`=只查一次；`0xFFFF_FFFF`=一直等；其它值内部按 `min(剩余,20)` 秒分片，在 event flag
+`[0x6BDF2A0]` 上睡眠（`ql_rtos` 事件等待）后重查；返回 `0`=已注册、`1`=超时。它是**任务上下文阻塞**调用。
+> 说明：3GPP `stat` 只有 `1`/`5` 被 OSLO 视为成功；`0/2/3/4` 是标准 `+CEREG`/`+CGREG` 枚举（**[推]**，本镜像
+> 只核到 `1/5` 与 `dialer_Check_NW` 的 `1/5` 判断；`0x6AB3536`/`0x6AB5402` 只比较 1 与 5）。
+> 上电初期两域可能先为 0，随后变 1/5；`ql_nw_get_reg_status` 内部还有「新鲜/陈旧」两套状态块
+> （`[0x6BDF2B8]` 等时间戳、`[0x6B378D5]` 选 0/1 套），对调用者透明，无需关心。
 
-**`ql_sim_get_card_status(int *status)`**（`[核]` 反编译 `0x6A56208`）：按 modem 内部 SIM 状态（`[0x6B3714A]`）
-映射为 `*status`：`1→2, 2→8, 3→3, 4→9, 5→4, 6→10, 7→12, 8→14, 9→16, 0xA→5, 0xB→11, 0xC→13, 0xD→15, 0xE→17,
-0xF→6, 0x10→7, 0x13..0x18→19, 0x19→(20 或 1), 0x1A→18, 0x1C→0, 其它→20`；另有 `state==0` 且 `[0x6B37148]==0`
-→ `1`。**「就绪」对应哪个码本轮未确认（[未]）**；APP 的 `sim.getStatus` 基本原样返回该码。
+APP `net.getState`（`0x7363634`/`0x7363635`，`[核]` 反编译）把 48B 重排成两个 6 元组返回：
+`tuple1 = (out[0], out[4], out[8], out[12], out[16], out[0]?out[0]:out[20])`、
+`tuple2 = (out[24], out[28], out[32], out[36], out[24]?out[24]:out[40], out[44])`——即 **`tuple1[0]` 与
+`tuple2[0]` 就是上述两个 `stat`**。其余字段（位置/小区/原因值等）静态未追到写入方，**[未]**，不要依赖。
+`net.getState(simId)` 的 `simId` 只接受 `0..1`（`0`=默认；APP 校验失败报
+`invalid value, simId should be in [0~1].`）；该值只用于校验，`ql_nw_get_reg_status` 本身没有 SIM 参数
+（`sub_73909D8` 忽略它，只把 48B 缓冲传给 `ql_nw_get_reg_status`）。
+
+**`ql_sim_get_card_status(int *status)`**（`0x06A56208`，`[核]` 反编译）：返回恒 `0`；`*status` 由 modem 的
+两个内部量联合映射——`gSimStatus = [0x6B37148]`、SIM 状态机/`pin state = [0x6B3714A]`（`processDevStatusInd`
+日志 `sim status %d, pin state %d`）：
+
+* `pin state` → `*status`：`0 → (gSimStatus==0 ? 1 : 不写)`；`1,0x11 → 2`；`2 → 8`；`3,0x12 → 3`；`4 → 9`；
+  `5 → 4`；`6 → 10`；`7 → 12`；`8 → 14`；`9 → 16`；`0xA → 5`；`0xB → 11`；`0xC → 13`；`0xD → 15`；
+  `0xE → 17`；`0xF → 6`；`0x10 → 7`；`0x13..0x18 → 19`；`0x19 → (gSimStatus!=0 ? 20 : 1)`；`0x1A → 18`；
+  `0x1C(28) → 0`；其它（含上电初值 `0x23`）→ `20`。
+* `pin state==28` 且 `gSimStatus==1` 时 `processDevStatusInd` 打印 `sim removed` → **`status==0` = 未插卡/移除** **[核+推]**。
+* **`status==1` 很可能 = 正常/就绪**（`gSimStatus==0` 且 `pin state` 为 `0` 或 `0x19`）**[推]**；
+  其余码是 PIN/PUK/网络拒绝等细分状态（**具体含义 [未]**，本轮未追到 `pin state` 枚举定义）。
+* 上电早期（`gSimStatus=1, pin=0x23`）读到 **20**（未知/未就绪）。
+* APP `sim.getStatus`（`0x7390C94`）把 `ql_sim_get_card_status` 的 `0→0`、`1..19→同值`、`20→21` 透传，
+  返回给 Python。**net_demo 建议**：打印 `status` 不作硬判据，等 `ql_nw_wait_register` 成功；若必须用，
+  以 `status==1` 作「就绪」候选、`status==0` 作「无卡」，并在上机时核对（`status` 在 2..19 时可继续等，
+  超时后报错）。
 
 ### 3.3 `ql_data_call_info_s`（84 字节，`ql_get_data_call_info` 填充）
 
@@ -313,24 +383,49 @@ APP `net.getState`（`0x7363635`）的返回顺序（`[核]` 反编译）：
 
 ### 3.4 `addrinfo`（32 字节）与 `lwip_getaddrinfo`
 
-布局由 APP 对 `res` 的访问核对（`sub_736527C`：`*(u32*)(res+20)` 作 `ai_addr`、`*(u32*)(res+16)` 作
-`ai_addrlen` 传给 `lwip_connect`）——与 lwIP 标准布局一致：
+**`addrinfo` 布局 [核]**（`addrinfo_填充函数 0x664EF84` 写节点 + APP `sub_736527C` 读 `res+20`/`res+16`）：
 
 | 偏移 | 大小 | 字段 | 说明 |
 |---|---|---|---|
-| +0 | 4 | `ai_flags` | hints 里 0（APP 不设） |
-| +4 | 4 | `ai_family` | hints 里 0（AF_UNSPEC，APP 不设）；结果里为 2（IPv4） |
-| +8 | 4 | `ai_socktype` | hints 里 `1`=SOCK_STREAM（APP `0x73651F0` 区域 `v15=1`）；UDP 用 `2` |
-| +12 | 4 | `ai_protocol` | hints 里 0 |
-| +16 | 4 | `ai_addrlen` | 结果：IPv4 为 16（与 `lwip_bind` 接受 16 一致） **[推]** |
-| +20 | 4 | `ai_addr` | 指向 `sockaddr_in`（+1 为 family、+2 端口） |
-| +24 | 4 | `ai_canonname` | 可为 NULL |
-| +28 | 4 | `ai_next` | 链表 |
+| +0 | 4 | `ai_flags` | 结果恒 0（节点内存先 memset 0） |
+| +4 | 4 | `ai_family` | 结果 = `2`（IPv4）或 `10`（IPv6） |
+| +8 | 4 | `ai_socktype` | 结果 = `hints.ai_socktype`（`hints==NULL` 时 0） |
+| +12 | 4 | `ai_protocol` | 结果 = `hints.ai_protocol`（`hints==NULL` 时 0） |
+| +16 | 4 | `ai_addrlen` | 结果 = **16**（IPv4）或 24（IPv6） |
+| +20 | 4 | `ai_addr` | **指向同一块分配内的 `sockaddr_in`：`ai_addr = node+32`**（**不是**独立 malloc；IPv4 16B / IPv6 24B）；`ai_addr[0]=sin_len=16`、`[1]=sin_family=2`、`[2..3]=sin_port`（网络序）、`[4..7]=sin_addr`（IPv4）；IPv6：`[0]=24`、`[1]=10`、`[2..3]=port`、`[8..23]=addr` |
+| +24 | 4 | `ai_canonname` | 仅 `AI_CANONNAME` 时指向 `node+32+addrlen`，否则 0 |
+| +28 | 4 | `ai_next` | 下一节点或 0；**`lwip_freeaddrinfo` 沿它释放** |
 
-* 用法：`memset(&hints,0,32); hints.ai_socktype = 1;`（或 2）；`r = lwip_getaddrinfo(host, port_str, &hints, &res)`；
-  `r!=0` 失败；成功后用 `res->ai_addr`/`res->ai_addrlen`，结束 `lwip_freeaddrinfo(res)`。**[核 hints 构造 + 推结果]**
-* APP 的选择逻辑（`0x73651EC`）：`netif_get_default_nw()!=0` → `lwip_getaddrinfo(host, svc, hints, res)`；
-  否则 `lwip_getaddrinfo_with_pcid(host, svc, hints, res, 1)`。`pcid` 为 1 基。**[核]**
+**`hints`（32 字节）[核]**：
+* 必须先 **清零 32 B**（APP：`memset(hints,0,32)`）；核心只读 `+0/+4/+8/+12`，其余忽略。
+* `+0 ai_flags`：`0x1`（`AI_PASSIVE`，`node==NULL` 时给通配地址）与 `0x4`（`AI_NUMERICHOST`，不做 DNS，
+  直接解析数字地址）会被检查；APP 不设（=0）。
+* `+4 ai_family`：**只接受 `0`（不限）/`2`（AF_INET）/`10`（AF_INET6）**，其它值直接失败（核心
+  `sub_664F4A4` 开头校验）；APP 不设（=0）。
+* `+8 ai_socktype`：**APP 恒填 `1`（SOCK_STREAM）**（`0x73651EC`：`zero 32B; hints[2]=1`）；UDP 填 `2` 或 0
+  （核心只把它抄进结果，不做过滤）。
+* `+12 ai_protocol`：APP 不设（=0）。
+
+**用法与错误码 [核]**：
+```c
+u8 hints[32] = {0}; *(u32*)(hints + 8) = 1;      // ai_socktype=SOCK_STREAM；UDP 用 2
+u8 *res = 0;
+int eai = netif_get_default_nw() ? lwip_getaddrinfo(host, svc, hints, &res)
+                                 : lwip_getaddrinfo_with_pcid(host, svc, hints, &res, 1);
+if (eai != 0) { /* 失败：eai 是 lwIP EAI_*（非 0、非 -1）；APP 判 !=0 */ }
+// res 节点：ai_addr = *(u8**)(res+20)，ai_addrlen = *(u32*)(res+16)
+lwip_freeaddrinfo(res);
+```
+* `node` 可为域名或数字串（`AI_NUMERICHOST` 时只解析数字）；`service` 为端口字符串（核心 `atoi` 风格，
+  合法范围 1..65535，否则失败）。`res` 必须非 NULL；成功写 `*res`。
+* 失败返回 lwIP `EAI_*` 非零码（不是 `-1`，也不设 `errno`）；`res` 置 NULL。
+* `lwip_freeaddrinfo` 是 `void`（返回 r0 值无意义）；逐节点 `memp_free`，`NULL` 安全。
+* **`pcid`**：`lwip_getaddrinfo_with_pcid` 的第 5 参 **1 基**：`netif_find_by_pcid((u8)(pcid-1))`；找到则
+  把 `0x683CA90(netif+0xBC)` 作为第 5 参传给核心（临时指定网卡），找不到传 0（回退默认）。APP 传 `1`。
+  `netif_find_by_pcid` 本身是 0 基。`lwip_getaddrinfo` 是 16 B thunk：`sub_664F4A4(node, svc, hints, res, 0)`。
+* 默认网卡：`netif_get_default_nw()` 非 NULL（有已激活 PDP 的 netif）→ 普通 `lwip_getaddrinfo`；
+  否则 APP 用 `_with_pcid(..., 1)`；APP 在 `netif_get_default_nw()==0` 时还会把新 socket `bind` 到
+  `netif_find_by_pcid(pcid-1)` 的本地 IP（`netif+16`=IPv4、`netif+68`=IPv6 16B；`0x7365B38`）。
 
 ### 3.5 `fd_set` / `timeval` / `lwip_select` / `lwip_fcntl` / `lwip_ioctl`
 
@@ -369,17 +464,25 @@ a4[1]=tv_usec`，`0x65FDF5C` 反编译 `v8=a4[1]; v7=*a4`）。**[核]**
 | 常量 | 值 | 来源/证据 |
 |---|---|---|
 | `AF_INET` / `AF_INET6` | `2` / `10` | APP usocket 模块常量表 + `lwip_bind` 比较 **[核]** |
-| `SOCK_STREAM` / `SOCK_DGRAM` | `1` / `2` | usocket 模块表；`lwip_socket` switch **[核]** |
+| `SOCK_STREAM` / `SOCK_DGRAM` / `SOCK_RAW` | `1` / `2` / `3` | usocket 模块表；`lwip_socket` switch **[核]** |
 | `IPPROTO_TCP` / `IPPROTO_UDP` | `6` / `17` | usocket 模块表 **[核]** |
-| `SOL_SOCKET` | `0xFFF` (4095) | usocket 模块表 + APP `movw r1,#4095` **[核]** |
-| `SO_REUSEADDR` / `SO_ACCEPTCONN` / `TCP_KEEPALIVE` / `IP_ADD_MEMBERSHIP` | `4` / `2` / `2` / `1024` | usocket 模块表（标准 lwIP 值） **[核表]** |
-| `SO_SNDTIMEO` / `SO_RCVTIMEO` | `0x1005` / `0x1006` | APP `lwip_setsockopt` 调用点 `0x7365944`/`0x736595C`（optlen=8, timeval） **[核调用点；编号语义按 lwIP 标准]** |
-| `FIONBIO` | `0x8004667E` | APP 调用点 `-2147195266` + `lwip_ioctl` 比较 **[核]** |
-| `F_GETFL` / `F_SETFL` / `O_NONBLOCK`（fcntl 层） | `3` / `4` / `1` | `lwip_fcntl` 反汇编 + APP `0x7365972/0x736597A` **[核]** |
-| 内部非阻塞位 | `sock+50` 的 bit1（`0x2`） | `lwip_ioctl`/`lwip_fcntl` **[核]** |
-| `EINPROGRESS` | `115` | APP connect 判据 `v10 != 115` + `ql_get_soc_errno()` **[核]** |
-| `EBADF` | `9` | `lwip_select`/`lwip_getTcpState` 错误路径写 `0x6B521F0=9` **[核]** |
-| 其它 errno（`EAGAIN/EWOULDBLOCK=11`、`EINVAL=22`、`ENOMEM=12`、`ECONNREFUSED=111`、`ETIMEDOUT=110`、`ENOTCONN=107`、`EISCONN=106`、`EADDRINUSE=98`、`ENETUNREACH=101`、`EHOSTUNREACH=113`、`EALREADY=114`…） | 标准 lwIP `errno.h`/newlib 值 | **仅 115、9 在本镜像核对；其余为 lwIP 标准值，未逐一验证 → [推]** |
+| `SOL_SOCKET` | `0xFFF` (4095) | usocket 模块表 + APP `movw r1,#4095` + `lwip_getsockopt/setsockopt` 比较 **[核]** |
+| `SO_ACCEPTCONN` / `SO_REUSEADDR` / `SO_KEEPALIVE` | `2` / `4` / `8` | APP：`getsockopt(fd,0xFFF,2)`、`setsockopt(fd,0xFFF,4,...)`、`setsockopt(fd,0xFFF,8,...)`；`getsockopt` 接受列表含 2/4/8 **[核]** |
+| `SO_SNDTIMEO` / `SO_RCVTIMEO` | `0x1005` / `0x1006` | APP `settimeout`（`0x7365906`）`setsockopt(fd,0xFFF,0x1005/0x1006,&{0,100000},8)`；`getsockopt` 要求 len 4 或 8；`setsockopt` 分支 **[核]** |
+| `SO_ERROR`（候选） | `0x1007` | `getsockopt(SOL_SOCKET)` 接受列表含 `0x1007`（len≥4）**[核]**；实际取值为 OSLO 内部 worker 处理，未逐行追踪 **[未]**；APP 不用它 |
+| `TCP_KEEPIDLE` / `TCP_KEEPINTVL` / `TCP_KEEPCNT` | `3` / `4` / `5`（`level=6`） | APP keepalive 分支：`setsockopt(fd,6,3/4/5,&int,4)` **[核调用点]** |
+| `TCP_KEEPALIVE` / `IP_ADD_MEMBERSHIP` | `2` / `1024` | usocket 模块表 **[核表]** |
+| `FIONBIO` / `FIONREAD` | `0x8004667E` / `0x4004667F` | `lwip_ioctl` 两个分支 **[核]**；APP `FIONBIO` 调用点 `-2147195266` |
+| `F_GETFL` / `F_SETFL` / `O_NONBLOCK`（fcntl 层） | `3` / `4` / `1` | `lwip_fcntl` 反汇编 + APP `settimeout`：`fcntl(fd,4, timeout==0)` **[核]** |
+| 内部非阻塞位 | `conn+50` 的 bit1（`0x2`） | `lwip_ioctl`/`lwip_fcntl` **[核]** |
+| `EINPROGRESS` | `115` | netconn 返回 `-5` → `err2errno(-5)=115`；APP connect 判据 `errno!=115` **[核]** |
+| `EBADF` | `9` | `get_socket`/`lwip_select`/`lwip_getTcpState`/`lwip_ioctl` 错误路径写 `0x6B521F0=9` **[核]** |
+| `EAGAIN`/`EWOULDBLOCK` | `11` | APP 读路径 `v19 != 11` 重试 + `err2errno(-7)=11`；`recv` 无数据时返回 11 **[核]** |
+| `EINVAL` / `ENOMEM` / `ENOBUFS` / `EFAULT` / `ENOSYS` | `22` / `12` / `105` / `14` / `38` | `lwip_socket`(105/22)、`getsockopt`(14/22)、`ioctl` 未知 cmd(38)、`err2errno(-1)=12` **[核]** |
+| `ENOTCONN` / `ECONNABORTED` / `ECONNRESET` / `EADDRINUSE` / `EALREADY` / `EISCONN` / `EHOSTUNREACH` | `107` / `103` / `104` / `98` / `114` / `106` / `113` | `err2errno` 表 `0x66F3400`：`-15/-13/-14/-8/-9/-10/-4` 映射 **[核]** |
+| `EAFNOSUPPORT` | `97` | `setsockopt` 分支 `v8=97` **[核]** |
+| `ETIMEDOUT` | `110` | APP 读重试耗尽 `errno=110`；**注意** `err2errno(-3)=11`（不是 110）**[核]** |
+| 其它 errno（`ECONNREFUSED=111`、`ENETUNREACH=101`…） | 标准 lwIP/newlib 值 | 本镜像未在映射表/错误路径中见到 → **[推]** |
 
 ---
 
@@ -391,9 +494,14 @@ a4[1]=tv_usec`，`0x65FDF5C` 反编译 `v8=a4[1]; v7=*a4`）。**[核]**
 // 0) 前提：OSLO 已启动并初始化 lwIP/网络任务；APP 不需要 lwip_init。
 //    OSLO 导出表 475 项中与数据拨号相关的均在 p4；lwIP 在 p2；均按 oslo_addr|1 调用。
 
-// 1) 选 SIM（1 基）：0=sim1。可先读 SIM 状态（可选，枚举含义未核对）。
+// 1) 等驻网（两域 stat 都到 1/5）。也可自己轮询 ql_nw_get_reg_status：
+//    判据 = (out[0]&0xFF)∈{1,5} && out[24]∈{1,5}（见 §3.2）。
+//    返回 0=已注册，1=超时；timeout_s=0 只查一次，0xFFFFFFFF=永久。
+int wr = ql_nw_wait_register(60, 2);
+
+// 可选：读 SIM 状态（0..20 复合码；0=未插卡/移除，1≈就绪[推]，20=未知/未就绪；枚举见 §3.2）
 int sim_st;
-ql_sim_get_card_status(&sim_st);              // 0=成功；sim_st 0..20
+ql_sim_get_card_status(&sim_st);              // 恒返回 0；看 sim_st
 
 // 2) APN：优先用配置值；未配置则读 modem 默认 APN（AT*CGDFLT）
 char apn[128] = {0};
@@ -431,57 +539,79 @@ if (ql_get_data_call_info(1, 2, &info) == 0 && info.v4_state == 1) {
 > 若走 OSLO 自动拨号：`ql_set_auto_connect(1, 1)` → 轮询 `ql_get_data_call_info(1, 2, &info)` 直到
 > `info.v4.state == 1`（监听线程在驻网后自动 `start datacall!`）。**默认 auto-connect 值未知（§1.2）**。
 
-### 4.2 TCP 客户端（非阻塞 connect + select + 收发）
+### 4.2 TCP 客户端（非阻塞 connect + select + 收发）——推荐写法
 
 ```c
-// 1) 解析地址（或直接用 inet_pton 得到 IPv4）
-struct addrinfo hints = {0};
-hints.ai_socktype = 1;                         // SOCK_STREAM；UDP 用 2
-struct addrinfo *res = 0;
+// 1) 解析地址：hints 必须 32B 全零，只设 ai_socktype(+8)
+u8 hints[32] = {0};
+*(u32 *)(hints + 8) = 1;                         // SOCK_STREAM；UDP 用 2（核心只抄进结果）
+u8 *res = 0;
 int eai;
 if (netif_get_default_nw() != 0)
-    eai = lwip_getaddrinfo("example.com", "80", &hints, &res);
+    eai = lwip_getaddrinfo("example.com", "80", hints, &res);
 else
-    eai = lwip_getaddrinfo_with_pcid("example.com", "80", &hints, &res, 1); // pcid 1 基
-// eai==0 成功；res->ai_addr(+20)/ai_addrlen(+16) 可直接用于 connect；结束 lwip_freeaddrinfo(res)
+    eai = lwip_getaddrinfo_with_pcid("example.com", "80", hints, &res, 1); // pcid 1 基
+if (eai != 0) { /* 失败；eai 是 EAI_* 非零码 */ }
+// res 节点：ai_addr = *(u8**)(res+20)（= res+32 的内嵌 sockaddr_in），ai_addrlen = *(u32*)(res+16)（IPv4=16）
+u8 *sa = *(u8 **)(res + 20);
+u32 salen = *(u32 *)(res + 16);
 
-// 2) 建 socket
+// 2) 建 socket：返回 0..127（无 offset）；-1 时读 errno
 int fd = lwip_socket(AF_INET /*2*/, SOCK_STREAM /*1*/, 0);
-if (fd < 0) { err = ql_get_soc_errno(); }
+if (fd < 0) { int e = ql_get_soc_errno(); }
 
 // 3) 非阻塞 connect
+//   fd 可等于 0，别用 0 当无效值；fd+1 作 maxfdp1
 int one = 1;
-lwip_ioctl(fd, 0x8004667E /*FIONBIO*/, &one);          // 或 lwip_fcntl(fd, 4, 1)
-int r = lwip_connect(fd, (struct sockaddr *)res->ai_addr, res->ai_addrlen);
-if (r < 0 && ql_get_soc_errno() != 115 /*EINPROGRESS*/) { /* 失败 */ }
-lwip_freeaddrinfo(res);
+lwip_ioctl(fd, 0x8004667E /*FIONBIO*/, &one);          // 或 lwip_fcntl(fd, 4, O_NONBLOCK=1)
+int r = lwip_connect(fd, sa, salen);
+int e = ql_get_soc_errno();                          // 紧跟着读（全局 errno）
+lwip_freeaddrinfo(res);                              // res 不再需要即可释放（ai_addr 在 res 块内）
+if (r < 0 && e != 115 /*EINPROGRESS*/) { /* 立即失败 */ }
 
-// 4) 等连接完成：select 写集合（APP 同款）
-fd_set wfds; memset(&wfds, 0, 32);
-wfds.bits[fd >> 3] |= (u8)(1u << (fd & 7));
-struct timeval tv = { 5, 0 };                          // 5 s
-int n = lwip_select(fd + 1, 0, &wfds, 0, &tv);
-// n>0：可写（已连上或出错）；n==0：超时；n<0：错误
-if (n > 0) {
-    // 确认：lwip_getTcpState(fd)==4(ESTABLISHED)；或 getsockopt(SO_ERROR=0x1007) 取错误码
-    if (lwip_getTcpState(fd) != 4) { /* 连接失败，查 ql_get_soc_errno()/SO_ERROR */ }
+// 4) 等连接完成：select 写集合按 20~100 ms 分片，然后用 getTcpState 定论
+//    （APP 是同款：select(fd+1,&rfds,&wfds,0,&tv) > 0 即当完成；我们不照抄它的"立即成功"）
+for (;;) {
+    u8 wfds[32] = {0};
+    wfds[fd >> 3] = (u8)(1u << (fd & 7));            // 位下标 = fd
+    u8 tv[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };           // {tv_sec, tv_usec}；20 ms = {0, 20000}
+    *(u32 *)tv = 0; *(u32 *)(tv + 4) = 20000;
+    int n = lwip_select(fd + 1, 0, wfds, 0, tv);     // maxfdp1 = fd+1；tv 传 u8* 8B
+    if (n < 0) { /* 错误 errno=9 等 */ }
+    int st = lwip_getTcpState(fd);
+    if (st == 4) break;                              // ESTABLISHED = 成功
+    if (st < 0 || st == 0) { /* 失败（无效/CLOSED）；errno 或 ql_get_soc_errno() */ }
+    if (st == 2) continue;                           // SYN_SENT：还在连（n==0 或 n>0 都可能）
+    /* 其它状态（3 SYN_RCVD 等）继续等；外层加总超时（如 10~30 s） */
 }
 int zero = 0;
-lwip_ioctl(fd, 0x8004667E, &zero);                     // 恢复阻塞（可选）
+lwip_ioctl(fd, 0x8004667E, &zero);                     // 恢复阻塞（可选；非阻塞 fd 保持 1 也可）
 
-// 5) 收发（阻塞模式，或配合 select 读集合 + SO_RCVTIMEO）
+// 5) 收发：非阻塞时 recv/send 可能返回 -1 + errno 11(EAGAIN)，需 select 重试；
+//    阻塞时（或 SO_RCVTIMEO/SO_SNDTIMEO）会等待。recv 返回 0 = 对端关闭。
 int nw = lwip_send(fd, buf, len, 0);                   // 或 lwip_write(fd, buf, len)
 int nr = lwip_recv(fd, buf, sizeof(buf), 0);           // 或 lwip_recvfrom(...,0,0,0)
-// 超时/错误：nr<0 → ql_get_soc_errno()（EAGAIN/EWOULDBLOCK=11 表示暂无数据，需 select/重试）
+// nr>0 字节；nr==0 对端 FIN；nr<0 读 ql_get_soc_errno()（11=EAGAIN 暂无数据）
 
 // 6) 关闭
-lwip_close(fd);
+lwip_close(fd);                                        // 0 成功；-1+errno
 ```
 
-* APP 的 `usocket` 实际用 `lwip_write`（TCP 发送）与 `lwip_recvfrom`（接收）、`lwip_sendto`（带对端地址的发送）；
-  连接等待用 `lwip_select` + `lwip_getTcpState`；socket 超时用 `SO_RCVTIMEO`/`SO_SNDTIMEO` + `fcntl`。
-* 若只做阻塞短连接：`lwip_connect` 在阻塞 socket 上直接阻塞到完成（默认 socket 为阻塞；只有
-  `fcntl`/`ioctl(FIONBIO)` 或 `SO_*TIMEO` 改变行为）。
+* **连接完成判据（推荐 [核]）**：`select` 写就绪后 `lwip_getTcpState(fd)`：`4`=ESTABLISHED（成功）、
+  `2`=SYN_SENT（继续等）、`0`/`-1`=失败。也可以不 select，直接 20~100 ms 轮询 `getTcpState==4`。
+  **APP 实际**（`0x736527C`）：`connect` 返回 `-1 && errno!=115` 才算失败；之后只等
+  `select(fd+1,&rfds,&wfds,0,&{T,0})`，`>0` 就认为连上（`==2` 时再做 0 字节 `recvfrom` 探测），
+  **从不查 `getTcpState`/`SO_ERROR` 判连接**；`getTcpState` 只在读路径 `0x7364F1A` 用于 `<=3` 视为未建立。
+* `SO_ERROR`：`lwip_getsockopt(fd, 0xFFF, 0x1007, &err, &len=4)` 在 `getsockopt` 接受列表内，但取值经
+  OSLO 内部 worker，**本轮未逐行核对，[未]**；APP 不用它。**不建议**把 `SO_ERROR` 当唯一判据；优先
+  `getTcpState==4`，失败时用 `ql_get_soc_errno()`/错误事件（`errevent` → `sock+16`）。
+* 阻塞模式：`lwip_connect` 在阻塞 socket 上直接等待握手（`r==0` 成功）；默认 socket 是阻塞的，
+  只有 `fcntl(F_SETFL,1)` / `ioctl(FIONBIO,&one)` / `SO_*TIMEO` 改变行为。APP 的 `settimeout(T)`：
+  `T==0` → `fcntl(fd,4,1)` 非阻塞；`T>0` → `fcntl(fd,4,0)` 且 `SO_RCVTIMEO=SO_SNDTIMEO={0,100000}`
+  （100 ms），再用自己的重试循环凑出总超时（`0x7365906`/`0x7364E24`）。**[核]**
+* APP 的 `usocket` 实际用 `lwip_write`（TCP 发送）与 `lwip_recvfrom`（接收）、`lwip_sendto`（带对端地址）；
+  socket 超时用 `SO_RCVTIMEO`/`SO_SNDTIMEO` + `fcntl`；`bind` 传 24（IPv4 的 16B `sockaddr_in` 也可，`lwip_bind`
+  只查 16/24）。
 
 ### 4.3 UDP 收发
 
@@ -549,9 +679,15 @@ lwip_close(fd);
 
 ### 5.3 参数约定
 
-* `sim_id`：**1 基**（1..8）；`0xFF` 在 `ql_set_auto_connect`/`ql_get_data_call_info` 中表示「全部/通配」
-  （`ql_get_data_call_info` 对 `255` 会按 `436*(254)` 索引，**不要传 255**）。默认 `sim_id=1`。
-* `ip_version`：0=IPv4、1=IPv6、2=两者；**不是 profile/cid**。默认 0。
+* `sim_id`：**1 基 slot 索引（1..8）**，四个数据拨号 API（`ql_start_data_call`/`ql_stop_data_call`/
+  `ql_get_data_call_info`/`ql_set_auto_connect`）与 `ql_get_lwip_dns` 用同一个值，索引同一张 8 槽 × 436 B 表
+  `0x6F11B74`（每槽：`+0` auto-connect 字节、`+4/+8` 状态、`+0x1AC/+0x1B0` datacall event flag）。
+  * `ql_start_data_call`：`(a1-1)<8` 硬校验；`ql_stop_data_call`：`(a1-1)<8`（无 255）；
+  * `ql_get_data_call_info`：`(a1-1)<8 || a1==255`，但 **255 会按 `436*(255-1)` 越界**，`info[0]=a1` 回显；
+  * `ql_set_auto_connect`：`(a1-1)<8 || a1==255`；255 = 8 个槽全写。
+  **不是 profile/cid**：`ip_version` 才是 v4/v6 选择；APN 的 `idx`（0/1）只在 `ql_nw_get_apn/set_apn` 里。
+  默认 `sim_id=1`。`net.getState(simId)` 的 `simId` 是另一套（0..1，仅校验，见 §3.2）。
+* `ip_version`：0=IPv4、1=IPv6、2=两者。默认 0。
 * `auth_type`：0..3（0=none；1/2/3 为 PAP/CHAP/…，具体映射 **[未]**）。
 * `pcid`：`lwip_getaddrinfo_with_pcid` 的 `pcid` 是 **1 基**；`netif_find_by_pcid` 是 **0 基**。
 * `profile_idx`：`ql_start_data_call` **没有** profile_idx 参数（网上常见 QuecPython C 头里的
@@ -561,22 +697,25 @@ lwip_close(fd);
   `quec_check_datacall_param` 拒绝（`this apn[%d] is ims, please change apn!`）。**[核]**
 * 回调 `ql_wan_start(cb)`：`cb(int profile, int status)`；`profile` 0 基；`status==1`=已连接。**[推]**
 
-### 5.4 未决/风险（下一轮优先验证）
+### 5.4 未决/风险
 
 1. **auto-connect 默认值**（`0x6F11B74` 运行期初值）与 OSLO 启动时 `datacall_connect_deel_task` 是否自动创建
    → 上电后是否「不调 `ql_start_data_call` 也能上网」。**[未]**
-2. `ql_nw_get_reg_status` 48 字节各字段语义（哪个是 reg state / 是否已注册）；本轮只知道两块 24 字节与 APP
-   重排顺序。**[未]**
-3. `ql_sim_get_card_status` 哪个状态码表示「SIM 就绪」。**[未]**
+2. `ql_nw_get_reg_status` 除 `out[0]`/`out[24]` 两个 `stat` 外的字段语义（位置/小区/AcT/回退值等）与写入方
+   （`0x6F110D0`/`0x6F11100`/`0x6F11160`/`0x6F11190` 等在 OSLO BSS `0x6F1xxxxx`，不在 6 个分片内，静态不可读）。**[未]**
+3. `ql_sim_get_card_status` 的「就绪」码：`status==1` 为强候选（[推]）、`status==0`=未插卡/移除；
+   其余 2..19 的精确含义（PIN/PUK/拒绝…）未追到 `pin state` 枚举定义。**[未]**
 4. `ql_start_data_call` 同步等待的超时与失败码（是否可能返回 0 但 `v4.state!=1`）。**[未]**
 5. `ql_set_lwip_dns` 的 `dns1/dns2` 类型（u32 网络序 vs 字符串）与 `0x06602F1A` 的真实语义。**[未]**
-6. `lwip_connect` 对 `namelen` 的校验（是否像 `lwip_bind` 一样接受 16/24）；`getaddrinfo` 的 `ai_addrlen` 实测值。**[未]**
-7. `lwip_getsockopt` 支持选项（`SO_ERROR=0x1007`、`SO_TYPE`…）、`lwip_ioctl` 是否支持 `FIONREAD`。**[未]**
-8. `lwip_getTcpState` 状态值：本镜像按 lwIP 标准 `tcp_state`（APP 以 `<=3` 为未建立、`==4` 为 ESTABLISHED）；
-   未逐值核对。**[推]**
-9. `ql_nw_get_signal_strength`/`ql_nw_get_csq`/`ql_nw_get_operator_name`/`ql_nw_add_event_handler` 的签名与结构体。**[未]**
-10. TLS/mbedTLS 入口签名与 `mbedtls_net_connect` 内部流程。**[未]**
-11. `ql_nw_set_apn` 的 `idx` 含义（0/1 选哪个 APN 槽）与 `AT*CGDFLT` 写回的副作用。**[未]**
+6. `lwip_getsockopt(SOL_SOCKET, 0x1007 /*SO_ERROR*/)` 的真实取值/清零语义（委托给 OSLO 内部 worker
+   `0x65FE988`，未逐行追踪）；APP 不用它，推荐用 `lwip_getTcpState(fd)==4` 判连接成功。**[未]**
+7. 非阻塞 connect 失败时 netconn 层发的是哪个错误事件（`0x65FB53C` 的 6/7/8 之一？）以及连接开始时
+   `sendevent` 由谁清零；事件回调对 6/7/8 的处理（`errevent=1`、`sock+16`=103/104/107）已核，触发路径未追。**[未]**
+8. `ql_nw_get_signal_strength`/`ql_nw_get_csq`/`ql_nw_get_operator_name`/`ql_nw_add_event_handler` 的签名与结构体。**[未]**
+9. TLS/mbedTLS 入口签名与 `mbedtls_net_connect` 内部流程。**[未]**
+10. `ql_nw_set_apn` 的 `idx`（0/1 两个 APN 槽）与 `AT*CGDFLT` 写回的副作用；`ql_nw_get_apn` 读 `AT*CGDFLT?`
+    的哪个字段。**[未]**
+11. `lwip_getTcpState` 的 5..10 状态名按 lwIP 标准（`4`=ESTABLISHED、`2`=SYN_SENT、`0`=CLOSED 已核）。**[推]**
 
 ### 5.5 缓冲/所有权
 
@@ -609,7 +748,14 @@ lwip_close(fd);
 | APP usocket 用法（fd_set 32B、FIONBIO、select 等待、sendto 16、netif 取 IP、getaddrinfo hints） | `app.dec`：`0x736527C`（connect/select）、`0x7364E24`（select 辅助）、`0x73651EC`（getaddrinfo）、`0x7365464`（bind/netif/sockaddr）、`0x7365180..0x73651A6`（sendto 16 字节 sockaddr）、`0x7365906..0x7365982`（setsockopt SO_*TIMEO + fcntl） |
 | `ql_nw_get_reg_status` 输出在 APP 中的重排 | `app.dec` `0x7363635`（`net.getState`）、`0x73909D8`（wrapper 转换） |
 | 全 OSLO 段 BL/字面量扫描（确认无内部调用 `ql_start_data_call` 等） | 方法：对 `oslo_p0..p5.bin` 逐 2 字节扫 Thumb BL（`0xF000/0xD000` 模板）与 32-bit 字面量；脚本思路见 `tools/scratch/net_oslo_scan.txt` 生成命令（本轮一次性命令，可复跑） |
-| 本轮 IDA 脚本/输出 | `tools/scratch/net_p4_{1..7}.py/.out.txt`、`net_p2_{1..3}.py/.out.txt`、`net_app_{1..7}.py/.out.txt`、`net_start_data_call.asm`、`net_oslo_scan.txt`、`net_exports.txt`、`net_lwip_exports.txt`、`net_ql271.txt` |
+| 第一轮 IDA 脚本/输出 | `tools/scratch/net_p4_{1..7}.py/.out.txt`、`net_p2_{1..3}.py/.out.txt`、`net_app_{1..7}.py/.out.txt`、`net_start_data_call.asm`、`net_oslo_scan.txt`、`net_exports.txt`、`net_lwip_exports.txt`、`net_ql271.txt` |
+| 第二轮：`ql_nw_get_reg_status` 来源/新鲜度、`ql_nw_wait_register`、拨号监听判据 | `oslo_p4.bin` `0x06AB1FAA`（源块 `0x6F110D0/0x6F11160/0x6F11100/0x6F11118/0x6F11190/0x6F111A8`、时间戳 `0x6BDF2A8/2B0/2B8`）、`0x06AB3536`（判 `1/5`）、`0x06AB5402`（`datacall_connect_network_listen_task` 读 `out[24]`）、`0x06AB495A`（`wait_register(t,0)` 包装）；`oslo_p2.bin` `0x66695BC`（秒时钟）、`0x6601528`（`[0x6B378D5]==0` 选套）；`net_p4b/p4c/p4d/p4f.out.txt`、`net_p2a.out.txt`、`net_p2i.out.txt` |
+| 第二轮：首参语义/范围（1..8、436 B 槽、255 越界） | `net_start_data_call.asm`（`subs r0,r7,#1; cmp r0,#8`；`109*(a1-1)`；`bl 0x6ab587e`）；`net_p4b.out.txt`（`ql_get_data_call_info`/`ql_stop_data_call`/`ql_set_auto_connect`）；`net_p4d.out.txt`（`0x6F11B74` 引用点）；`net_p4e/p4f.out.txt`（`wait_register` 调用方） |
+| 第二轮：fd 分配 / `fd_set` / select 就绪 / 事件回调 / connect / close / recv | `oslo_p2.bin` `0x65FB17C`(alloc_socket：表 `0x6EEA4F8` 128×44B 从 0 起)、`0x65FB11E`(get_socket)、`0x65FDBDE`(selscan：`i>>3`/`1<<(i&7)`)、`0x65FB53C`(事件回调：`+10/+12/+14`)、`0x65FC0C2`(connect)、`0x65FBEEA`(close)、`0x65FCF66`(recv thunk)；`net_p2c/p2d/p2f.out.txt` |
+| 第二轮：hints / `addrinfo` 布局 / `lwip_freeaddrinfo` / `_with_pcid` | `oslo_p2.bin` `0x664F4A4`(核心：`hints+4` family 校验、`a3[2]/a3[3]`、`*a3&4`/`*a3<<31`)、`0x664EF84`(填充：`+4/+8/+12/+16/+20/+24/+28`、`ai_addr=node+32`)、`0x664F900`/`0x664F910`(thunk)、`0x664EF2E`(free：沿 `+28`)、`0x6628200`(netif_find_by_pcid)；`net_p2e/p2f.out.txt` |
+| 第二轮：sockopt / ioctl / fcntl / errno 表 / `getTcpState` | `oslo_p2.bin` `0x65FF2E6`(getsockopt 接受列表)、`0x6600344`(setsockopt)、`0x65FF7E2`(ioctl：FIONBIO+FIONREAD)、`0x6600892`(fcntl `0x6600914..`)、`0x6698C24` + 表 `0x66F3400`（`err2errno`）、`0x6600978`(getTcpState：`pcb+0x3D`)、`0x65FB53C`；`net_p2g.out.txt`、`net_p2d.out.txt`、`net_p2e.out.txt` |
+| 第二轮：APP 判据（`sim.getStatus`/`net.getState`/connect/读重试/`settimeout`/`getsockopt`/socket 创建） | `app.dec`：`0x7363FA4`（`sim.getStatus` 表项，实际走 `0x7390C94`）、`0x7363634`（`net.getState`）、`0x736527C`（connect）、`0x7364E24`（读循环）、`0x7365906`（`settimeout`：`SO_*TIMEO={0,100000}` + `fcntl`）、`0x7365000`/`0x73656B8`（getsockopt：`(0xFFF,2)`、`(6,11)`）、`0x7365B38`（socket 创建/预 bind）、`0x73651EC`（hints）、`0x7365464`（bind）；`net_app2/app3/app4.out.txt`、`net_app_3/4/7.out.txt` |
+| 第二轮脚本/输出 | `tools/scratch/net_ida_p2{a..k}.py`、`net_ida_p4{b..f}.py`、`net_ida_app{2,3,4}.py`、`net_findlit*.py`、`net_findmov.py`、`net_findat.py`、`net_scan_imm.py`、`net_dis_*.py`；输出 `net_p2{a,c..k}.out.txt`、`net_p4{b..f}.out.txt`、`net_app2/3/4.out.txt`；汇总 `tools/scratch/net_abi_findings2.md` |
 
 > 归档只读约定：所有 IDA 数据库先复制到 `tools/scratch/net_ida/` 再打开（`app.dec.i64`、`oslo_p2.bin.i64`、
 > `oslo_p4.bin.i64`），归档原文件未修改；`oslo_p4`/`oslo_p2` 副本上为反编译做了 `del_items/auto_make_code/add_func`

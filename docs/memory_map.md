@@ -91,12 +91,15 @@ OSLO 镜像最高地址 ≈ `0x06BF9854`。本仓库用到的固定地址（`cra
 
   | 应用 | raw 文件 | `.bss` | `__heap_start` | heap 大小 |
   |---|---|---|---|---|
-  | `bringup` | 2,240 B（`0x8C0`） | 8 B @ `0x073308C0` | `0x073308C8` | `0x13F738` = 1,308,472 B |
-  | `embassy_demo` | 13,232 B（`0x33B0`） | `0x340` B @ `0x073333B0` | `0x073336F0` | `0x13C910` = 1,296,656 B |
-  | `os_demo` | 8,184 B（`0x1FF8`） | `0x338` B @ `0x07331FF8` | `0x07332330` | `0x13DCD0` = 1,301,712 B |
+  | `bringup` | 2,532 B（`0x9E4`） | 8 B @ `0x073309E4` | `0x073309F0` | `0x13F610` = 1,308,176 B |
+  | `embassy_demo` | 13,656 B（`0x3558`） | `0x348` B @ `0x07333558` | `0x073338A0` | `0x13C760` = 1,296,224 B |
+  | `os_demo` | 8,608 B（`0x21A0`） | `0x340` B @ `0x073321A0` | `0x073324E0` | `0x13DB20` = 1,301,280 B |
+  | `net_demo` | 28,708 B（`0x7024`） | `0x790` B @ `0x07337028` | `0x073377B8` | `0x138848` = 1,280,072 B |
 
-* 任务栈：`ql_rtos_task_create` 分配（`bringup`/`embassy_demo`/`os_demo` 主任务 16 KiB = `0x4000`；`os_demo` 的
-  后台 ThreadX 线程另用 8 KiB = `0x2000`）；原 `quecpython_task` 为 `0x10000`。
+* 任务栈：`ql_rtos_task_create` 分配（`bringup`/`embassy_demo`/`os_demo`/`net_demo` 主任务 16 KiB = `0x4000`；
+  `os_demo` 的后台 ThreadX 线程另用 8 KiB = `0x2000`；`net_demo` 另有两个常驻 ThreadX 线程 —— 同步 worker
+  `net_bg`（12 KiB = `0x3000`）与 async reactor `net_reactor`（12 KiB = `0x3000`），也不占 heap）；
+  原 `quecpython_task` 为 `0x10000`。
 * 保留 RAM（`0x07C00000..0x07C7FFFF`，MPU region 5：Normal Non-cacheable shareable，跨热复位保留）：
 
 | 地址 | 用途 |

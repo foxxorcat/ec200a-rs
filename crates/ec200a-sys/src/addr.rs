@@ -164,6 +164,129 @@ pub const QL_UART_GET_RX_DATA_LEN: usize = 0x06A5_5639;
 pub const CACHE_CLEAN_INVALIDATE: usize = 0x0694_763C;
 
 // ---------------------------------------------------------------------------
+// 4G attach / SIM / PDP / lwIP socket API (docs/net_abi.md)
+//
+// `ql_*` are OSLO p4 adapters (p4 base 0x069F0000); `lwip_*`/`netif_*` are the
+// lwIP 2.x socket port in p2 (base 0x06570000).  Values are the Thumb entry
+// (CSV `fn` = `oslo_addr | 1`) of each export; signatures/semantics are
+// documented at the declarations in `ffi.rs` and in `docs/net_abi.md`.
+// ---------------------------------------------------------------------------
+
+/// `int ql_sim_get_card_status(int *status)` — SIM/modem state into `*status`
+/// (0..20; table in `docs/net_abi.md` §3.2). Returns 0 on success.
+pub const QL_SIM_GET_CARD_STATUS: usize = 0x06A5_6209;
+
+/// `int ql_nw_get_reg_status(void *out48)` — copies the 48-byte registration
+/// snapshot (two 24-byte blocks); returns 0, or 1 when `out48 == NULL`.
+/// Field offsets/enums: `docs/net_abi.md` §3.2.
+pub const QL_NW_GET_REG_STATUS: usize = 0x06AB_1FAB;
+
+/// `int ql_nw_wait_register(u32 timeout_s, u32 domain)` — OSLO's own
+/// "wait until registered" loop: polls `ql_nw_get_reg_status` and sleeps on an
+/// event flag; returns `0` once registered (3GPP `stat` 1 or 5), `1` on
+/// timeout/error.  `domain`: 0 = checks `out[24]`, 1 = checks `out[0]`,
+/// 2 = both.  `timeout_s`: 0 = one check, `0xFFFF_FFFF` = forever, other
+/// values are waited in <= 20 s slices.  See `docs/net_abi.md` §3.2.
+pub const QL_NW_WAIT_REGISTER: usize = 0x06AB_3537;
+
+/// `int ql_nw_get_apn(char *buf, u32 idx)` — APN string for profile idx (0/1);
+/// 0 = success, 1 = failure.
+pub const QL_NW_GET_APN: usize = 0x06AB_3961;
+
+/// `int ql_nw_set_apn(const char *apn, u32 idx)` — stores APN for profile
+/// idx (0/1); 0 = success, 1 = failure.
+pub const QL_NW_SET_APN: usize = 0x06AB_3899;
+
+/// `int ql_start_data_call(u8 sim_id, u8 ip_version, const char *apn,
+///                         const char *username, const char *password,
+///                         u8 auth_type)`
+///
+/// `sim_id` is the **1-based** SIM slot (1..8), not a profile index.
+/// Blocking in the default synchronous mode; 0 = PDP active, -1 = failure.
+pub const QL_START_DATA_CALL: usize = 0x06AB_59A5;
+
+/// `int ql_stop_data_call(u8 sim_id, u8 ip_version)` — 0 = success, -1 = fail.
+pub const QL_STOP_DATA_CALL: usize = 0x06AB_5E5F;
+
+/// `int ql_get_data_call_info(u8 sim_id, u8 ip_version, void *info84)` —
+/// fills the 84-byte `ql_data_call_info_s` (`docs/net_abi.md` §3.3);
+/// 0 = success, -1 = failure.
+pub const QL_GET_DATA_CALL_INFO: usize = 0x06AB_587F;
+
+/// `int ql_set_auto_connect(u8 sim_id, u8 enable)` — writes the per-SIM
+/// auto-connect flag `[0x06F11B74 + 436*(sim_id-1)]`; `sim_id` 1..8 or 0xFF
+/// (all); 0 = success, -1 = failure.
+pub const QL_SET_AUTO_CONNECT: usize = 0x06AB_5FBD;
+
+/// `int ql_get_lwip_dns(u32 sim_id, char *out64)` — DNS servers as an ASCII
+/// string; 0 = success, -1 = failure.
+pub const QL_GET_LWIP_DNS: usize = 0x06AB_603D;
+
+/// `int ql_get_soc_errno(void)` — lwIP socket layer errno (`*(u16*)0x06B521F0`).
+pub const QL_GET_SOC_ERRNO: usize = 0x06AD_9C51;
+
+/// `int lwip_socket(int domain, int type, int protocol)` — fd >= 0, or -1.
+pub const LWIP_SOCKET: usize = 0x065F_D885;
+
+/// `int lwip_bind(int s, const struct sockaddr *name, socklen_t namelen)`.
+pub const LWIP_BIND: usize = 0x065F_BBBB;
+
+/// `int lwip_connect(int s, const struct sockaddr *name, socklen_t namelen)`.
+pub const LWIP_CONNECT: usize = 0x065F_C0C3;
+
+/// `int lwip_send(int s, const void *data, size_t size, int flags)`.
+pub const LWIP_SEND: usize = 0x065F_D6AF;
+
+/// `int lwip_sendto(int s, const void *data, size_t size, int flags,
+///                  const struct sockaddr *to, socklen_t tolen)`.
+pub const LWIP_SENDTO: usize = 0x065F_D359;
+
+/// `int lwip_recv(int s, void *mem, size_t len, int flags)`.
+pub const LWIP_RECV: usize = 0x065F_CF67;
+
+/// `int lwip_recvfrom(int s, void *mem, size_t len, int flags,
+///                    struct sockaddr *from, socklen_t *fromlen)`.
+pub const LWIP_RECVFROM: usize = 0x065F_C6B5;
+
+/// `int lwip_close(int s)`.
+pub const LWIP_CLOSE: usize = 0x065F_BEEB;
+
+/// `int lwip_select(int maxfdp1, fd_set *readfds, fd_set *writefds,
+///                  fd_set *exceptfds, struct timeval *timeout)`.
+pub const LWIP_SELECT: usize = 0x065F_DF5D;
+
+/// `int lwip_fcntl(int s, int cmd, int arg)` — cmd 3=F_GETFL, 4=F_SETFL.
+pub const LWIP_FCNTL: usize = 0x0660_0893;
+
+/// `int lwip_ioctl(int s, u32 cmd, void *argp)` — FIONBIO = 0x8004667E.
+pub const LWIP_IOCTL: usize = 0x065F_F7E3;
+
+/// `int lwip_setsockopt(int s, int level, int optname, const void *optval,
+///                      socklen_t optlen)`.
+pub const LWIP_SETSOCKOPT: usize = 0x0660_0345;
+
+/// `int lwip_getsockopt(int s, int level, int optname, void *optval,
+///                      socklen_t *optlen)`.
+pub const LWIP_GETSOCKOPT: usize = 0x065F_F2E7;
+
+/// `int lwip_getaddrinfo(const char *node, const char *service,
+///                       const struct addrinfo *hints, struct addrinfo **res)`.
+pub const LWIP_GETADDRINFO: usize = 0x0664_F901;
+
+/// `int lwip_getaddrinfo_with_pcid(..., struct addrinfo **res, u8 pcid)` —
+/// `pcid` is 1-based (`netif_find_by_pcid(pcid - 1)`).
+pub const LWIP_GETADDRINFO_WITH_PCID: usize = 0x0664_F911;
+
+/// `void lwip_freeaddrinfo(struct addrinfo *ai)`.
+pub const LWIP_FREEADDRINFO: usize = 0x0664_EF2F;
+
+/// `int lwip_getTcpState(int s)` — lwIP `tcp_state` (4 = ESTABLISHED) or -1.
+pub const LWIP_GETTCPSTATE: usize = 0x0660_0979;
+
+/// `struct netif *netif_get_default_nw(void)` — default netif or NULL.
+pub const NETIF_GET_DEFAULT_NW: usize = 0x06AC_B0A7;
+
+// ---------------------------------------------------------------------------
 // RAM flags / magic words
 // ---------------------------------------------------------------------------
 

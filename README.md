@@ -5,14 +5,15 @@ EC200A（ASR1803S，ARMv7-R）应用侧纯 Rust 固件工程：从 OSLO 交接�
 `no_std + alloc` 基础（heap 区地址 API、nested-safe `critical-section`、可选 ThreadX 后端
 embassy 运行时），分配器只允许出现在应用层。
 
-三个应用（都输出单层 ZIP 刷机包，`tools/build.ps1 -App <name>`）：
+四个应用（都输出单层 ZIP 刷机包，`tools/build.ps1 -App <name>`）：
 
 * **`apps/bringup`** — 纯轮询 bring-up：REPL（USB port 3）每秒 `pure rust alive #<n>`；
   收到 `BOOT` → 写 `0x07C7F048 = 0x444B4E4F` → 清 cache → `ql_power_reset()` →
   打印 `DL magic set, reset to download` 并切换出下载口；无 alloc、无 embassy。
   **真机验证**（2,080 B raw / 1,262 B app.bin 的构建）：心跳递增、`BOOT` 进下载、版本防呆
-  （底座不符时不建任务/不复位，OSLO/AT 存活）。当前构建 raw 2,240 B / app.bin 1,280 B（`ec200a-sys`
-  全部 29 个 FFI stub 都在镜像内，业务代码仍只引用原 13 个；行为代码未变），静态校验 32/32。
+  （底座不符时不建任务/不复位，OSLO/AT 存活）。当前构建 raw 2,532 B / app.bin 1,411 B（`ec200a-sys`
+  共 58 个 FFI 声明，链接期只保留业务代码实际引用的子集：bringup 仍只引用 13 个；行为代码未变），
+  静态校验 32/32。
 * **`apps/embassy_demo`** — `no_std + alloc` + embassy：应用层 `#[global_allocator]`
   `embedded_alloc::LlffHeap` 取自 `ec200a_rt::heap_region()`；ThreadX 信号量唤醒的
   `embassy_executor` + 以 `ql_rtos_get_systicks()`（ThreadX 5 ms tick）为基准的 `embassy_time_driver`；两个并发任务——
@@ -20,13 +21,24 @@ embassy 运行时），分配器只允许出现在应用层。
   heap used/free），(b) 异步轮询 port 3 RX：`PING`→`PONG`、`MEM`→堆统计、`BOOT`→软进下载。
   **真机验证通过**（`96d69b2` 构建：raw 13,016 B / heap 1,296,880 B，`MEM` 输出
   `start=0x07333610 end=0x07470000 total=1296880`）：1000 ms 节拍精准、动态分配无泄漏、1.24 MiB 堆健康。
-  当前构建复用 `ec200a-os` 后 raw 13,232 B / heap 1,296,656 B（`MEM` 预期
-  `start=0x073336F0 end=0x07470000 total=1296656`），静态校验 40/40，待再次上机复核。
+  当前构建复用 `ec200a-os` 后 raw 13,656 B / heap 1,296,224 B（`MEM` 预期
+  `start=0x073338A0 end=0x07470000 total=1296224`），静态校验 41/41，待再次上机复核。
 * **`apps/os_demo`** — 零分配 OS 原语验证：`ec200a-os` 的 `Mutex<u32>`/`Queue<u32>`/`Task`/`block_on`；
   后台 ThreadX 线程与主线程并发争抢 mutex 累加并经 value-copy 队列传递；后台线程
   `block_on(Timer::after_millis(200))` 验证跨线程 `block_on`；主线程 embassy 执行器每秒打印
   `os stats: mutex_val=.. queue_rx=.. block_on_cnt=..`，保留 `PING`/`STATS`/`BOOT` 命令。
-  无 `#[global_allocator]`、无 `alloc`。**尚未上真机**（静态校验见 `dist/os_demo/check.txt`）。
+  无 `#[global_allocator]`、无 `alloc`。**真机验证通过**（并发统计与后台 `block_on(Timer)` 正常）；
+  当前构建 raw 8,608 B / app.bin 4,345 B，静态校验 35/35。
+* **`apps/net_demo`** — 4G 联网 + lwIP 同步/异步共存验证（零分配、无 `alloc`）：上电在 port 3 打印
+  SIM 状态 → 用 `ql_nw_wait_register(10, 2)` 循环等待双域驻网成功 → 读默认 APN（空则空串交给网络分配）
+  → 显式 `ql_start_data_call(sim=1, IPv4, apn, "", "", 0)` 激活 PDP → 打印分配的 IPv4 与主备 DNS；
+  之后主线程 embassy 执行器运行心跳（每秒 `net alive #<n> ...`）与 shell：`PING`→`PONG`、`STATUS`
+  （实时 SIM/驻网/IP/DNS/计数）、`DNS [host]`（后台 ThreadX worker 线程解析，默认 `example.com`）、
+  `SYNC [host]`（后台 ThreadX 线程用阻塞 `sync::TcpStream` 发 `HTTP/1.0 GET /` 打印响应首行）、
+  `ASYNC [host]`（embassy 任务用 `AsyncTcpStream`（非阻塞 connect + slot/reactor 唤醒）发同一请求，
+  期间心跳继续）、`DIAL`（worker 重试拨号）、`BOOT`→软进下载。零分配（无 `#[global_allocator]`/`alloc`：
+  固定 8 个 async 槽 + 静态单任务槽 + 栈上缓冲区）。当前构建 raw 28,708 B / app.bin 13,093 B /
+  heap 1,280,072 B，静态校验 34/34。**尚未上真机**（4G/lwIP 为纯静态核对）。
 
 ## 工具链
 
@@ -41,7 +53,7 @@ embassy 运行时），分配器只允许出现在应用层。
 ```powershell
 # 前置：rust target armv7r-none-eabi、llvm-objcopy、python(带 capstone+lzma)、
 #       vendor/ 下放好 BETA0001 布局参考包 + BETA0002 源包（`vendor/QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip`、`vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip`；说明见该目录 `README.md`）
-pwsh -File tools/build.ps1 -App bringup        # 或 -App embassy_demo / -App os_demo
+pwsh -File tools/build.ps1 -App bringup        # 或 -App embassy_demo / -App os_demo / -App net_demo
 ```
 
 产物在 `dist/<App>/`（`bringup` / `embassy_demo` 同名模式）：
@@ -58,8 +70,8 @@ pwsh -File tools/build.ps1 -App bringup        # 或 -App embassy_demo / -App os
 ## 结构
 
 ```
-crates/ec200a-sys/    OSLO 固定地址 + extern "C" FFI（绝对地址 stub：UART/RTOS/信号量/时钟/复位/cache）
-                      + 动态 resolver 封装（ql_sym_lookup）+ 诊断保留区 0x07C7F100
+crates/ec200a-sys/    OSLO 固定地址 + extern "C" FFI（绝对地址 stub：UART/RTOS/信号量/mutex/queue/flag/
+                      SIM/驻网/拨号/lwIP/时钟/复位/cache）+ 动态 resolver（ql_sym_lookup）+ 诊断区 0x07C7F100
 crates/ec200a-rt/     link.ld（基址 0x07330000，RAM_END 0x07470000，导出 __heap_start/__heap_end）、
                       APP 头 3 指针、entry0/4/8、.bss 清零、版本防呆（0x06B51BBC / 0x06ACB071）、
                       panic_handler、heap_region()、critical-section（CPSR 保存/恢复）、
@@ -67,15 +79,24 @@ crates/ec200a-rt/     link.ld（基址 0x07330000，RAM_END 0x07470000，导出 
                       信号量/时间基/任务睡眠复用 ec200a-os）
 crates/ec200a-os/    零分配 OS 原语（仅依赖 ec200a-sys）：Semaphore / Mutex<T>+Guard / Queue<T: Copy> /
                       Task / block_on（局部 Semaphore + RawWaker）；ThreadX/ql_rtos_* 安全封装
+crates/ec200a-net/    4G 蜂窝管理 + lwIP Socket（零分配，仅 ec200a-sys/ec200a-os/embedded-io，
+                      可选 embassy → embedded-io-async + embassy-time）：
+                      cellular（Modem/DataCall：SIM/驻网/显式 PDP/IPv4/DNS/wait_register）、
+                      sync（TcpStream/embedded-io Read+Write/UdpSocket/resolve_v4）、
+                      async_io（8 槽 + net_reactor ThreadX 线程 + O_NONBLOCK select；
+                      AsyncTcpStream/embedded-io-async Read+Write/AsyncUdpSocket）；
+                      全局 lwIP 锁（ec200a-os::Mutex）+ 20 ms select 分片保证同步/异步共存
 crates/ec200a-hal/    USB port 3（TX 门控 0x06B32F54 + open/write/read）、软进下载（仍无 alloc）
 apps/bringup/         bring-up 应用（心跳 + BOOT 检测；无 alloc、无 embassy）
 apps/embassy_demo/    embassy 应用（global_allocator + 2 个 async 任务：心跳/命令 shell）
 apps/os_demo/         零分配 OS 原语验证（后台 ThreadX 线程 mutex/queue 生产者 + block_on(Timer)；
                       embassy 主线程每秒打印并发统计；PING/STATS/BOOT）
+apps/net_demo/        零分配 4G/lwIP 验证（SIM→驻网→显式拨号→IP/DNS；PING/STATUS/DNS/SYNC/ASYNC/DIAL/BOOT；
+                      后台 ThreadX 同步 worker + 主线程 embassy 心跳 + async reactor）
 tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 --app 专属断言）/
                       pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）
-docs/                 memory_map.md / boot_abi.md / usb_port3.md / oslo_exports.md / oslo_exports.csv /
-                      ql_symbols.csv
+docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / oslo_exports.md /
+                      oslo_exports.csv / ql_symbols.csv
 vendor/               BETA0001 布局参考包 + BETA0002 源包（gitignore，本地必备）
 dist/                 构建产物（gitignore）
 ```
@@ -90,7 +111,8 @@ dist/                 构建产物（gitignore）
 * [`docs/usb_port3.md`](docs/usb_port3.md) — port 3 初始化、TX 门控、错误码、诊断块
 * [`docs/net_abi.md`](docs/net_abi.md) — 4G 驻网/PDP 激活责任 + lwIP 最小闭环：函数清单/精确签名/
   结构体布局（`sockaddr_in`、`ql_data_call_info_s`、`addrinfo`、`fd_set`/`timeval`、`O_NONBLOCK`、
-  `lwip_select`）与调用序列（只读调研，下一轮实现依据）
+  `lwip_select`）、`ql_nw_wait_register` 与驻网判据（`out[0]`/`out[24]` ∈ {1,5}）、`sim_id` 1..8、
+  fd 0..127 与 fd_set 下标、非阻塞 connect 完成判据、调用序列与未知项（`ec200a-net`/`net_demo` 的 ABI 依据）
 * [`docs/oslo_exports.md`](docs/oslo_exports.md) + [`docs/oslo_exports.csv`](docs/oslo_exports.csv) —
   OSLO 导出表（474 静态项 + 1 预置项；439 项哈希核对恢复，35 项未恢复）与可用接口（网络/4G、
   外设、Flash/FS、RTOS、低功耗）及动态 resolver 用法
