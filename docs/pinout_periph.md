@@ -1,7 +1,8 @@
 # EC200A-CNHA 外设引脚与底层编号对照
 
 > **状态**：GPIO/ExtInt、UART、SPI、I2C 已落盘为 FFI（`crates/ec200a-sys/src/addr.rs` + `ffi.rs`）
-> 与 HAL（`ec200a_hal` 的 `periph` feature：`gpio`/`uart`/`spi`/`i2c`），并由 `apps/periph_demo` 验证。
+> 与 HAL（`ec200a_hal` 的 `periph` feature：`gpio`/`uart`/`spi`/`i2c`）；当前另有
+> `Peripherals`/`Peri` 强类型所有权与 `Blocking`/`Async` 双模式驱动，并由 `apps/periph_demo` 验证。
 > 固件底座 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905`；
 > 物理脚以 Quectel QuecPython 官方 Pin 页 `EC200A/UC200A` 表为准，并用手册 Table 6 的专用外设脚、
 > 本机 `app.dec` 的 GPIO 映射表与 OSLO 反汇编交叉核对。分级：**[核]** = 反编译/字节 dump/官方文档原文直接确认；
@@ -147,8 +148,14 @@ QuecPython Pin 页 `#label_pinmap` 按模组分表：`EC200A/UC200A` 列 **30 �
   `ql_eint_enable_wakeup(pin, trigger)`（`trigger = mode+1`，1=上升/2=下降/3=双沿）；`read_level()`→`ql_gpio_get_level`；`read_count(is_reset)` 返回
   `(上升计数, 下降计数)`（`0x73EB064+8*gpio`、`0x73EB068+8*gpio`）；`count_reset()` 清零；`line()` 返回 `gpio` [核]。
 - **中断路径差异**：app 对 **除 `GPIO27`（芯片 37）外的所有 GPIO** 走 `ql_eint_enable_wakeup` + `gpio_wu_irq`
-  回调；只有 `GPIO27` 走普通 `ql_eint_enable` + `gpio_irq`。回调经消息队列异步执行（[推]）。
-  直接用 OSLO FFI 时可用 `ql_eint_register(pin,trigger,pull,cb1,cb2)`，`trigger` 用 1/2/3 [核]/[推]。
+  回调；只有 `GPIO27` 走普通 `ql_eint_enable` + `gpio_irq`。
+- **回调上下文（IDA 复核）**：`ql_eint_register` 的两个回调均为无参 `void cb(void)`，用户函数注册为 per-pin
+  HISR entry，由硬向量激活，仍在 ISR/HISR 上下文，不是普通任务；没有 pin/level 参数，pin 必须由固定
+  trampoline 保存 [核]。
+- **一次触发后的屏蔽（IDA 复核）**：普通路径硬 ISR 清 `GPIOReg+0xA8` 与有效 flag，激活 HISR 后不恢复；
+  wakeup 路径同样会屏蔽。重复触发必须重新 `ql_eint_enable` / `ql_eint_enable_wakeup`，不必重新 register [核]。
+- `ql_eint_register` 初次配置已做边沿使能；HAL 的 `ExtiInput` 在每个 wait 完成/取消时 disable+unregister，
+  下一次 wait 再 arm，符合该一次性契约 [核]。
 
 ### 2.2 QuecPython GPIO → 芯片 GPIO 完整映射（47 项）
 
@@ -270,6 +277,16 @@ OSLO 内部另有 28 B/端口配置（`0x6C03C1C+28*port`：`+4` baud、`+8` dat
 
 **行为**：`ql_uart_write`/`read` 非阻塞（4 KB TX/RX 环 + 硬件任务/ISR）；`ql_uart_open` 分配 4 KB 环；
 `ql_uart_close` 不释放其它端口。UART0 调试日志与 `printf` 共用 `0xD4017000` [核]。
+
+**回调契约（IDA/raw 复核）**：
+- 旧 `ql_uart_register_cb` 的精确回调是 `void cb(u32 port, u32 *readable_len)`，不是无参，也不是
+  `(ind_type, port, size)`；R0=port，R1 指向 RX 任务栈上的 `u32 readable_len`，返回后不得保留该指针 [核]。
+- 回调运行于 **`QlUARTRx` ThreadX 任务**，不是硬 ISR。底层先把字节写入 RX 环，`readable_len != 0`
+  且已注册回调时投递 type=1/port/len 消息，任务再分发；`_ex` 才是另一 ABI：`(port, len按值, ctx)` [核]。
+- port1/2/3 共用事件生产者、RX 任务和消息语义；USB 路径确实以 port 3 调同一生产者，故 port3
+  静态回调路径完整可用。HAL 的异步 RX 只 latch 通知，实际 `ql_uart_read` 在执行器上下文执行 [核]。
+- `ql_uart_register_tx_cb` 是另一个入口；本轮异步 TX 不依赖它，队列满时用 Timer 让出，不声称有
+  硬件 TX 完成回调 [核]/[推]。
 
 ### 3.3 SPI
 

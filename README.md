@@ -42,15 +42,17 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   固定 8 个 async 槽 + 静态单任务槽 + 栈上缓冲区）。当前构建 raw 29,164 B / app.bin 13,319 B /
   heap 1,279,616 B，静态校验 34/34。**真机验证**：4G 驻网与显式 PDP 拨号已实测成功（分配
   `ip=198.51.100.11`（已脱敏））；`DNS`/`SYNC`/`ASYNC` 等其余命令待逐项真机记录。
-* **`apps/periph_demo`** — 片上外设 / 文件系统 / 低功耗验证（`ec200a_hal` 的 `gpio`/`uart`/`spi`/`i2c`/
-  `fs`/`pm`，feature `periph`；零分配、无 `alloc`）：port 3 shell + 3 s 心跳。**上电只开 REPL 口，
-  不驱动任何外部引脚**，全部测试仅在用户输入命令时执行：`GPIO`（GPIO28 输出 → GPIO29 输入电平回读 +
-  5 次上升沿 `ExtiPin` 计数）、`UART1`（115200 8N1 校验帧回环）、`SPI0`（mode0 最低速 812.5 kHz，
-  16 字节全双工比对）、`I2C [addr]`（扫描 `0x08..0x77` 或读指定地址 1 字节，打印 ACK/错误码）、
+* **`apps/periph_demo`** — 强类型 / 异步片上外设、文件系统与低功耗验证（`Peripherals::take` +
+  `reborrow`；`ec200a_hal` 的 `gpio`/`uart`/`spi`/`i2c`/`fs`/`pm`；零分配、无 `alloc`）：port 3 shell +
+  3 s 心跳。**上电只开 REPL 口，不驱动任何外部引脚**，全部测试仅在用户输入命令时执行：
+  `GPIO`（`Output` 驱动 GPIO28，`ExtiInput::wait_for_rising/falling_edge` 异步监听 GPIO29）、
+  `UART1`（异步 115200 8N1 回环）、`SPI0`（异步 mode0 812.5 kHz，16 字节全双工比对）、
+  `I2C [addr]`（异步扫描 `0x08..0x77` 或读指定地址 1 字节，打印 ACK/错误码）、
   `FS`（写测试文件 → 读回校验 → `write_atomic` 原子替换 → 清理）、`FS_KEEP`/`FS_READ`（跨重启保留）、
   `PM`（`autosleep_enable` + `SleepLock` 创建/释放 + `ql_usb_get_connect_state`）、`PING`、`BOOT`。
-  环回需 1 kΩ 短接：脚 1↔2（GPIO28→29）、63↔66（UART1 TX/RX）、38↔39（SPI0 MOSI/MISO）；
-  I2C 41/42 需外部 1.8 V 上拉。当前构建 raw 18,940 B / app.bin 8,464 B，静态校验 36/36。
+  所有异步外设等待均带超时，心跳独立运行。环回需 1 kΩ 短接：脚 1↔2（GPIO28→29）、63↔66
+  （UART1 TX/RX）、38↔39（SPI0 MOSI/MISO）；I2C 41/42 需外部 1.8 V 上拉。
+  当前构建静态校验 36/36；真机结果待按命令逐项记录。
 
 ## 工具链
 
@@ -102,13 +104,18 @@ crates/ec200a-hal/    只依赖 ec200a-sys（feature 默认全关，不拖累 br
                           embedded-io-async Read+Write/AsyncUdpSocket）；
                         全局 lwIP 锁（crate::os::Mutex）+ 20 ms select 分片保证同步/异步共存；
                       periph（feature `periph`，启用 embedded-hal v1.0 + embedded-io）— 片上外设/文件/低功耗：
-                        gpio（强类型 PinId：30 个有效脚，QPY 编号/物理脚→芯片 GPIO 静态查表；
-                          Output/Input：OutputPin/InputPin；ExtiPin ISR 只做 AtomicU32 计数）、
-                        uart（Uart1/Uart2，8N1 + DCB；Uart0 调试口禁止打开；embedded-io Read+Write）、
-                        spi（Spi0→ql port0 / Spi1→ql port2；SpiBus<u8>）、
-                        i2c（I2c0 固定 ql port0，需外部 1.8 V 上拉；I2c<SevenBitAddress>）、
-                        fs（File Drop 自动 ql_fclose + write_atomic 原子替换；不碰裸 Flash）、
-                        pm（autosleep_enable + RAII SleepLock + USB 连接状态）
+                        peripherals（Peripherals::take 单例 + Peri<'d,T>/reborrow；30 个 ZST 引脚与
+                          UART/SPI/I2C 关联引脚类型约束，禁止同时复用）、
+                        gpio（Output/Input/Flex；ExtiInput 静态 AtomicWaker 等待边沿；HISR 无参回调
+                          只计数+wake，wait 完成/取消自动 disable+unregister）、
+                        uart（Uart::new_blocking/new_async + split；Uart1/Uart2；异步 RX 使用
+                          ql_uart_register_cb 的 (port,&len) 回调；最后一个半句柄 Drop 才 close）、
+                        spi（Spi0→ql port0 / Spi1→ql port2；Blocking/Async SpiBus）、
+                        i2c（I2c0 固定 ql port0，需外部 1.8 V 上拉；Blocking/Async I2c）、
+                        worker（periph+embassy：单一静态 job + ThreadX 卸载线程，prio 101；
+                          空闲只 Semaphore::wait_forever，静态 256 B 分片缓冲，支持取消）、
+                        fs（Fs 服务令牌 + File Drop 自动 ql_fclose + write_atomic；不碰裸 Flash）、
+                        pm（Pm 服务令牌 + autosleep_enable + RAII SleepLock + USB 状态）
 apps/bringup/         bring-up 应用（心跳 + BOOT 检测；无 alloc、无 embassy）
 apps/embassy_demo/    embassy 应用（global_allocator + 2 个 async 任务：心跳/命令 shell）
 apps/os_demo/         零分配 OS 原语验证（后台 ThreadX 线程 mutex/queue 生产者 + block_on(Timer)；

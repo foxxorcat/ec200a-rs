@@ -7,12 +7,14 @@
 //! * [`os`]       — zero-allocation OS primitives (`Semaphore`, `Mutex`,
 //!                  `Queue`, `Task`, `block_on`, `systicks`) over OSLO's
 //!                  ThreadX / `ql_rtos_*` exports.
+//! * [`peripherals`] — singleton `Peripherals` + `Peri<'d, T>` ownership tokens
+//!                  (30 typed pins, UART/SPI/I2C pin-consumption constraints).
 //! * [`gpio`], [`uart`], [`spi`], [`i2c`], [`fs`], [`pm`] (feature `periph`) —
-//!                  on-chip peripherals, file access and low-power votes over
-//!                  the `ql_gpio_*` / `ql_eint_*` / `ql_uart_*` / `ql_spi_*` /
-//!                  `ql_i2c_*` / `ql_fopen` family / `ql_sleep_flags_*`
-//!                  exports; `embedded-hal` v1.0 + `embedded-io` traits,
-//!                  still zero-alloc.
+//!                  typed blocking drivers; with feature `embassy`, async
+//!                  GPIO/EXTI, UART, SPI and I2C use HISR callbacks or the
+//!                  single semaphore-driven offload worker (priority 101).
+//!                  `embedded-hal` v1.0 + `embedded-io` traits and their async
+//!                  counterparts, still zero-alloc.
 //! * [`net`] (feature `net`) — EC200A cellular management (`Modem`/`DataCall`,
 //!                  SIM/registration/PDP/IPv4+DNS) and lwIP sockets (blocking
 //!                  [`net::sync`] +, with feature `embassy`,
@@ -38,6 +40,10 @@ pub mod net;
 pub mod os;
 #[cfg(feature = "periph")]
 pub mod periph;
+#[cfg(feature = "periph")]
+pub mod peripherals;
+#[cfg(all(feature = "periph", feature = "embassy"))]
+pub(crate) mod worker;
 #[cfg(feature = "periph")]
 pub mod pm;
 pub mod port3;

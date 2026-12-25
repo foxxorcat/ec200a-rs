@@ -55,8 +55,9 @@ use super::sync::DEFAULT_CONNECT_TIMEOUT_MS;
 pub const MAX_SLOTS: usize = 8;
 /// Reactor ThreadX thread stack size (bytes).
 const REACTOR_STACK: u32 = 0x3000;
-/// Reactor thread priority (same level as the main application task).
-const REACTOR_PRIO: u32 = 100;
+/// Reactor thread priority.  `rust_main` runs at 100; 101 is deliberately
+/// lower so a continuously-ready socket cannot starve the main executor.
+const REACTOR_PRIO: u32 = 101;
 /// OS sleep when no slot is armed (10 ms).
 const REACTOR_IDLE_MS: u32 = 10;
 /// `lwip_select` polling window while slots are armed (20 ms).

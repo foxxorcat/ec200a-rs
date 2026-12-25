@@ -3,6 +3,13 @@
 
 use core::fmt;
 
+/// Synchronous driver mode (zero-cost direct FFI calls).
+#[derive(Copy, Clone, Default, Debug)]
+pub struct Blocking;
+/// Embassy asynchronous driver mode (interrupt/worker driven, zero alloc).
+#[derive(Copy, Clone, Default, Debug)]
+pub struct Async;
+
 /// Raw OSLO return code from a `ql_*` peripheral export: `0` = success,
 /// negative = failure (some calls also return a positive count or state).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]

@@ -1,43 +1,52 @@
-//! I2C master on TWSI0 (`ql_i2c` port 0).
+//! Typed I2C0 master (ql port 0) with blocking and Embassy-async modes.
 //!
-//! SCL = pin 41, SDA = pin 42, open-drain: **external 1.8 V pull-ups are
-//! required** (2.2–4.7 kΩ to 1.8 V; the manual suggests 4.7 kΩ × 2).  Port 1
-//! (TWSI1) is not bonded out on EC200A-CNHA.  There is **no** OSLO
-//! `ql_i2c_release` export.
-//!
-//! `I2c0` has inherent `read` / `write` / `write_read` / `probe` methods and
-//! implements `embedded-hal` v1.0 `I2c<SevenBitAddress>`.
+//! SCL is dedicated module pin 41; SDA is Gpio35/module pin 42 and is consumed
+//! by the constructor.  Both are open-drain and require external 1.8 V
+//! pull-ups (2.2–4.7 kΩ).  There is no OSLO `ql_i2c_release` export.
+
+use core::marker::PhantomData;
 
 use ec200a_sys::ffi;
 
-pub use crate::periph::Error;
+use crate::peripherals::{I2cToken, Peri};
+use crate::periph::{Async, Blocking, Error};
 
 /// Bus speed.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 #[repr(u32)]
 pub enum I2cMode {
-    /// Standard mode (`0`).
     Standard = 0,
-    /// Fast mode (`1`).
     Fast = 1,
 }
 
-/// The single bonded-out I2C master (`ql_i2c` port 0).
-pub struct I2c0 {
-    _private: (),
+/// The single bonded-out I2C master, parameterized by mode and lifetime.
+pub struct I2c0<'d, M> {
+    _mode: PhantomData<M>,
+    _lifetime: PhantomData<&'d mut ()>,
 }
 
-impl I2c0 {
-    /// Initialise TWSI0 in `mode`.
-    pub fn new(mode: I2cMode) -> Result<Self, Error> {
-        let rc = unsafe { ffi::ql_i2c_init(0, mode as u32) };
-        Error::check(rc)?;
-        Ok(Self { _private: () })
+impl<'d, M> I2c0<'d, M> {
+    #[inline(always)]
+    pub fn port(&self) -> u32 {
+        0
+    }
+}
+
+impl<'d> I2c0<'d, Blocking> {
+    pub fn new_blocking<T: I2cToken>(
+        _token: Peri<'d, T>,
+        _sda: Peri<'d, T::Sda>,
+        mode: I2cMode,
+    ) -> Result<Self, Error> {
+        Error::check(unsafe { ffi::ql_i2c_init(T::PORT, mode as u32) })?;
+        Ok(Self {
+            _mode: PhantomData,
+            _lifetime: PhantomData,
+        })
     }
 
-    /// Write `data` to `addr` (7-bit).
     pub fn write(&mut self, addr: u8, data: &[u8]) -> Result<(), Error> {
-        let rc = unsafe {
+        Error::check(unsafe {
             ffi::ql_i2c_write_ext(
                 0,
                 addr as u32,
@@ -46,13 +55,11 @@ impl I2c0 {
                 data.as_ptr(),
                 data.len() as u32,
             )
-        };
-        Error::check(rc)
+        })
     }
 
-    /// Read into `buf` from `addr` (7-bit).
     pub fn read(&mut self, addr: u8, buf: &mut [u8]) -> Result<(), Error> {
-        let rc = unsafe {
+        Error::check(unsafe {
             ffi::ql_i2c_read_ext_delay(
                 0,
                 addr as u32,
@@ -62,13 +69,11 @@ impl I2c0 {
                 buf.len() as u32,
                 0,
             )
-        };
-        Error::check(rc)
+        })
     }
 
-    /// Write `wr`, then read into `rd` from `addr` (7-bit).
     pub fn write_read(&mut self, addr: u8, wr: &[u8], rd: &mut [u8]) -> Result<(), Error> {
-        let rc = unsafe {
+        Error::check(unsafe {
             ffi::ql_i2c_read_ext_delay(
                 0,
                 addr as u32,
@@ -78,22 +83,35 @@ impl I2c0 {
                 rd.len() as u32,
                 0,
             )
-        };
-        Error::check(rc)
+        })
     }
 
-    /// Probe `addr` (7-bit) with a 1-byte read; `true` when the device ACKs.
+    /// Probe a 7-bit address with a one-byte read.
     pub fn probe(&mut self, addr: u8) -> bool {
         let mut b = [0u8; 1];
         self.read(addr, &mut b).is_ok()
     }
 }
 
-impl embedded_hal::i2c::ErrorType for I2c0 {
+impl<'d> I2c0<'d, Async> {
+    pub fn new_async<T: I2cToken>(
+        _token: Peri<'d, T>,
+        _sda: Peri<'d, T::Sda>,
+        mode: I2cMode,
+    ) -> Result<Self, Error> {
+        Error::check(unsafe { ffi::ql_i2c_init(T::PORT, mode as u32) })?;
+        Ok(Self {
+            _mode: PhantomData,
+            _lifetime: PhantomData,
+        })
+    }
+}
+
+impl<'d> embedded_hal::i2c::ErrorType for I2c0<'d, Blocking> {
     type Error = Error;
 }
 
-impl embedded_hal::i2c::I2c<embedded_hal::i2c::SevenBitAddress> for I2c0 {
+impl<'d> embedded_hal::i2c::I2c<embedded_hal::i2c::SevenBitAddress> for I2c0<'d, Blocking> {
     fn read(&mut self, address: u8, read: &mut [u8]) -> Result<(), Error> {
         I2c0::read(self, address, read)
     }
@@ -116,8 +134,6 @@ impl embedded_hal::i2c::I2c<embedded_hal::i2c::SevenBitAddress> for I2c0 {
             let (head, tail) = operations.split_at_mut(i + 1);
             match &mut head[i] {
                 embedded_hal::i2c::Operation::Write(w) => {
-                    // A Write immediately followed by a Read is one combined
-                    // "command + read" transfer.
                     if let Some(embedded_hal::i2c::Operation::Read(r)) = tail.first_mut() {
                         I2c0::write_read(self, address, w, r)?;
                         i += 2;
@@ -125,8 +141,54 @@ impl embedded_hal::i2c::I2c<embedded_hal::i2c::SevenBitAddress> for I2c0 {
                     }
                     I2c0::write(self, address, w)?;
                 }
-                embedded_hal::i2c::Operation::Read(r) => {
-                    I2c0::read(self, address, r)?;
+                embedded_hal::i2c::Operation::Read(r) => I2c0::read(self, address, r)?,
+            }
+            i += 1;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "embassy")]
+impl<'d> embedded_hal_async::i2c::ErrorType for I2c0<'d, Async> {
+    type Error = Error;
+}
+
+#[cfg(feature = "embassy")]
+impl<'d> embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>
+    for I2c0<'d, Async>
+{
+    async fn read(&mut self, address: u8, read: &mut [u8]) -> Result<(), Error> {
+        crate::worker::i2c_read(0, address, read).await
+    }
+
+    async fn write(&mut self, address: u8, write: &[u8]) -> Result<(), Error> {
+        crate::worker::i2c_write(0, address, write).await
+    }
+
+    async fn write_read(&mut self, address: u8, write: &[u8], read: &mut [u8]) -> Result<(), Error> {
+        crate::worker::i2c_write_read(0, address, write, read).await
+    }
+
+    async fn transaction(
+        &mut self,
+        address: u8,
+        operations: &mut [embedded_hal_async::i2c::Operation<'_>],
+    ) -> Result<(), Error> {
+        let mut i = 0usize;
+        while i < operations.len() {
+            let (head, tail) = operations.split_at_mut(i + 1);
+            match &mut head[i] {
+                embedded_hal_async::i2c::Operation::Write(w) => {
+                    if let Some(embedded_hal_async::i2c::Operation::Read(r)) = tail.first_mut() {
+                        crate::worker::i2c_write_read(0, address, w, r).await?;
+                        i += 2;
+                        continue;
+                    }
+                    crate::worker::i2c_write(0, address, w).await?;
+                }
+                embedded_hal_async::i2c::Operation::Read(r) => {
+                    crate::worker::i2c_read(0, address, r).await?;
                 }
             }
             i += 1;

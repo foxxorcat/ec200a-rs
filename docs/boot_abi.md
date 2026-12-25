@@ -313,12 +313,15 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   `block_on(Timer)` 每次后台阻塞 200 ms（主线程与后台线程互相争抢 `Mutex<u32>` 的锁）；`PING`→`PONG`、`STATS`→立即打印、
   `BOOT`→下载。后台线程优先级 100（与主任务同级）、栈 `0x2000`。
 
-* `net_demo` **真机验证**：4G 驻网与显式 PDP 拨号已实测成功（分配 `ip=198.51.100.11`）；`DNS`/`SYNC`/`ASYNC`
-  等其余命令待逐项真机记录（当前构建静态校验 34/34、raw 29,164 B / app.bin 13,319 B / heap 1,279,616 B）。上机序列：
+* `net_demo` **真机验证**：4G 驻网与显式 PDP 拨号成功（分配 `ip=198.51.100.11`）；`DNS example.com`
+  645 ms、`SYNC example.com` 1350 ms、`ASYNC example.com` 640 ms 均返回 HTTP 200 OK。
+  在 `0a23218` 构建上，`ASYNC` 的 `[async] 7:recv` 期间 `net alive` 心跳持续输出、`reactor` 计数稳定递增，
+  证明 async socket 等待不再阻塞 Embassy 主执行器。上机序列：
   `net demo: boot` → `net: sim status=<0..20>` →（每次尝试打印）`net: reg_a=<stat> reg_b=<stat> registered=<0/1>` →
   `net: registered` → `net: dial apn="..."` 或 `net: dial apn="" (empty -> network/default)` →
   `net: dial ok ip=<v4> dns1=<v4> dns2=<v4>` → `net: shell ready (PING STATUS DNS [host] SYNC [host] ASYNC [host] DIAL BOOT)`，
-  之后每秒 `net alive #<n> online=1 dns=<n> sync=<n> async=<n>`。命令：
+  之后每秒 `net alive #<n> online=1 dns=<n> sync=<n> async=<n> reactor=<n>`。`net_reactor` 的
+  ThreadX 优先级为 101（低于 `rust_main` 的 100），并在每轮 select 后睡眠 5 ms。命令：
   `PING`→`PONG`；`STATUS`→`net status: sim=.. reg_a=.. reg_b=.. reg=.. online=.. ip=.. dns1=.. dns2=.. dns_n=.. sync_n=.. async_n=..`；
   `DNS [host]`→`dns <host> -> <v4> ms=<n>`（默认 `example.com`，解析在后台 ThreadX 线程 `net_bg`）；
   `SYNC [host]`→`sync <host> ip=<v4> ms=<n> resp="HTTP/1.0 200 OK"`（阻塞 socket + `lwip_select` 分片）；

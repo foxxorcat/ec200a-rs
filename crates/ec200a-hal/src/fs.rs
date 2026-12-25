@@ -191,3 +191,44 @@ pub fn write_atomic(path: &str, tmp_path: &str, data: &[u8]) -> Result<(), Error
         }
     }
 }
+
+/// Owned file-system service token.  Files remain independent RAII handles;
+/// the token only proves which driver owner may use the file API.
+pub struct Fs<'d> {
+    token: crate::peripherals::Peri<'d, crate::peripherals::Fs>,
+}
+
+impl<'d> Fs<'d> {
+    pub fn new(token: crate::peripherals::Peri<'d, crate::peripherals::Fs>) -> Self {
+        Self { token }
+    }
+
+    /// Return the software ownership token (there is no OSLO FS deinit call).
+    pub fn release(self) -> crate::peripherals::Peri<'d, crate::peripherals::Fs> {
+        self.token
+    }
+
+    pub fn open(&self, path: &str, mode: OpenMode) -> Result<File, Error> {
+        File::open(path, mode)
+    }
+
+    pub fn stat(&self, path: &str) -> Result<Stat, Error> {
+        stat(path)
+    }
+
+    pub fn exists(&self, path: &str) -> bool {
+        exists(path)
+    }
+
+    pub fn remove(&self, path: &str) -> Result<(), Error> {
+        remove(path)
+    }
+
+    pub fn rename(&self, old: &str, new: &str) -> Result<(), Error> {
+        rename(old, new)
+    }
+
+    pub fn write_atomic(&self, path: &str, tmp_path: &str, data: &[u8]) -> Result<(), Error> {
+        write_atomic(path, tmp_path, data)
+    }
+}

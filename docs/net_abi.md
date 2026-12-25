@@ -24,7 +24,9 @@
 > `OSLO_THUMB_STUB` + 声明，含 `ql_nw_wait_register`）。
 >
 > 真机状态：`apps/net_demo` 的 4G 驻网与显式 PDP 拨号已实测成功（分配 `ip=198.51.100.11`）；
-> `DNS`/`SYNC`/`ASYNC` 等其余命令待逐项真机记录。以太网 RMII/低功耗/Flash 安全区另见 `docs/eth_pm_abi.md`。
+> `DNS example.com` 645 ms、`SYNC example.com` 1350 ms、`ASYNC example.com` 640 ms 均返回 HTTP 200 OK。
+> 在 `0a23218` 构建上，`[async] 7:recv` 期间 `net alive` 心跳持续输出、`reactor` 计数稳定递增。
+> 以太网 RMII/低功耗/Flash 安全区另见 `docs/eth_pm_abi.md`。
 
 ---
 
@@ -743,7 +745,8 @@ lwip_close(fd);
   全局锁只在单次 socket 调用或一个 20 ms `select` 切片内持有。`select_fds` 无有效 fd 时直接返回，
   **不会把 `maxfdp1==0` 传给 OSLO**；errno 在锁内读取。
 * reactor 每轮（包括超时、空结果和错误）在释放 lwIP 锁后显式 `Task::sleep_ms(5)`，避免同优先级
-  ThreadX 线程饿死 `rust_main`；`Waker::wake()` 在两把锁都释放后执行。
+  ThreadX 线程饿死 `rust_main`；当前优先级设为 **101**（低于 `rust_main` 的 100），进一步避免持续
+  ready 时压低主执行器调度；`Waker::wake()` 在两把锁都释放后执行。
 * `ASYNC` 域名解析仍通过 `net_bg` worker，`ASYNC <ip>` 直接跳过 DNS；命令增加 `[async] 1:parse` 至
   `[async] 8:done` 阶段日志，`net alive` 增加 `reactor=<u32>` 循环计数。修复后的固件尚未重新上板，
   需用这些标记复核 connect/send/recv 与心跳。

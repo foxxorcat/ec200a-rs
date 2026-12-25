@@ -69,3 +69,35 @@ pub fn usb_connected() -> bool {
 pub fn usb_connect_state() -> i32 {
     unsafe { ffi::ql_usb_get_connect_state() }
 }
+
+/// Owned power-management service token.  Sleep locks are independent RAII
+/// votes and can coexist with other PM operations.
+pub struct Pm<'d> {
+    token: crate::peripherals::Peri<'d, crate::peripherals::Pm>,
+}
+
+impl<'d> Pm<'d> {
+    pub fn new(token: crate::peripherals::Peri<'d, crate::peripherals::Pm>) -> Self {
+        Self { token }
+    }
+
+    pub fn release(self) -> crate::peripherals::Peri<'d, crate::peripherals::Pm> {
+        self.token
+    }
+
+    pub fn autosleep_enable(&self, enable: bool) -> Result<(), Error> {
+        autosleep_enable(enable)
+    }
+
+    pub fn sleep_lock(&self, key: u32) -> Result<SleepLock, Error> {
+        SleepLock::acquire(key)
+    }
+
+    pub fn usb_connected(&self) -> bool {
+        usb_connected()
+    }
+
+    pub fn usb_connect_state(&self) -> i32 {
+        usb_connect_state()
+    }
+}

@@ -67,14 +67,18 @@ crates/ec200a-hal/          硬件/OS/网络抽象（只依赖 ec200a-sys；feat
                               AsyncTcpStream/AsyncUdpSocket；
                             全局 lwIP 锁（crate::os::Mutex<()>）+ select 分片保证同步/异步共存；
                             periph（feature `periph`，并启用 embedded-hal v1.0 + embedded-io）— 片上外设/文件/低功耗：
-                              gpio（强类型 PinId：EC200A-CNHA 30 个有效脚，QPY 编号/物理脚 → 芯片 GPIO
-                                静态查表，禁止 0x80 无效项；Output/Input 实现 OutputPin/InputPin；
-                                ExtiPin 的 ISR 只做 AtomicU32 计数；GPIO5/chip123 需 ql_check_pin_net_mode）、
-                              uart（Uart1/Uart2，8N1 + DCB；Uart0 调试口禁止打开；embedded-io Read+Write）、
-                              spi（Spi0→ql port0 / Spi1→ql port2；SpiBus<u8>）、
-                              i2c（I2c0 固定 ql port0，需外部 1.8 V 上拉；I2c<SevenBitAddress>）、
-                              fs（File Drop 自动 ql_fclose + write_atomic 原子替换；只走文件 API，不碰裸 Flash）、
-                              pm（autosleep_enable + RAII SleepLock + USB 连接状态）
+                              peripherals（Peripherals::take 单例 + Peri<'d,T>/reborrow；30 个 ZST 引脚与
+                                Uart/Spi/I2c 关联引脚类型约束，禁止同时复用）、
+                              gpio（Output/Input/Flex；ExtiInput 用静态 AtomicWaker 等待边沿；
+                                HISR 无参回调只做计数+wake，wait 完成/取消自动 disable+unregister）、
+                              uart（Uart::new_blocking/new_async + split；Uart1/Uart2；异步 RX 使用
+                                ql_uart_register_cb 的 (port,&len) 回调；最后一个半句柄 Drop 才 close）、
+                              spi（Spi0→ql port0 / Spi1→ql port2；Blocking/Async SpiBus）、
+                              i2c（I2c0 固定 ql port0，需外部 1.8 V 上拉；Blocking/Async I2c）、
+                              worker（periph+embassy：单一静态 job + ThreadX 卸载线程，prio 101；
+                                空闲只 Semaphore::wait_forever，静态 256 B 分片缓冲，支持取消）、
+                              fs（Fs 服务令牌 + File Drop 自动 ql_fclose + write_atomic；不碰裸 Flash）、
+                              pm（Pm 服务令牌 + autosleep_enable + RAII SleepLock + USB 状态）
 apps/bringup/               bring-up 应用：每秒 "pure rust alive #<n>"，收到 "BOOT" 进下载（无 alloc/embassy）
 apps/embassy_demo/          no_std+alloc+embassy 示例：应用层 LlffHeap #[global_allocator]；
                             2 个 async 任务（1 s Timer 心跳 + 动态分配；PING/MEM/BOOT shell）
@@ -85,9 +89,10 @@ apps/net_demo/              零分配 4G/lwIP 验证（ec200a_hal::net）：SIM 
                             显式 start_data_call 激活 PDP → 打印 IPv4/DNS；后台 ThreadX 同步
                             worker（DNS/SYNC/DIAL）+ 主线程 embassy 心跳（net alive）与 shell
                             （PING/STATUS/DNS/SYNC/ASYNC/DIAL/BOOT）；ASYNC 用 AsyncTcpStream
-apps/periph_demo/           零分配片上外设/文件/低功耗验证（ec200a_hal 的 gpio/uart/spi/i2c/fs/pm）：
-                            port 3 shell（PING/GPIO/UART1/SPI0/I2C[ addr]/FS/FS_KEEP/FS_READ/PM/BOOT）
-                            + 3 s 心跳；上电只开 REPL，不驱动任何外部引脚，所有测试仅在用户输入时执行；
+apps/periph_demo/           零分配强类型/异步外设验证（Peripherals::take + reborrow；ec200a_hal 的
+                            gpio/uart/spi/i2c/fs/pm）：port 3 shell（PING/GPIO/UART1/SPI0/I2C[ addr]/
+                            FS/FS_KEEP/FS_READ/PM/BOOT）+ 3 s 心跳；上电只开 REPL，不驱动任何外部引脚；
+                            GPIO/EXTI、UART1、SPI0、I2C 用异步接口并套超时；FS/PM 同步服务；
                             环回需 1 kΩ：GPIO28(脚1)→GPIO29(脚2)、UART1 63/66、SPI0 38/39；
                             I2C 41/42 需外部 1.8 V 上拉
 tools/build.ps1             唯一构建入口（cargo → llvm-objcopy → LZMA → check → pack → verify；
@@ -158,8 +163,8 @@ dist/<App>/                 构建产物（gitignore）
   （OS 原语与网络层分别是 `ec200a_hal::os`、`ec200a_hal::net` 模块，**不是独立 crate**；不要再拆分）。依赖方向：
   `ec200a-sys ← ec200a-rt`、`ec200a-sys ← ec200a-hal`、apps → `ec200a-hal`/`ec200a-rt`/`ec200a-sys`。
   **`ec200a-rt` 只依赖 `ec200a-sys`，严禁 `rt -> hal` 反向依赖**；`ec200a-hal` 只依赖 `ec200a-sys`
-  外加 feature 打开时的 `embedded-io`/`embedded-io-async`/`embassy-time`/`embedded-hal`
-  （`net`/`embassy`/`periph` 默认关，不拖累 `bringup`；`embassy` 单独开会引入 async trait/timer
+  外加 feature 打开时的 `embedded-io`/`embedded-io-async`/`embassy-time`/`embedded-hal`/
+  `embedded-hal-async`/`embassy-sync`（`net`/`embassy`/`periph` 默认关，不拖累 `bringup`；`embassy` 单独开会引入 async trait/timer
   但只有同时开 `net` 才编译 `net::async_io`）。
 * **OS 原语**（`ec200a_hal::os`，只依赖 `ec200a-sys`，**禁 alloc / embassy-executor / 全局分配器**）：
   `Mutex` 是**非递归二值互斥**（OSA 与 `init=1,max=1` 信号量同核，超时/忙 = `-6711`），`MutexGuard`

@@ -1421,11 +1421,11 @@ def checks_periph_demo(img, ck):
 
     # P5: UART1 path reachable (port1 = pins 63/66; never port 0)
     uart_req = ['ql_uart_open', 'ql_uart_set_dcbconfig', 'ql_uart_write', 'ql_uart_read',
-                'ql_uart_close', 'ql_uart_get_rx_data_len']
+                'ql_uart_close', 'ql_uart_register_cb']
     uart_bad = missing(uart_req)
     ck.check(not uart_bad,
              'P5 UART1: ql_uart_open + ql_uart_set_dcbconfig(8N1) + write/read + close '
-             '+ ql_uart_get_rx_data_len（port3 shell）；UartId 仅 Uart1/Uart2（UART0 调试口不出现在类型里）',
+             '+ ql_uart_register_cb（异步 RX）；UartId 仅 Uart1/Uart2（UART0 调试口不出现在类型里）',
              'missing=%s' % uart_bad)
 
     # P6: SPI0 + I2C0 reachable
@@ -1461,13 +1461,13 @@ def checks_periph_demo(img, ck):
     ts = set(t for (_, _, t) in img.calls(ins))
     timerish = [n for n in syms if 'embassy_time' in n and 'timer' in n]
     req = {
-        'rx_len': img.addr('ql_uart_get_rx_data_len'),
         'read': img.addr('ql_uart_read'),
         'dispatch': img.addr(disp) if disp else None,
     }
-    ck.check(all(a is not None and a in ts for a in req.values()) and timerish,
-             'P9 command_task: 轮询 ql_uart_get_rx_data_len + ql_uart_read → dispatch；Timer 驱动',
-             'missing=%s timer=%d' % ([k for k, v in req.items() if not v or v not in ts], len(timerish)))
+    cb_ok = img.addr('ql_uart_register_cb') in reach
+    ck.check(all(a is not None and a in ts for a in req.values()) and cb_ok and timerish,
+             'P9 command_task: port3 ql_uart_read + ql_uart_register_cb（超时轮询回退）→ dispatch；Timer 驱动',
+             'missing=%s callback=%s timer=%d' % ([k for k, v in req.items() if not v or v not in ts], cb_ok, len(timerish)))
 
     # P10: BOOT → soft download
     dl = img.addr('enter_download') if 'enter_download' in syms else img.find_addr('enter_download')
@@ -1571,7 +1571,7 @@ def checks_net_demo(img, ck):
              ' + ql_nw_wait_register + 2×Task::spawn（net_bg / net_reactor）+ embassy::run',
              'missing=%s lits=%s spawn_calls=%d' % (miss_rm, lit_ok, spawn_calls))
 
-    # N3: ec200a_hal::os::Task::spawn clone (stack 0x3000 / prio 0x64) -> ql_rtos_task_create
+    # N3: Task::spawn clone; net_bg is priority 100 and net_reactor is 101.
     sp = find1('4Task5spawn')
     sp_txt = ''
     sp_calls = set()
@@ -1579,11 +1579,10 @@ def checks_net_demo(img, ck):
         spi = full(sp)
         sp_txt = ' '.join('%s %s' % (i.mnem, i.op) for i in spi)
         sp_calls = cnames(spi)
-    ck.check(sp is not None and '#0x3000' in sp_txt and '#0x64' in sp_txt
+    ck.check(sp is not None and '#0x3000' in sp_txt
              and has(sp_calls, 'ql_rtos_task_create'),
-             'N3 Task::spawn: stack=0x3000 + prio=0x64 常量 + ql_rtos_task_create（后台 worker 与 reactor 线程）',
-             'stack=%s prio=%s create=%s' % ('#0x3000' in sp_txt, '#0x64' in sp_txt,
-                                             has(sp_calls, 'ql_rtos_task_create')))
+             'N3 Task::spawn: stack=0x3000 + ql_rtos_task_create；优先级由调用方 r2 传入（worker=100、reactor=101）',
+             'stack=%s create=%s' % ('#0x3000' in sp_txt, has(sp_calls, 'ql_rtos_task_create')))
 
     # N4: background ThreadX worker: resolve + blocking sync TCP GET + dial retry
     bg = full('net_bg_worker')

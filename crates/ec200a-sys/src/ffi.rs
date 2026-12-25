@@ -457,9 +457,12 @@ unsafe extern "C" {
     /// `void ql_uart_get_dcbconfig(u32 port, u8 *out8)` — same 8-byte layout.
     pub fn ql_uart_get_dcbconfig(port: u32, out: *mut u8);
 
-    /// `int ql_uart_register_cb(u32 port, void *cb)` — stores an RX callback in
-    /// the port context (`ctx+4`).  Returns the context pointer (not 0/-1).
-    /// The callback is `void (*)(void)` — it takes **no** arguments.
+    /// `ql_uart_register_cb(u32 port, void (*cb)(u32 port, u32 *readable_len))`
+    /// — stores an RX callback in `0x6CE6C14 + 32*port`, clears the `_ex`
+    /// callback slot, and returns the port context pointer.  The callback runs
+    /// in the `QlUARTRx` ThreadX task (not a hard ISR), after bytes are queued;
+    /// `*readable_len` is a task-stack pointer valid only during the callback.
+    /// Ports 1, 2 and 3 share this dispatch path (port 3 is USB CDC).
     pub fn ql_uart_register_cb(port: u32, cb: *const ()) -> i32;
 
     /// `int ql_spi_init(u32 port, u32 mode, u32 clk)` — port 0 = SSP0, 2 = SSP1,

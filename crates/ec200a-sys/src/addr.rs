@@ -396,8 +396,9 @@ pub const QL_UART_SET_DCBCONFIG: usize = 0x06A5_4E73;
 /// `void ql_uart_get_dcbconfig(u32 port, u8 *out8)` — same 8-byte layout.
 pub const QL_UART_GET_DCBCONFIG: usize = 0x06A5_4F1D;
 
-/// `int ql_uart_register_cb(u32 port, void *cb)` — `cb` is the RX callback
-/// (`ctx+4`, invoked with no meaningful arguments).
+/// `ql_uart_register_cb(u32 port, void (*cb)(u32 port, u32 *readable_len))` —
+/// legacy RX callback slot `0x6CE6C14 + 32*port`; invoked in `QlUARTRx` task
+/// context after RX bytes are queued. Ports 1/2/3 share the dispatcher.
 pub const QL_UART_REGISTER_CB: usize = 0x06A5_4E0F;
 
 /// `int ql_spi_init(u32 port, u32 mode, u32 clk)`
