@@ -1,5 +1,7 @@
 # 4G 驻网 / PDP / lwIP 最小闭环 ABI 调研（BETA0002 / BETA0905）
 
+> 实测蜂窝 PDP IPv4 已替换为 RFC 5737 文档地址，跨记录保持一一对应。
+
 > 范围：纯 Rust APP 替换 QuecPython APP 后，要打通「SIM → 驻网 → PDP 数据拨号 → lwIP TCP/UDP」所需的
 > OSLO 导出函数、精确签名、结构体布局、常量与调用顺序。**只读调研，不含业务代码**。
 >
@@ -20,6 +22,9 @@
 >
 > 对应 FFI 落盘：`crates/ec200a-sys/src/{addr.rs,ffi.rs}`（`QL_*`/`LWIP_*`/`NETIF_GET_DEFAULT_NW` 常量 +
 > `OSLO_THUMB_STUB` + 声明，含 `ql_nw_wait_register`）。
+>
+> 真机状态：`apps/net_demo` 的 4G 驻网与显式 PDP 拨号已实测成功（分配 `ip=198.51.100.11`）；
+> `DNS`/`SYNC`/`ASYNC` 等其余命令待逐项真机记录。以太网 RMII/低功耗/Flash 安全区另见 `docs/eth_pm_abi.md`。
 
 ---
 

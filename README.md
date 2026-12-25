@@ -40,7 +40,8 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   `ASYNC [host]`（embassy 任务用 `AsyncTcpStream`（非阻塞 connect + slot/reactor 唤醒）发同一请求，
   期间心跳继续）、`DIAL`（worker 重试拨号）、`BOOT`→软进下载。零分配（无 `#[global_allocator]`/`alloc`：
   固定 8 个 async 槽 + 静态单任务槽 + 栈上缓冲区）。当前构建 raw 29,164 B / app.bin 13,319 B /
-  heap 1,279,616 B，静态校验 34/34。**尚未上真机**（4G/lwIP 为纯静态核对）。
+  heap 1,279,616 B，静态校验 34/34。**真机验证**：4G 驻网与显式 PDP 拨号已实测成功（分配
+  `ip=198.51.100.11`（已脱敏））；`DNS`/`SYNC`/`ASYNC` 等其余命令待逐项真机记录。
 
 ## 工具链
 
@@ -99,8 +100,8 @@ apps/net_demo/        零分配 4G/lwIP 验证（SIM→驻网→显式拨号→I
                       后台 ThreadX 同步 worker + 主线程 embassy 心跳 + async reactor）
 tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 --app 专属断言）/
                       pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）
-docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / oslo_exports.md /
-                      oslo_exports.csv / ql_symbols.csv
+docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
+                      oslo_exports.md / oslo_exports.csv / ql_symbols.csv
 vendor/               BETA0001 布局参考包 + BETA0002 源包（gitignore，本地必备）
 dist/                 构建产物（gitignore）
 ```
@@ -117,6 +118,12 @@ dist/                 构建产物（gitignore）
   结构体布局（`sockaddr_in`、`ql_data_call_info_s`、`addrinfo`、`fd_set`/`timeval`、`O_NONBLOCK`、
   `lwip_select`）、`ql_nw_wait_register` 与驻网判据（`out[0]`/`out[24]` ∈ {1,5}）、`sim_id` 1..8、
   fd 0..127 与 fd_set 下标、非阻塞 connect 完成判据、调用序列与未知项（`ec200a_hal::net`/`net_demo` 的 ABI 依据）
+  ；真机已实测 4G 驻网+显式拨号成功（`ip=198.51.100.11`（已脱敏））
+* [`docs/eth_pm_abi.md`](docs/eth_pm_abi.md) — 只读 IDA 调研（尚未接 FFI）：OSLO RMII/YT8512H 驱动链路
+  （PHY ID 硬门限、YT8512 族扩展寄存器、`PHYAD=0`、RMII pinmux/时钟/3.3 V 域默认、`set_up/down` 异步可重入、
+  `autosleep`=PHY sleep 位、4G↔LAN NAT 已内置）、低功耗 pm/autosleep/wakelock 与 USB 拔除→DRX 前提、
+  Flash FS_U/FS_B littlefs 文件 API 与 `0x8F0000..0xE70000` 保留区/禁区；**PHY 选型结论：YT8522H 不能直换，
+  优先 YT8512H(3.3 V)/YT8512B/SZ18201**
 * [`docs/oslo_exports.md`](docs/oslo_exports.md) + [`docs/oslo_exports.csv`](docs/oslo_exports.csv) —
   OSLO 导出表（474 静态项 + 1 预置项；439 项哈希核对恢复，35 项未恢复）与可用接口（网络/4G、
   外设、Flash/FS、RTOS、低功耗）及动态 resolver 用法

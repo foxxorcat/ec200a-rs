@@ -1,5 +1,7 @@
 # EC200A 启动 ABI：LOGO 解压、OSLO 交接、软进下载
 
+> 实测蜂窝 PDP IPv4 已替换为 RFC 5737 文档地址，跨记录保持一一对应。
+
 > 本文件只记录最终生效、并经真机验证（或反汇编直接核对）的事实。
 > 地址均属 **BETA0002 / BETA0905** 底座（见 §1）。
 
@@ -311,7 +313,8 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   `block_on(Timer)` 每次后台阻塞 200 ms（主线程与后台线程互相争抢 `Mutex<u32>` 的锁）；`PING`→`PONG`、`STATS`→立即打印、
   `BOOT`→下载。后台线程优先级 100（与主任务同级）、栈 `0x2000`。
 
-* `net_demo` 尚**未上真机**（静态校验 34/34、raw 29,164 B / app.bin 13,319 B / heap 1,279,616 B），上机预期序列：
+* `net_demo` **真机验证**：4G 驻网与显式 PDP 拨号已实测成功（分配 `ip=198.51.100.11`）；`DNS`/`SYNC`/`ASYNC`
+  等其余命令待逐项真机记录（当前构建静态校验 34/34、raw 29,164 B / app.bin 13,319 B / heap 1,279,616 B）。上机序列：
   `net demo: boot` → `net: sim status=<0..20>` →（每次尝试打印）`net: reg_a=<stat> reg_b=<stat> registered=<0/1>` →
   `net: registered` → `net: dial apn="..."` 或 `net: dial apn="" (empty -> network/default)` →
   `net: dial ok ip=<v4> dns1=<v4> dns2=<v4>` → `net: shell ready (PING STATUS DNS [host] SYNC [host] ASYNC [host] DIAL BOOT)`，

@@ -82,7 +82,7 @@ tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
-docs/                       memory_map.md / boot_abi.md / usb_port3.md / net_abi.md /
+docs/                       memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
                             oslo_exports.md / oslo_exports.csv / ql_symbols.csv
 vendor/                     BETA0001 布局参考包 + BETA0002 源包（gitignore；本地必备）
 dist/<App>/                 构建产物（gitignore）
@@ -117,9 +117,12 @@ dist/<App>/                 构建产物（gitignore）
 * **文档**：`docs/memory_map.md`（Flash/RAM/MPU、APP 安全上限 0x07470000 + heap 区、时间基准）、
   `docs/boot_abi.md`（LOGO 解压、OSLO 交接、软进下载与 USB 枚举超时（≈0.9 s）、RTOS 信号量/mutex/queue/
   flag/task/时间基准/resolver/critical-section/embassy 运行时）、`docs/usb_port3.md`（port 3、TX 门控、
-  错误码、诊断块）、`docs/net_abi.md`（4G 驻网/PDP 责任 + lwIP 最小闭环调研）、
-  `docs/oslo_exports.md` + `docs/oslo_exports.csv`（474 静态项 + 1 预置项：名/地址/Thumb/分类；439 项已哈希核对，
-  未恢复名称留空，**不得猜测/编造**）、`docs/ql_symbols.csv`（`ql_*` 签名）。新事实写进对应主题文件并原地更新。
+  错误码、诊断块）、`docs/net_abi.md`（4G 驻网/PDP 责任 + lwIP 最小闭环调研；`apps/net_demo` 的 4G 驻网+显式拨号
+  已真机验证，其余命令待补）、`docs/eth_pm_abi.md`（只读调研：以太网 RMII/YT8512H 驱动与 PHY 选型（YT8522H 不可
+  直换，优先 YT8512H 3.3 V）、低功耗 pm/autosleep/wakelock 与 DRX 前提、Flash FS_U/FS_B 文件 API 与
+  `0x8F0000..0xE70000` 保留区/禁区；**尚未接 FFI**）、`docs/oslo_exports.md` + `docs/oslo_exports.csv`（474 静态项 +
+  1 预置项：名/地址/Thumb/分类；439 项已哈希核对，未恢复名称留空，**不得猜测/编造**）、`docs/ql_symbols.csv`
+  （`ql_*` 签名）。新事实写进对应主题文件并原地更新。
 * **代码**：`unsafe` 只出现在 `ec200a-sys`/`ec200a-rt`/`ec200a-hal` 的硬件/ABI 边界及
   `apps/*` 启动胶水；`apps/*` 只调用 HAL 封装。`#![no_std]`、`panic = abort`。
   **分配器只允许出现在应用层**：`ec200a-rt`/`ec200a-hal` 不得声明 `#[global_allocator]`、不得依赖
