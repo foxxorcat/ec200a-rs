@@ -127,20 +127,22 @@ impl Rx {
 
 /// Drain the port-3 RX ring into `rx` (at most 8 rounds x 32 bytes).
 unsafe fn poll_rx(rx: &mut Rx) {
-    let mut tmp = [0u8; 32];
-    let mut rounds = 0u32;
-    while rounds < 8 {
-        let avail = port3::rx_len();
-        if avail <= 0 {
-            break;
+    unsafe {
+        let mut tmp = [0u8; 32];
+        let mut rounds = 0u32;
+        while rounds < 8 {
+            let avail = port3::rx_len();
+            if avail <= 0 {
+                break;
+            }
+            let want = if avail > 32 { 32usize } else { avail as usize };
+            let got = port3::read(&mut tmp[..want]);
+            if got <= 0 {
+                break;
+            }
+            rx.push(&tmp[..got as usize]);
+            rounds += 1;
         }
-        let want = if avail > 32 { 32usize } else { avail as usize };
-        let got = port3::read(&mut tmp[..want]);
-        if got <= 0 {
-            break;
-        }
-        rx.push(&tmp[..got as usize]);
-        rounds += 1;
     }
 }
 
@@ -152,34 +154,36 @@ unsafe fn poll_rx(rx: &mut Rx) {
 /// `ql_rtos_task_create`; never returns.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_main(_arg: usize) {
-    // 1) REPL TX gate: read the old value, force 1, dsb.
-    let gate_before = port3::enable_tx();
+    unsafe {
+        // 1) REPL TX gate: read the old value, force 1, dsb.
+        let gate_before = port3::enable_tx();
 
-    // 2) open port 3 (port 3 ignores baud; 0 = ok, -2 = already open).
-    let open_rc = port3::open();
+        // 2) open port 3 (port 3 ignores baud; 0 = ok, -2 = already open).
+        let open_rc = port3::open();
 
-    diag::write(diag::OFF_GATE_BEFORE, gate_before as u32);
-    diag::write(diag::OFF_OPEN_RC, open_rc as u32);
+        diag::write(diag::OFF_GATE_BEFORE, gate_before as u32);
+        diag::write(diag::OFF_OPEN_RC, open_rc as u32);
 
-    let mut line = [0u8; LINE_CAP];
-    let mut rx = Rx::new();
-    let mut tick: u32 = 1;
+        let mut line = [0u8; LINE_CAP];
+        let mut rx = Rx::new();
+        let mut tick: u32 = 1;
 
-    loop {
-        // 3) one heartbeat per second.
-        let n = fmt_alive(&mut line, tick);
-        let wr = port3::write_all(&line[..n]);
-        diag::write(diag::OFF_WRITE_RC, wr as u32);
-        diag::write(diag::OFF_TICK, tick);
-        tick = tick.wrapping_add(1);
+        loop {
+            // 3) one heartbeat per second.
+            let n = fmt_alive(&mut line, tick);
+            let wr = port3::write_all(&line[..n]);
+            diag::write(diag::OFF_WRITE_RC, wr as u32);
+            diag::write(diag::OFF_TICK, tick);
+            tick = tick.wrapping_add(1);
 
-        // 4) BOOT on the REPL RX -> soft download (never returns).
-        poll_rx(&mut rx);
-        if rx.has_boot() {
-            download::enter_download();
+            // 4) BOOT on the REPL RX -> soft download (never returns).
+            poll_rx(&mut rx);
+            if rx.has_boot() {
+                download::enter_download();
+            }
+
+            ql_rtos_task_sleep_ms(1000);
         }
-
-        ql_rtos_task_sleep_ms(1000);
     }
 }
 

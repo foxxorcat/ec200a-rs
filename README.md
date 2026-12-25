@@ -10,6 +10,14 @@ EC200A（ASR1803S，ARMv7-R）应用侧纯 Rust 固件工程：从 OSLO 交接�
   打印 `DL magic set, reset to download` 并切换出下载口；
 * 版本防呆：底座不是 BETA0002 / BETA0905 时不建任务、不复位，OSLO/AT 口存活。
 
+## 工具链
+
+* Rust **edition 2024**（workspace `resolver = "3"`；rustc ≥ 1.85，本机 1.97.1），target `armv7r-none-eabi`
+* `llvm-objcopy`（LLVM 或 rustlib 自带）、python 3（`capstone` + `lzma`）
+* 裸机 target 没有 `libtest`：各 crate 已把 `[lib]`/`[[bin]]` 的 test/bench/doctest target 关掉
+  （`test = false` 等），因此 `cargo check --all-targets`、`cargo build --release`、`cargo test`、
+  rust-analyzer 都正常；逻辑检查用 `tools/check_image.py`（由 `tools/build.ps1` 调用）。
+
 ## 快速开始
 
 ```powershell

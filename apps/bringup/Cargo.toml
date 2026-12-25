@@ -8,6 +8,9 @@ description = "EC200A pure-Rust bring-up app: REPL heartbeat + BOOT-triggered so
 [[bin]]
 name = "bringup"
 path = "src/main.rs"
+# bare-metal target: no `libtest`; disable the test harness target (see crates/*/Cargo.toml)
+test = false
+bench = false
 
 [dependencies]
 ec200a-sys = { path = "../../crates/ec200a-sys" }

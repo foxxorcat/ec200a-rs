@@ -76,6 +76,14 @@ dist/<App>/                 构建产物（gitignore）
 
 ## 约定
 
+* **工具链 / edition**：Rust **edition 2024**（workspace `resolver = "3"`；需 rustc ≥ 1.85，本机 1.97.1）。
+  裸机 target `armv7r-none-eabi` 没有 `libtest`/`std`，所以每个 crate 的 `[lib]`/`[[bin]]` 都显式
+  `test = false`（lib 另有 `doctest = false`、`bench = false`）——**不要删掉这些字段**，否则
+  `cargo check --all-targets` / rust-analyzer 会报 `can't find crate for test`。
+  `cargo check --all-targets`、`cargo build --release`、`cargo test` 都应静默成功；逻辑验证不靠
+  `cargo test`，而是 `tools/check_image.py` + ZIP 校验（由 `tools/build.ps1` 串起）。
+  edition 2024 写法：`unsafe fn` 内的 unsafe 操作也要显式 `unsafe { }` 块；`extern` 块写 `unsafe extern`；
+  属性写 `#[unsafe(no_mangle)]` / `#[unsafe(link_section = ...)]` / `#[unsafe(naked)]`。
 * **文档**：`docs/memory_map.md`（Flash/RAM/MPU）、`docs/boot_abi.md`（LOGO 解压、OSLO 交接、
   软进下载与 2.85 s 超时）、`docs/usb_port3.md`（port 3、TX 门控、错误码、诊断块）、
   `docs/ql_symbols.csv`（符号表）。新事实写进对应主题文件并原地更新。

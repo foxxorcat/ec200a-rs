@@ -33,7 +33,7 @@ pub const BAUD: u32 = UART_BAUD;
 /// Current value of the REPL TX gate (`*(u8*)0x06B32F54`).
 #[inline(always)]
 pub unsafe fn tx_gate() -> u8 {
-    read_volatile(USB_TX_GATE as *const u8)
+    unsafe { read_volatile(USB_TX_GATE as *const u8) }
 }
 
 /// Force the REPL TX gate to 1 (plus `dsb sy`) and return its previous value.
@@ -43,23 +43,25 @@ pub unsafe fn tx_gate() -> u8 {
 /// (the gate is only set by the modem4 RX-data callback).
 #[inline(always)]
 pub unsafe fn enable_tx() -> u8 {
-    let before = tx_gate();
-    write_volatile(USB_TX_GATE as *mut u8, 1u8);
-    asm!("dsb sy", options(nostack, preserves_flags));
-    before
+    unsafe {
+        let before = read_volatile(USB_TX_GATE as *const u8);
+        write_volatile(USB_TX_GATE as *mut u8, 1u8);
+        asm!("dsb sy", options(nostack, preserves_flags));
+        before
+    }
 }
 
 /// Open UART port 3 (`ql_uart_open(3, 115200, 0)`).
 /// `0` = ok, `-2` = already open (harmless), `-4` / `-5` = error.
 #[inline(always)]
 pub unsafe fn open() -> i32 {
-    ql_uart_open(PORT, BAUD, 0)
+    unsafe { ql_uart_open(PORT, BAUD, 0) }
 }
 
 /// Single `ql_uart_write(3, buf, len)`; returns bytes queued or a negative error.
 #[inline(always)]
 pub unsafe fn write(buf: &[u8]) -> i32 {
-    ql_uart_write(PORT, buf.as_ptr(), buf.len() as u32)
+    unsafe { ql_uart_write(PORT, buf.as_ptr(), buf.len() as u32) }
 }
 
 /// Write the whole buffer, continuing after short writes (at most 64 calls).
@@ -71,7 +73,7 @@ pub unsafe fn write_all(buf: &[u8]) -> i32 {
     let mut last = 0i32;
     let mut tries = 0u32;
     while off < buf.len() && tries < 64 {
-        let r = write(&buf[off..]);
+        let r = unsafe { write(&buf[off..]) };
         last = r;
         if r <= 0 {
             break;
@@ -85,11 +87,11 @@ pub unsafe fn write_all(buf: &[u8]) -> i32 {
 /// Single non-blocking `ql_uart_read(3, buf, len)`; returns bytes read or `< 0`.
 #[inline(always)]
 pub unsafe fn read(buf: &mut [u8]) -> i32 {
-    ql_uart_read(PORT, buf.as_mut_ptr(), buf.len() as u32)
+    unsafe { ql_uart_read(PORT, buf.as_mut_ptr(), buf.len() as u32) }
 }
 
 /// Number of bytes readable on port 3 (`0` when empty / not open).
 #[inline(always)]
 pub unsafe fn rx_len() -> i32 {
-    ql_uart_get_rx_data_len(PORT)
+    unsafe { ql_uart_get_rx_data_len(PORT) }
 }

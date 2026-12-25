@@ -7,3 +7,11 @@ description = "EC200A hardware-abstraction layer: USB REPL port 3 and soft downl
 
 [dependencies]
 ec200a-sys = { path = "../ec200a-sys" }
+
+# The target is bare-metal (no `libtest` / `std`): disable the test harness target so
+# `cargo check --all-targets` / rust-analyzer do not try to build `libtest`
+# ("can't find crate for `test`").  Logic is verified by tools/check_image.py.
+[lib]
+test = false
+doctest = false
+bench = false

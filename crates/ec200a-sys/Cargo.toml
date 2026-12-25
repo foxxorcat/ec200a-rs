@@ -6,3 +6,11 @@ license.workspace = true
 description = "Fixed OSLO (BETA0002 / BETA0905) addresses and C-ABI FFI bindings for EC200A"
 
 [dependencies]
+
+# The target is bare-metal (no `libtest` / `std`): disable the test harness target so
+# `cargo check --all-targets` / rust-analyzer do not try to build `libtest`
+# ("can't find crate for `test`").  Logic is verified by tools/check_image.py.
+[lib]
+test = false
+doctest = false
+bench = false

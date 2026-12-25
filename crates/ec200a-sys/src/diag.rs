@@ -39,7 +39,7 @@ pub const OFF_TICK: usize = 0x1c;
 /// The caller must be running after OS/DDR setup (i.e. never from `[app+0]`).
 #[inline(always)]
 pub unsafe fn write(offset: usize, value: u32) {
-    write_volatile((DIAG_ADDR + offset) as *mut u32, value);
+    unsafe { write_volatile((DIAG_ADDR + offset) as *mut u32, value) };
 }
 
 /// Read back one 32-bit diagnostic word.
@@ -48,5 +48,5 @@ pub unsafe fn write(offset: usize, value: u32) {
 /// Same as [`write`].
 #[inline(always)]
 pub unsafe fn read(offset: usize) -> u32 {
-    read_volatile((DIAG_ADDR + offset) as *const u32)
+    unsafe { read_volatile((DIAG_ADDR + offset) as *const u32) }
 }

@@ -39,6 +39,12 @@ use ec200a_sys::addr;
 use ec200a_sys::diag;
 use ec200a_sys::ffi::ql_rtos_task_create;
 
+// Linker-provided symbols of the `.bss` range (see `link.ld`).
+unsafe extern "C" {
+    static __bss_start: u8;
+    static __bss_end: u8;
+}
+
 // ===========================================================================
 // 1. Header + Thumb stubs
 // ===========================================================================
@@ -136,18 +142,16 @@ pub unsafe extern "C" fn entry0() -> u32 {
 /// LLVM does not turn it into a `memset` call), then store `r0` in `OSLO_R0`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn entry0_body(r0: u32) -> u32 {
-    extern "C" {
-        static __bss_start: u8;
-        static __bss_end: u8;
-    }
     let saved = r0;
-    let mut p = core::ptr::addr_of!(__bss_start) as *mut u8;
-    let end = core::ptr::addr_of!(__bss_end) as *const u8;
-    while (p as *const u8) < end {
-        write_volatile(p, 0u8);
-        p = p.add(1);
+    unsafe {
+        let mut p = core::ptr::addr_of!(__bss_start) as *mut u8;
+        let end = core::ptr::addr_of!(__bss_end) as *const u8;
+        while (p as *const u8) < end {
+            write_volatile(p, 0u8);
+            p = p.add(1);
+        }
+        write_volatile(addr_of_mut!(OSLO_R0), saved);
     }
-    write_volatile(addr_of_mut!(OSLO_R0), saved);
     0
 }
 
@@ -204,7 +208,7 @@ static mut OSLO_R0: u32 = 0;
 /// Result of the guard / task creation (0 = task created, -1 = base mismatch).
 static mut TASK_RC: i32 = 0;
 
-extern "C" {
+unsafe extern "C" {
     fn rust_task_stub();
 }
 
@@ -242,28 +246,30 @@ fn task_entry() -> unsafe extern "C" fn(usize) {
 ///    failure is **never** turned into a reset.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn entry8_body() -> u32 {
-    let r0 = read_volatile(addr_of!(OSLO_R0) as *const u32);
-    let resolver = read_volatile(addr::RESOLVER_SLOT_ADDR as *const u32);
-    let bits = guard_bits(r0, resolver);
-    if bits != 3 {
-        TASK_RC = -1;
-        return 0;
-    }
-    diag::write(diag::OFF_MAGIC, diag::DIAG_MAGIC);
-    diag::write(diag::OFF_GUARD, bits);
-    diag::write(diag::OFF_RESOLVER, resolver);
+    unsafe {
+        let r0 = read_volatile(addr_of!(OSLO_R0) as *const u32);
+        let resolver = read_volatile(addr::RESOLVER_SLOT_ADDR as *const u32);
+        let bits = guard_bits(r0, resolver);
+        if bits != 3 {
+            TASK_RC = -1;
+            return 0;
+        }
+        diag::write(diag::OFF_MAGIC, diag::DIAG_MAGIC);
+        diag::write(diag::OFF_GUARD, bits);
+        diag::write(diag::OFF_RESOLVER, resolver);
 
-    let rc = ql_rtos_task_create(
-        addr_of_mut!(TASK_HANDLE),
-        TASK_STACK_SIZE,
-        TASK_PRIO,
-        TASK_NAME.as_ptr(),
-        Some(task_entry()),
-        null_mut(),
-    );
-    TASK_RC = rc;
-    diag::write(diag::OFF_TASK_RC, rc as u32);
-    rc as u32
+        let rc = ql_rtos_task_create(
+            addr_of_mut!(TASK_HANDLE),
+            TASK_STACK_SIZE,
+            TASK_PRIO,
+            TASK_NAME.as_ptr(),
+            Some(task_entry()),
+            null_mut(),
+        );
+        TASK_RC = rc;
+        diag::write(diag::OFF_TASK_RC, rc as u32);
+        rc as u32
+    }
 }
 
 // ===========================================================================
