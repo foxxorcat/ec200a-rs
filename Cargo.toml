@@ -1,0 +1,23 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/ec200a-sys",
+    "crates/ec200a-rt",
+    "crates/ec200a-hal",
+    "apps/bringup",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+
+# Mirrors the profile used by the verified `ec200a-rust/pure_app` build
+# (opt-level=z, fat LTO, abort panics, single codegen unit, debug info kept
+#  for objdump/ABI checks).
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+codegen-units = 1
+debug = 2

@@ -1,0 +1,23 @@
+# ---- build outputs (never committed) --------------------------------------
+/target/
+/dist/
+/vendor/
+/tools/scratch/
+
+# ---- binaries / packages / databases --------------------------------------
+*.zip
+*.bin
+*.i64
+*.elf
+*.o
+*.rlib
+*.a
+*.exe
+*.raw
+
+# ---- python / editors / OS ------------------------------------------------
+__pycache__/
+*.pyc
+*.pyo
+.DS_Store
+Thumbs.db
