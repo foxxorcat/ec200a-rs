@@ -39,7 +39,7 @@ use core::future::Future;
 use core::mem::MaybeUninit;
 use core::net::SocketAddrV4;
 use core::pin::Pin;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use core::task::{Context, Poll, Waker};
 
 use crate::os::{Mutex, MutexGuard, Task, WAIT_FOREVER_MS};
@@ -61,6 +61,22 @@ const REACTOR_PRIO: u32 = 100;
 const REACTOR_IDLE_MS: u32 = 10;
 /// `lwip_select` polling window while slots are armed (20 ms).
 const REACTOR_SELECT_MS: u32 = 20;
+/// Explicit yield after every reactor pass.  ThreadX does not guarantee
+/// round-robin between equal-priority threads; without this sleep a pass that
+/// completes immediately (timeout, empty snapshot, or an lwIP error) can
+/// starve the executor thread forever.
+const REACTOR_YIELD_MS: u32 = 5;
+
+/// Number of reactor loop passes, for on-device liveness diagnostics.
+static REACTOR_TICKS: AtomicU32 = AtomicU32::new(0);
+
+/// Monotonically increasing reactor pass counter (wrapping).
+///
+/// A changing value in the `net alive` heartbeat proves that the reactor is
+/// still making progress even when no async socket is active.
+pub fn reactor_ticks() -> u32 {
+    REACTOR_TICKS.load(Ordering::Relaxed)
+}
 
 // ---------------------------------------------------------------------------
 // Fixed slot table
@@ -360,6 +376,12 @@ pub unsafe extern "C" fn net_reactor_entry(_arg: usize) {
     let mut masks = [0u8; MAX_SLOTS];
     let mut snaps = [Snap::NONE; MAX_SLOTS];
     loop {
+        REACTOR_TICKS.fetch_add(1, Ordering::Relaxed);
+
+        // Lock hierarchy: SLOTS_LOCK is only used for these short snapshot /
+        // publish sections.  It is never held while calling lwIP (including
+        // `lwip_select`) or while invoking a Waker.  The lwIP lock is acquired
+        // independently inside `select_fds`, after SLOTS_LOCK has been dropped.
         // 1) Snapshot armed slots (short slot-lock section).
         let mut any = false;
         for x in fds.iter_mut() {
@@ -377,15 +399,18 @@ pub unsafe extern "C" fn net_reactor_entry(_arg: usize) {
                     }
                     any = true;
                     let mut mask = 0u8;
-                    let mut k = 0usize;
+                    // `fds[2*i]` is the read entry and `fds[2*i+1]` the
+                    // write entry; keep both indices fixed even when only one
+                    // direction is armed.  The old `k` offset put a write-only
+                    // fd in the read entry, so select_fds discarded it and the
+                    // reactor spun without ever waking the connect waiter.
                     if s.armed_read {
                         mask |= MASK_READ;
                         fds[2 * i] = s.fd;
-                        k = 1;
                     }
                     if s.armed_write {
                         mask |= MASK_WRITE;
-                        fds[2 * i + k] = s.fd;
+                        fds[2 * i + 1] = s.fd;
                     }
                     masks[i] = mask;
                     snaps[i] = Snap {
@@ -417,7 +442,8 @@ pub unsafe extern "C" fn net_reactor_entry(_arg: usize) {
         match res {
             Ok(()) => {}
             Err(_) => {
-                let _ = Task::sleep_ms(1);
+                // A failed select must not become a tight retry loop.
+                let _ = Task::sleep_ms(REACTOR_YIELD_MS);
                 continue;
             }
         }
@@ -451,9 +477,17 @@ pub unsafe extern "C" fn net_reactor_entry(_arg: usize) {
         }
         for item in wake_items {
             if let Some(w) = item {
+                // Wakers are invoked only after SLOTS_LOCK and LWIP_LOCK have
+                // both been released; waking an executor task must never
+                // re-enter either lock from this thread.
                 w.wake();
             }
         }
+
+        // Always yield after the select slice, including timeout/zero-ready
+        // passes.  This is required even though select_fds itself releases
+        // LWIP_LOCK before returning.
+        let _ = Task::sleep_ms(REACTOR_YIELD_MS);
     }
 }
 

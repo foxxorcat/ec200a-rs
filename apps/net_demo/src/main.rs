@@ -614,14 +614,32 @@ async fn cmd_async(st: &'static NetState, arg: &[u8]) {
             return;
         }
     };
-    // Resolve through the worker unless the host is already an IPv4 literal.
+    Line::new()
+        .s("[async] 1:parse host=")
+        .bytes(host)
+        .s("\r\n")
+        .send();
+    // Resolve through the worker unless the host is already an IPv4 literal;
+    // no blocking DNS call is made on rust_main itself.
     let ip = match resolve_host_async(st, host).await {
         Ok(ip) => ip,
         Err(e) => {
-            Line::new().s("async ").bytes(host).s(" err=").i(e).s("\r\n").send();
+            Line::new().s("[async] 2:dns err=").i(e).s("\r\n").send();
             return;
         }
     };
+    Line::new()
+        .s("[async] 2:dns ip=")
+        .ip(ip)
+        .s("\r\n")
+        .send();
+    Line::new()
+        .s("[async] 3:reactor init=")
+        .u(ec200a_hal::net::async_io::is_initialized() as u32)
+        .s(" ticks=")
+        .u(ec200a_hal::net::async_io::reactor_ticks())
+        .s("\r\n")
+        .send();
     let start = ec200a_hal::os::systicks();
     let mut req = [0u8; REQ_MAX];
     let rn = build_request(host, &mut req);
@@ -631,8 +649,12 @@ async fn cmd_async(st: &'static NetState, arg: &[u8]) {
     }
     let mut resp = [0u8; RESP_MAX];
     let op = async {
+        Line::new().s("[async] 4:socket\r\n").send();
         let mut s = AsyncTcpStream::connect(SocketAddrV4::new(ip, 80), 8000).await?;
+        Line::new().s("[async] 5:connect ok\r\n").send();
+        Line::new().s("[async] 6:send len=").u(rn as u32).s("\r\n").send();
         s.write_all(&req[..rn]).await?;
+        Line::new().s("[async] 7:recv\r\n").send();
         let mut total = 0usize;
         loop {
             if total >= resp.len() {
@@ -654,6 +676,26 @@ async fn cmd_async(st: &'static NetState, arg: &[u8]) {
         Err(_) => Err(Error::Timeout),
     };
     let ms = elapsed_ms_since(start);
+    match &res {
+        Ok(total) => {
+            Line::new()
+                .s("[async] 8:done bytes=")
+                .u(*total as u32)
+                .s(" ms=")
+                .u(ms)
+                .s("\r\n")
+                .send();
+        }
+        Err(e) => {
+            Line::new()
+                .s("[async] 8:done err=")
+                .i(e.code())
+                .s(" ms=")
+                .u(ms)
+                .s("\r\n")
+                .send();
+        }
+    }
     match res {
         Ok(total) => {
             let ll = first_line_len(&resp[..total]);
@@ -706,6 +748,8 @@ async fn heartbeat_task() {
             .u(st.sync_cnt.load(Ordering::Relaxed))
             .s(" async=")
             .u(st.async_cnt.load(Ordering::Relaxed))
+            .s(" reactor=")
+            .u(ec200a_hal::net::async_io::reactor_ticks())
             .s("\r\n")
             .send();
     }

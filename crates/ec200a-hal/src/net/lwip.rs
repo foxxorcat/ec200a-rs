@@ -547,15 +547,25 @@ pub(crate) fn select_fds(fds: &[i32], slice_ms: u32, masks: &mut [u8]) -> Result
         }
     }
     if maxfd < 0 {
+        // No valid descriptor: do not call OSLO lwip_select with maxfdp1 == 0.
+        // The reactor treats this as an empty pass and sleeps before retrying.
         for m in masks.iter_mut() {
             *m = 0;
         }
         return Ok(0);
     }
     let mut tv = Timeval::from_ms(slice_ms);
-    let n = {
-        let _g = guard()?;
-        unsafe {
+    let (n, err) = {
+        let _g = match guard() {
+            Ok(g) => g,
+            Err(e) => {
+                for m in masks.iter_mut() {
+                    *m = 0;
+                }
+                return Err(e);
+            }
+        };
+        let n = unsafe {
             lwip_select(
                 maxfdp1(maxfd),
                 rset.as_mut_ptr(),
@@ -563,17 +573,19 @@ pub(crate) fn select_fds(fds: &[i32], slice_ms: u32, masks: &mut [u8]) -> Result
                 eset.as_mut_ptr(),
                 (&mut tv as *mut Timeval).cast::<u8>(),
             )
-        }
+        };
+        // errno is global: capture it while LWIP_LOCK is still held.
+        let err = if n < 0 { errno() } else { 0 };
+        (n, err)
     };
     if n < 0 {
-        let e = errno();
         for m in masks.iter_mut() {
             *m = 0;
         }
-        if e == EINTR {
+        if err == EINTR {
             return Ok(0);
         }
-        return Err(Error::Socket(e));
+        return Err(Error::Socket(err));
     }
     if n == 0 {
         for m in masks.iter_mut() {

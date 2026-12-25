@@ -1679,6 +1679,19 @@ def checks_net_demo(img, ck):
              ' + resolve(getaddrinfo/_with_pcid/freeaddrinfo/netif_get_default_nw)',
              'bad=%s' % bad_pairs)
 
+    # N8: ASYNC deadlock regression diagnostics and reactor liveness contract.
+    # The write-only snapshot bug made select_fds see no fd; these markers keep
+    # the stage-by-stage ASYNC trace and the reactor heartbeat counter present
+    # in the image so a field hang is immediately attributable.
+    diag = (b'[async] 1:parse', b'[async] 2:dns', b'[async] 3:reactor',
+            b'[async] 4:socket', b'[async] 5:connect', b'[async] 6:send',
+            b'[async] 7:recv', b'[async] 8:done', b' reactor=')
+    diag_missing = [x.decode('latin-1') for x in diag if x not in raw]
+    ck.check(not diag_missing and has(rcalls, 'ql_rtos_task_sleep_ms'),
+             'N8 ASYNC 诊断与 reactor 活性：1:parse→8:done 阶段日志 + net alive 的 reactor= 计数；'
+             'reactor 每次 select 后显式 sleep 让出（写等待 fd 不错位）',
+             'missing=%s sleep=%s' % (diag_missing, has(rcalls, 'ql_rtos_task_sleep_ms')))
+
 
 # ===========================================================================
 # main

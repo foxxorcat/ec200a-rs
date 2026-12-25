@@ -730,6 +730,24 @@ lwip_close(fd);
 * `ql_wan_start` 的回调指针必须长期有效（OSLO 存全局 `0x6BDF390`），不要传栈上闭包/临时函数。
 * `lwip_select` 会原地改写 fd_set；每次调用前重新填。
 
+### 5.6 async reactor 锁纪律与 ASYNC 死锁修复
+
+* 真机定性：4G 驻网/拨号、`DNS example.com`（645 ms）、`SYNC example.com`（1350 ms，HTTP/1.1 200 OK）
+  已成功；旧版 `ASYNC` 后 `net alive` 停止、REPL 无响应，但 AT 口仍回复 OK，说明 ThreadX 未跑飞，
+  是 `rust_main` 的 Embassy 主线程被 async 路径拖住。
+* 根因：`net_reactor_entry` 快照把「只等写」的 fd 用偏移 `k=0` 放进 `fds[2*i]`（读槽位），而
+  `select_fds` 只在 `fds[2*i+1]` 查写 fd，因此 write-only 的 connect/write 等待没有任何有效 fd。
+  `select_fds` 返回 0，reactor 又立即重试且不让出 CPU，形成忙等/锁竞争，主线程无法完成 `poll()`。
+  SYNC 不经过 reactor，所以不受影响。修复为读/写槽位固定使用 `2*i`/`2*i+1`，不再使用可变偏移。
+* 锁层级：`SLOTS_LOCK` 只用于快照与发布，绝不持有它调用 `lwip_select` 或 `Waker::wake()`；lwIP
+  全局锁只在单次 socket 调用或一个 20 ms `select` 切片内持有。`select_fds` 无有效 fd 时直接返回，
+  **不会把 `maxfdp1==0` 传给 OSLO**；errno 在锁内读取。
+* reactor 每轮（包括超时、空结果和错误）在释放 lwIP 锁后显式 `Task::sleep_ms(5)`，避免同优先级
+  ThreadX 线程饿死 `rust_main`；`Waker::wake()` 在两把锁都释放后执行。
+* `ASYNC` 域名解析仍通过 `net_bg` worker，`ASYNC <ip>` 直接跳过 DNS；命令增加 `[async] 1:parse` 至
+  `[async] 8:done` 阶段日志，`net alive` 增加 `reactor=<u32>` 循环计数。修复后的固件尚未重新上板，
+  需用这些标记复核 connect/send/recv 与心跳。
+
 ---
 
 ## 6. 来源证据附录
