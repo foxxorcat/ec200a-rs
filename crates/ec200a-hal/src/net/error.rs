@@ -8,7 +8,7 @@
 pub enum Error {
     /// Caller passed an invalid argument (NULL/host too long/non-IPv4, ...).
     InvalidArg,
-    /// `ec200a_net::init()` was not called before using the shared lwIP lock.
+    /// `ec200a_hal::net::init()` was not called before using the shared lwIP lock.
     NotInitialized,
     /// OSLO management call returned `rc` (negative; e.g. `-1` data call fail).
     Os(i32),
@@ -58,7 +58,7 @@ impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Error::InvalidArg => f.write_str("invalid argument"),
-            Error::NotInitialized => f.write_str("ec200a_net not initialized"),
+            Error::NotInitialized => f.write_str("ec200a_hal::net not initialized"),
             Error::NoSlot => f.write_str("no free async socket slot"),
             Error::Os(rc) => write!(f, "os error {}", rc),
             Error::Socket(e) => write!(f, "socket errno {}", e),

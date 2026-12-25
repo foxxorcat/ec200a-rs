@@ -103,24 +103,9 @@ name = "ec200a-hal"
 version = "0.1.0"
 dependencies = [
  "ec200a-sys",
-]
-
-[[package]]
-name = "ec200a-net"
-version = "0.1.0"
-dependencies = [
- "ec200a-os",
- "ec200a-sys",
  "embassy-time",
  "embedded-io",
  "embedded-io-async",
-]
-
-[[package]]
-name = "ec200a-os"
-version = "0.1.0"
-dependencies = [
- "ec200a-sys",
 ]
 
 [[package]]
@@ -128,7 +113,6 @@ name = "ec200a-rt"
 version = "0.1.0"
 dependencies = [
  "critical-section",
- "ec200a-os",
  "ec200a-sys",
  "embassy-executor",
  "embassy-time-driver",
@@ -394,8 +378,6 @@ name = "net_demo"
 version = "0.1.0"
 dependencies = [
  "ec200a-hal",
- "ec200a-net",
- "ec200a-os",
  "ec200a-rt",
  "ec200a-sys",
  "embassy-executor",
@@ -422,7 +404,6 @@ name = "os_demo"
 version = "0.1.0"
 dependencies = [
  "ec200a-hal",
- "ec200a-os",
  "ec200a-rt",
  "ec200a-sys",
  "embassy-executor",

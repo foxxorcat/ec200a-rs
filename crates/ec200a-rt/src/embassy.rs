@@ -7,12 +7,12 @@
 //!
 //! * **Executor** — `embassy_executor::raw::Executor`.  Its pender
 //!   ([`__pender`]) releases a ThreadX counting semaphore through
-//!   [`ec200a_os::Semaphore::release_raw`] (`ql_rtos_semaphore_release`,
-//!   ISR-safe, non-blocking); the main loop ([`run`]) polls the executor and
-//!   then blocks in [`ec200a_os::Semaphore::wait`] (called outside any critical
-//!   section) for the next deadline or wake-up.  No bare `WFE` loop.
+//!   `ql_rtos_semaphore_release` (`ec200a_sys::ffi`, ISR-safe, non-blocking);
+//!   the main loop ([`run`]) polls the executor and then blocks in
+//!   `ql_rtos_semaphore_wait` (called outside any critical section) for the
+//!   next deadline or wake-up.  No bare `WFE` loop.
 //! * **Time driver** — `embassy_time_driver::Driver` on the **ThreadX tick**
-//!   read through [`ec200a_os::systicks`] (`ql_rtos_get_systicks`,
+//!   read through `ql_rtos_get_systicks` (`ec200a_sys::ffi`,
 //!   `*(u32*)0x06B47AB8`, read under an IRQ-disabled critical section;
 //!   **1 tick = 5 ms**, 200 Hz).  The 32-bit
 //!   tick count is extended to a monotonic 64-bit tick count (wrap after
@@ -35,7 +35,7 @@
 //!   `__pender`).  `ql_rtos_semaphore_wait` takes **milliseconds**
 //!   (`0` = try, `0xFFFF_FFFF` = forever, others ÷5 → ThreadX ticks).
 //! * **Cross-thread wake-up (`ARMED_WAIT`)** — a background ThreadX thread
-//!   (e.g. `ec200a_os::block_on(Timer::...)`) can register a timer while the
+//!   (e.g. `ec200a_hal::os::block_on(Timer::...)`) can register a timer while the
 //!   executor loop is blocked.  Before `sem.wait()` the loop publishes the
 //!   deadline it is about to sleep until in [`ARMED_WAIT`] (`u64::MAX` when it
 //!   waits forever), then **re-checks** the queue; [`TimeDriver::schedule_wake`]
@@ -69,7 +69,10 @@ use embassy_executor::Spawner;
 use embassy_time_driver::Driver;
 use embassy_time_queue_utils::Queue;
 
-use ec200a_os::{Semaphore, Task};
+use ec200a_sys::ffi::{
+    ql_rtos_get_systicks, ql_rtos_semaphore_create, ql_rtos_semaphore_release,
+    ql_rtos_semaphore_wait, ql_rtos_task_sleep_ms,
+};
 
 // ===========================================================================
 // Time base: ThreadX tick via ql_rtos_get_systicks()
@@ -92,10 +95,10 @@ pub const WAIT_FOREVER_MS: u32 = 0xFFFF_FFFF;
 /// critical section; wraps every `2^32 * 5 ms ≈ 248.5 days`; extended below.
 #[inline(always)]
 fn raw_systicks() -> u32 {
-    // `ec200a_os::systicks()` wraps `ql_rtos_get_systicks()` (inline): the OS
-    // tick timer already runs after the hand-off, and the read is lock-free /
-    // takes no OS calls, so it is safe from any context.
-    ec200a_os::systicks()
+    // Direct `ql_rtos_get_systicks()`: the OS tick timer already runs after
+    // the hand-off, and the read is lock-free / takes no OS calls, so it is
+    // safe from any context.
+    unsafe { ql_rtos_get_systicks() }
 }
 
 struct TimeInner {
@@ -215,12 +218,13 @@ static PEND_SEM: AtomicU32 = AtomicU32::new(0);
 /// keeps an empty `.data`, checked by `check_image.py` L3).
 static ARMED_WAIT: AtomicU64 = AtomicU64::new(0);
 
-/// Owning handle of the wake-up semaphore for the executor loop.  Only the
-/// application task touches this cell; `__pender` goes through the atomic
-/// handle mirror above and [`Semaphore::release_raw`] (ISR-safe).
-struct PenderSem(UnsafeCell<Option<Semaphore>>);
+/// Owning handle (raw `ql_rtos_semaphore_create` handle) of the wake-up
+/// semaphore for the executor loop.  Only the application task touches this
+/// cell; `__pender` goes through the atomic handle mirror above and
+/// `ql_rtos_semaphore_release` (ISR-safe).
+struct PenderSem(UnsafeCell<Option<*mut u8>>);
 // SAFETY: written once in `init()` before any `__pender`/`run` access; `run`
-// only reads the immutable `Semaphore`; `__pender` never touches this cell.
+// only reads the handle; `__pender` never touches this cell.
 unsafe impl Sync for PenderSem {}
 static PEND_SEM_OBJ: PenderSem = PenderSem(UnsafeCell::new(None));
 
@@ -233,7 +237,7 @@ fn pender(_context: *mut ()) {
     if h != 0 {
         // ISR-safe, non-blocking ThreadX put; never blocks.
         unsafe {
-            let _ = Semaphore::release_raw(h as *mut u8);
+            let _ = ql_rtos_semaphore_release(h as *mut u8);
         }
     }
 }
@@ -251,20 +255,20 @@ fn executor() -> &'static Executor {
 /// application task before spawning tasks / calling [`run`].  Returns `0` on
 /// success or the `ql_rtos_semaphore_create` error code.
 pub unsafe fn init() -> i32 {
-    let sem = match Semaphore::new(0) {
-        Ok(sem) => sem,
-        Err(e) => return e.code(),
-    };
-    let handle = sem.handle() as u32;
+    let mut handle: *mut u8 = null_mut();
+    let rc = unsafe { ql_rtos_semaphore_create(&mut handle, 0) };
+    if rc != 0 {
+        return rc;
+    }
     unsafe {
         // publish the owning handle first, then the atomic mirror used by __pender
-        *PEND_SEM_OBJ.0.get() = Some(sem);
+        *PEND_SEM_OBJ.0.get() = Some(handle);
     }
     // Arm "no timer / wait forever" before `__pender` can see a live handle:
     // a timer scheduled before the first `run()` wait then compares earlier
     // than u64::MAX and wakes the loop through `pender`.
     ARMED_WAIT.store(u64::MAX, Ordering::Release);
-    PEND_SEM.store(handle, Ordering::Release);
+    PEND_SEM.store(handle as u32, Ordering::Release);
     unsafe {
         (*EXECUTOR.0.get()).write(Executor::new(null_mut()));
     }
@@ -294,13 +298,14 @@ pub fn spawner() -> Spawner {
 /// }
 /// ```
 pub unsafe fn run() -> ! {
-    // SAFETY: `init()` stored the owning `Semaphore` before any call to `run()`.
-    let sem: &Semaphore = match unsafe { (*PEND_SEM_OBJ.0.get()).as_ref() } {
-        Some(sem) => sem,
+    // SAFETY: `init()` stored the owning semaphore handle before any call to
+    // `run()`.
+    let sem: *mut u8 = match unsafe { (*PEND_SEM_OBJ.0.get()).as_ref() } {
+        Some(handle) => *handle,
         None => {
             // `init()` was not called / failed: do not spin, just idle.
             loop {
-                let _ = Task::sleep_ms(1000);
+                let _ = unsafe { ql_rtos_task_sleep_ms(1000) };
             }
         }
     };
@@ -354,6 +359,6 @@ pub unsafe fn run() -> ! {
 
         // 5) block until woken by __pender (semaphore release) or timeout.
         //    Called outside any critical section (may sleep in ThreadX).
-        let _ = sem.wait(timeout_ms);
+        let _ = unsafe { ql_rtos_semaphore_wait(sem, timeout_ms) };
     }
 }

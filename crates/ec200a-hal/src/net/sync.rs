@@ -1,14 +1,14 @@
 //! Synchronous (select-with-timeout) sockets over lwIP + IPv4 DNS resolution.
 //!
 //! All sockets are non-blocking at the lwIP layer; blocking waits are
-//! `lwip_select` 20 ms slices (see [`crate::lwip`]).  Safe to call from a
+//! `lwip_select` 20 ms slices (see [`super::lwip`]).  Safe to call from a
 //! background ThreadX thread while the async reactor runs on another thread:
 //! the global lwIP lock is only held per lwIP call / per 20 ms select slice.
 
 use core::net::{Ipv4Addr, SocketAddrV4};
 
-use crate::error::Error;
-use crate::lwip;
+use super::error::Error;
+use super::lwip;
 
 /// Default connect timeout when [`TcpStream::connect`] is passed `0` ms.
 pub const DEFAULT_CONNECT_TIMEOUT_MS: u32 = 10_000;
@@ -44,7 +44,7 @@ impl TcpStream {
             match lwip::connect_start(fd, addr)? {
                 lwip::ConnectStart::Connected => Ok(()),
                 lwip::ConnectStart::InProgress => {
-                    let start = ec200a_os::systicks();
+                    let start = crate::os::systicks();
                     loop {
                         // Every iteration spends one bounded select slice (or
                         // sleeps 20 ms), so a spurious "writable" indication
@@ -113,7 +113,7 @@ impl TcpStream {
         if buf.is_empty() {
             return Ok(0);
         }
-        let start = ec200a_os::systicks();
+        let start = crate::os::systicks();
         loop {
             match lwip::recv_nonblock(self.fd, buf) {
                 Ok(n) => return Ok(n),
@@ -134,7 +134,7 @@ impl TcpStream {
         if buf.is_empty() {
             return Ok(0);
         }
-        let start = ec200a_os::systicks();
+        let start = crate::os::systicks();
         loop {
             match lwip::send_nonblock(self.fd, buf) {
                 Ok(n) => return Ok(n),
@@ -241,7 +241,7 @@ impl UdpSocket {
 
     /// Send one datagram to `remote`.
     pub fn send_to(&mut self, buf: &[u8], remote: SocketAddrV4) -> Result<usize, Error> {
-        let start = ec200a_os::systicks();
+        let start = crate::os::systicks();
         loop {
             match lwip::sendto_nonblock(self.fd, buf, remote) {
                 Ok(n) => return Ok(n),
@@ -259,7 +259,7 @@ impl UdpSocket {
 
     /// Receive one datagram, returning `(length, source address)`.
     pub fn recv_from(&mut self, buf: &mut [u8]) -> Result<(usize, SocketAddrV4), Error> {
-        let start = ec200a_os::systicks();
+        let start = crate::os::systicks();
         loop {
             match lwip::recvfrom_nonblock(self.fd, buf) {
                 Ok(v) => return Ok(v),

@@ -1,8 +1,11 @@
-//! `ec200a-os` — safe, **zero-allocation** OS primitives over OSLO's
+//! `ec200a_hal::os` — safe, **zero-allocation** OS primitives over OSLO's
 //! ThreadX / `ql_rtos_*` exports (BETA0002 / BETA0905).
 //!
-//! * Depends **only** on [`ec200a_sys`]: no `alloc`, no `embassy-*`, no global
+//! * Uses **only** `ec200a-sys` FFI: no `alloc`, no `embassy-*`, no global
 //!   allocator (see `AGENTS.md`: lower-layer crates must stay heap-free).
+//!   Lives in `ec200a-hal` (module `os`) so the workspace keeps 3 core crates;
+//!   `ec200a-rt` must not depend on this module (`rt` calls `ec200a-sys`
+//!   directly for its executor wake-up semaphore and tick clock).
 //! * Every wrapper owns one OSA/ThreadX object created through its
 //!   `ql_rtos_*_create` export and deletes it in `Drop`.
 //! * Timeouts are **milliseconds** (`u32`): [`WAIT_FOREVER_MS`] = `0xFFFF_FFFF`,
@@ -37,8 +40,6 @@
 //!   embassy executor keep running; the executor's time driver wakes timers).
 //! * No wrapper may be created/called from `[app+0]`/`[app+4]` (before the OS
 //!   runs); use them from `[app+8]` / application tasks.
-#![no_std]
-
 pub mod block_on;
 pub mod error;
 pub mod mutex;

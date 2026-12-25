@@ -4,7 +4,7 @@ use core::future::Future;
 use core::pin::pin;
 use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 
-use crate::Semaphore;
+use super::Semaphore;
 
 /// Run `future` to completion on the calling ThreadX thread, blocking that
 /// thread while the future is pending — **no heap allocation**.
@@ -22,7 +22,7 @@ use crate::Semaphore;
 ///
 /// # Threading
 /// * Callable from any ThreadX thread (including a background thread started
-///   with [`crate::Task::spawn`]).
+///   with [`super::Task::spawn`]).
 /// * Other ThreadX threads and an embassy executor running on another thread
 ///   keep running while this thread blocks.
 /// * Requires a waker source that fires before `block_on` returns (e.g. the
@@ -42,7 +42,7 @@ use crate::Semaphore;
 pub fn block_on<F: Future>(future: F) -> F::Output {
     let sem = match Semaphore::new(0) {
         Ok(s) => s,
-        Err(_) => panic!("ec200a-os: block_on semaphore create failed"),
+        Err(_) => panic!("ec200a_hal::os: block_on semaphore create failed"),
     };
     // SAFETY: `sem` lives until this function returns; the vtable only uses the
     // pointer while we are still inside the loop below (see contract above).

@@ -6,7 +6,7 @@ use ec200a_sys::ffi::{
     ql_rtos_task_create, ql_rtos_task_delete, ql_rtos_task_get_current_ref, ql_rtos_task_sleep_ms,
 };
 
-use crate::Error;
+use super::Error;
 
 /// Handle to a ThreadX thread created by [`Task::spawn`].
 ///

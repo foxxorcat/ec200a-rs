@@ -9,7 +9,7 @@ use ec200a_sys::ffi::{
     ql_rtos_queue_wait,
 };
 
-use crate::{Error, WAIT_FOREVER_MS};
+use super::{Error, WAIT_FOREVER_MS};
 
 /// ThreadX message queue holding `capacity` messages of `T`.
 ///
@@ -107,7 +107,7 @@ impl<T: Copy> Queue<T> {
     pub fn recv(&self) -> T {
         match self.recv_timeout(WAIT_FOREVER_MS) {
             Ok(v) => v,
-            Err(_) => panic!("ec200a-os: queue recv failed"),
+            Err(_) => panic!("ec200a_hal::os: queue recv failed"),
         }
     }
 

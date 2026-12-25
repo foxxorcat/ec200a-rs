@@ -1,14 +1,14 @@
 //! `os_demo` — EC200A OS-primitives demo (BETA0002 / BETA0905).
 //!
 //! **Zero-alloc** (`no_std`, no `#[global_allocator]`, no `alloc` crate):
-//! exercises the `ec200a-os` wrappers over OSLO's ThreadX/`ql_rtos_*` exports
+//! exercises the `ec200a_hal::os` wrappers over OSLO's ThreadX/`ql_rtos_*` exports
 //! while the main thread keeps running the embassy executor.
 //!
 //! * Background ThreadX thread ([`os_bg_entry`], spawned with
-//!   [`ec200a_os::Task::spawn`]):
+//!   [`ec200a_hal::os::Task::spawn`]):
 //!   - contends with the main thread on `Mutex<u32>` (lock → increment → unlock),
 //!     then sends the new value through `Queue<u32>` (value-copy, 16 slots);
-//!   - calls [`ec200a_os::block_on`] on `embassy_time::Timer::after_millis(200)`
+//!   - calls [`ec200a_hal::os::block_on`] on `embassy_time::Timer::after_millis(200)`
 //!     to prove cross-thread `block_on` with the embassy time driver (the waker
 //!     is a stack-local semaphore released by the time driver);
 //!   - counts completed `block_on` iterations in `block_on_cnt`.
@@ -33,7 +33,7 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use ec200a_hal::{download, port3};
-use ec200a_os::{block_on, Mutex, Queue, Task};
+use ec200a_hal::os::{block_on, Mutex, Queue, Task};
 use ec200a_rt::embassy;
 use ec200a_sys::diag;
 

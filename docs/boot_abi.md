@@ -185,12 +185,14 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
 ### 6.5 embassy 运行时（`crates/ec200a-rt/src/embassy.rs`，feature `embassy`，默认关闭）
 
 * **Executor**：`embassy_executor::raw::Executor`（`!Sync`、`new()` 非 const → 放入 `UnsafeCell<MaybeUninit<Executor>>`
-  静态单元，由 `init()` 写入；`init()` 同时用 `ec200a_os::Semaphore::new(0)` 建唤醒信号量
-  （`ql_rtos_semaphore_create`，计数 0 → 上限 `0xFFFF_FFFE`），句柄镜像到 `AtomicU32` 供 `__pender` 使用）。
-* **pender**：`#[unsafe(export_name = "__pender")] fn pender(_: *mut ())` → `ec200a_os::Semaphore::release_raw(handle)`
-  （内联为 `ql_rtos_semaphore_release`；仅释放信号量，不重入 `poll()`；未初始化时安全跳过）。
-* **时间驱动**：`embassy_time_driver::Driver`（`now()` = 64-bit 毫秒计数 = `ec200a_os::systicks()`
-  （内联 `ql_rtos_get_systicks()`）回绕扩展 ×5；
+  静态单元，由 `init()` 写入；`init()` 同时直接调 `ql_rtos_semaphore_create` 建唤醒信号量
+  （计数 0 → 上限 `0xFFFF_FFFE`），原始句柄存 `PenderSem` 并镜像到 `AtomicU32` 供 `__pender` 使用。
+  `ec200a-rt` **只依赖 `ec200a-sys`**：唤醒信号量、时钟与睡眠都直接走 `ec200a_sys::ffi`，
+  不依赖 `ec200a-hal`（切断 `rt -> hal` 反向依赖）。
+* **pender**：`#[unsafe(export_name = "__pender")] fn pender(_: *mut ())` → 直接调 `ql_rtos_semaphore_release(handle)`
+  （仅释放信号量，不重入 `poll()`；未初始化时安全跳过）。
+* **时间驱动**：`embassy_time_driver::Driver`（`now()` = 64-bit 毫秒计数 = `ql_rtos_get_systicks()`
+  回绕扩展 ×5；
   `schedule_wake(at, waker)` 入 `embassy_time_queue_utils::Queue`（容量 32，`generic-queue-32`）并立即唤醒已到期 waker；
   若新 `at` 早于主循环当前已挂起的等待 deadline（`ARMED_WAIT`，队列原本为空/主循环正永久等待时为 `u64::MAX`），
   再调用一次 `__pender`（等价释放执行器信号量，仅释放不 poll，任意线程/ISR 安全）让主循环立即醒来重算超时；
@@ -203,10 +205,11 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
   下限 5 ms = 一个 OS tick，避免 ms→tick 的 /5 截断与 0 等待空转；无定时器 `next == u64::MAX` →
   `0xFFFFFFFF` = 等待唤醒）→ `ARMED_WAIT.store(next, Release)`（无定时器时原样存 `u64::MAX`）→
   **重检** `next2 = next_deadline()`：`next2 != next`（更早的新定时器已入队，或有定时器在重检时到期被唤醒）则
-  `continue` 重新 `poll()`/计算，不在过期/更晚的 `next` 上 `wait` → **在临界区之外**调用
-  `ec200a_os::Semaphore::wait(timeout_ms)`（内联 `ql_rtos_semaphore_wait`）→ 返回后继续循环。
-  **无 WFE/WFI 空转**（`check_image.py` 有断言）。唤醒对象（`Semaphore`）由 `static` 单元持有，
-  `run()` 只读取不可变引用；`ec200a-os` 为 rt 的依赖（复用 `Semaphore`/`systicks`/`Task::sleep_ms`）。
+  `continue` 重新 `poll()`/计算，不在过期/更晚的 `next` 上 `wait` → **在临界区之外**直接调用
+  `ql_rtos_semaphore_wait(handle, timeout_ms)` → 返回后继续循环。
+  **无 WFE/WFI 空转**（`check_image.py` 有断言）。唤醒信号量原始句柄由 `static` 单元持有，
+  `run()` 只读取句柄；`init()` 失败时用 `ql_rtos_task_sleep_ms(1000)` 空转。
+  `ec200a-rt` 只依赖 `ec200a-sys`，不依赖 `ec200a-hal`（OS 原语与网络层只由应用/`ec200a_hal` 使用）。
 * **跨线程唤醒协议 `ARMED_WAIT`**（`AtomicU64`，`.bss` 静态量；`init()` 在发布 `PEND_SEM` 之前置 `u64::MAX`，
   因此首次 `run()` 之前的定时器也会按 `at < u64::MAX` 唤醒；静态量零初始化以保持镜像 `.data` 为空，见 `check_image.py` L3）：
   * 含义：主循环即将睡到的绝对毫秒 tick（与 `Driver::now()` 同一扩展 64 位坐标）；`u64::MAX` = 无定时器/永久等待
@@ -299,16 +302,16 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   1000 ms 节拍精准（`elapsed_ms` 落在 `1000n..1000n+5`）、每次心跳 `alloc::format!` 动态分配无泄漏、
   1.24 MiB 堆健康（`MEM` 实测 `start=0x07333610 end=0x07470000 total=1296880 used=.. free=..`）；`PING`→`PONG`、
   `BOOT`→下载。
-  当前构建（rt 复用 `ec200a-os`，`ec200a-sys` 共 58 个 FFI 声明、链接期只保留被引用子集）raw 13,656 B /
-  heap 1,296,224 B，`MEM` 预期 `start=0x073338A0 end=0x07470000 total=1296224`；静态校验 41/41，待再次上机复核。
+  当前构建（rt 直接调 `ec200a-sys`，`ec200a-sys` 共 58 个 FFI 声明、链接期只保留被引用子集）raw 13,616 B /
+  heap 1,296,264 B，`MEM` 预期 `start=0x07333878 end=0x07470000 total=1296264`；静态校验 41/41，待再次上机复核。
 * `os_demo` **真机验证通过**（用户实测并发统计与后台 `block_on(Timer)` 正常；当前构建静态校验 35/35、
-  raw 8,608 B、heap 1,301,280 B）：预期 port 3 每秒
+  raw 8,524 B、heap 1,301,360 B）：预期 port 3 每秒
   `os stats: mutex_val=<n> queue_rx=<n> block_on_cnt=<n> queue_tx=<n> main_adds=<n> bg_adds=<n> pending=<n> last_rx=<n>`，
   其中 `mutex_val` ≈15/s（主线程 10/s + 后台线程 5/s）、`block_on_cnt` ≈5/s（`block_on(Timer::after_millis(200))`）、
   `block_on(Timer)` 每次后台阻塞 200 ms（主线程与后台线程互相争抢 `Mutex<u32>` 的锁）；`PING`→`PONG`、`STATS`→立即打印、
   `BOOT`→下载。后台线程优先级 100（与主任务同级）、栈 `0x2000`。
 
-* `net_demo` 尚**未上真机**（静态校验 34/34、raw 28,708 B / app.bin 13,093 B / heap 1,280,072 B），上机预期序列：
+* `net_demo` 尚**未上真机**（静态校验 34/34、raw 29,164 B / app.bin 13,319 B / heap 1,279,616 B），上机预期序列：
   `net demo: boot` → `net: sim status=<0..20>` →（每次尝试打印）`net: reg_a=<stat> reg_b=<stat> registered=<0/1>` →
   `net: registered` → `net: dial apn="..."` 或 `net: dial apn="" (empty -> network/default)` →
   `net: dial ok ip=<v4> dns1=<v4> dns2=<v4>` → `net: shell ready (PING STATUS DNS [host] SYNC [host] ASYNC [host] DIAL BOOT)`，
@@ -318,5 +321,5 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   `SYNC [host]`→`sync <host> ip=<v4> ms=<n> resp="HTTP/1.0 200 OK"`（阻塞 socket + `lwip_select` 分片）；
   `ASYNC [host]`→`async <host> ip=<v4> ms=<n> resp="HTTP/1.0 200 OK"`（非阻塞 connect + async 槽/reactor，
   期间心跳不断）；`DIAL`→`dial ok ip=.. dns1=.. dns2=..`（worker 重试 PDP）；`BOOT`→软进下载。
-  所有 socket 都是非阻塞的，阻塞等待统一由 20 ms `lwip_select` 分片（持 `ec200a_os::Mutex` 全局 lwIP 锁）实现，
+  所有 socket 都是非阻塞的，阻塞等待统一由 20 ms `lwip_select` 分片（持 `ec200a_hal::os::Mutex` 全局 lwIP 锁）实现，
   因此同一时刻同步线程与异步任务可以各持 fd 共存。

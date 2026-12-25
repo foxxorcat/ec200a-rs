@@ -4,8 +4,6 @@ members = [
     "crates/ec200a-sys",
     "crates/ec200a-rt",
     "crates/ec200a-hal",
-    "crates/ec200a-os",
-    "crates/ec200a-net",
     "apps/bringup",
     "apps/embassy_demo",
     "apps/os_demo",

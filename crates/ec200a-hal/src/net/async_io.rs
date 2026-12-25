@@ -3,7 +3,7 @@
 //!
 //! ## Design (zero allocation)
 //! * [`init`] creates a static `Mutex<SlotTable>` (8 slots) and spawns the
-//!   `net_reactor` ThreadX thread (`ec200a_os::Task::spawn`, 12 KiB stack).
+//!   `net_reactor` ThreadX thread (`crate::os::Task::spawn`, 12 KiB stack).
 //! * Each async socket owns one slot (`fd` + read/write `Waker`s + armed
 //!   flags).  A [`ReadyFuture`] registers the current task's waker in the
 //!   slot for the wanted direction and returns `Pending`.
@@ -25,7 +25,7 @@
 //! ## Coexistence with the sync API
 //! Every lwIP call (reactor's `select`, socket ops, sync API) goes through
 //! the same global lwIP lock, held only for the call or one 20 ms select
-//! slice — so a background ThreadX thread using [`crate::sync::TcpStream`]
+//! slice — so a background ThreadX thread using [`crate::net::sync::TcpStream`]
 //! and embassy tasks using [`AsyncTcpStream`] run concurrently.
 //!
 //! ## Waker lifetime
@@ -42,13 +42,13 @@ use core::pin::Pin;
 use core::sync::atomic::{AtomicBool, Ordering};
 use core::task::{Context, Poll, Waker};
 
-use ec200a_os::{Mutex, MutexGuard, Task, WAIT_FOREVER_MS};
+use crate::os::{Mutex, MutexGuard, Task, WAIT_FOREVER_MS};
 use embassy_time::Timer;
 
-use crate::error::Error;
-use crate::lwip;
-use crate::lwip::{MASK_READ, MASK_WRITE};
-use crate::sync::DEFAULT_CONNECT_TIMEOUT_MS;
+use super::error::Error;
+use super::lwip;
+use super::lwip::{MASK_READ, MASK_WRITE};
+use super::sync::DEFAULT_CONNECT_TIMEOUT_MS;
 
 /// Fixed number of concurrent async sockets (read + write share one slot per
 /// socket; a socket has at most one active wait at a time).
@@ -123,13 +123,13 @@ fn lock_slots() -> Result<MutexGuard<'static, SlotTable>, Error> {
 }
 
 /// Initialize the async reactor: create the slot table and spawn the
-/// `net_reactor` ThreadX thread.  Also calls [`crate::init`] for the lwIP
+/// `net_reactor` ThreadX thread.  Also calls [`super::init`] for the lwIP
 /// lock.  Idempotent; zero allocation.
 ///
 /// Call once from a task context after the OS hand-off and before spawning
 /// embassy tasks that use async sockets.
 pub fn init() -> Result<(), Error> {
-    crate::init()?;
+    super::init()?;
     if REACTOR_READY.load(Ordering::Acquire) {
         return Ok(());
     }
@@ -516,7 +516,7 @@ impl AsyncTcpStream {
         match lwip::connect_start(fd, addr)? {
             lwip::ConnectStart::Connected => Ok(()),
             lwip::ConnectStart::InProgress => {
-                let start = ec200a_os::systicks();
+                let start = crate::os::systicks();
                 loop {
                     let elapsed = lwip::elapsed_ms_since(start);
                     if elapsed >= timeout_ms {

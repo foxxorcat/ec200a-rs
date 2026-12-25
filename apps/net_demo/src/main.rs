@@ -38,13 +38,13 @@ use core::mem::MaybeUninit;
 use core::net::{Ipv4Addr, SocketAddrV4};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, AtomicU8, Ordering};
 
+use ec200a_hal::net::async_io::{self, AsyncTcpStream};
+use ec200a_hal::net::cellular::{Modem, NetworkStatus, IP_VERSION_IPV4};
+use ec200a_hal::net::embedded_io::Write as _;
+use ec200a_hal::net::embedded_io_async::Write as _;
+use ec200a_hal::net::{sync, Error};
+use ec200a_hal::os::Task;
 use ec200a_hal::{download, port3};
-use ec200a_net::async_io::{self, AsyncTcpStream};
-use ec200a_net::cellular::{Modem, NetworkStatus, IP_VERSION_IPV4};
-use ec200a_net::embedded_io::Write as _;
-use ec200a_net::embedded_io_async::Write as _;
-use ec200a_net::{sync, Error};
-use ec200a_os::Task;
 use ec200a_rt::embassy;
 use ec200a_sys::diag;
 use embassy_time::{with_timeout, Duration, Timer};
@@ -181,7 +181,7 @@ fn ip_from_atom(v: u32) -> Ipv4Addr {
 }
 
 fn elapsed_ms_since(start: u32) -> u32 {
-    ec200a_os::systicks()
+    ec200a_hal::os::systicks()
         .wrapping_sub(start)
         .wrapping_mul(5)
 }
@@ -263,7 +263,7 @@ fn first_line_len(s: &[u8]) -> usize {
 
 fn run_sync(host: &[u8], out: &mut [u8; RESP_MAX]) -> Result<(usize, Ipv4Addr, u32), Error> {
     let host_str = core::str::from_utf8(host).map_err(|_| Error::InvalidArg)?;
-    let start = ec200a_os::systicks();
+    let start = ec200a_hal::os::systicks();
     let ip = sync::resolve_v4(host_str)?;
     let mut stream = sync::TcpStream::connect(SocketAddrV4::new(ip, 80), 8000)?;
     stream.set_write_timeout(Some(5000));
@@ -312,7 +312,7 @@ pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
         }
         let host = &hbuf[..hlen.min(HOST_MAX)];
 
-        let start = ec200a_os::systicks();
+        let start = ec200a_hal::os::systicks();
         let mut err = 0i32;
         let mut rlen = 0usize;
         let mut result_ip = 0u32;
@@ -413,7 +413,7 @@ async fn submit_job(st: &'static NetState, kind: u8, host: &[u8]) -> Result<(), 
     if host.len() > HOST_MAX {
         return Err(-22);
     }
-    let start = ec200a_os::systicks();
+    let start = ec200a_hal::os::systicks();
     loop {
         if st.job_state.load(Ordering::Acquire) == JOB_IDLE {
             break;
@@ -622,7 +622,7 @@ async fn cmd_async(st: &'static NetState, arg: &[u8]) {
             return;
         }
     };
-    let start = ec200a_os::systicks();
+    let start = ec200a_hal::os::systicks();
     let mut req = [0u8; REQ_MAX];
     let rn = build_request(host, &mut req);
     if rn == 0 {
@@ -867,8 +867,8 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
         diag::write(diag::OFF_OPEN_RC, open_rc as u32);
         Line::new().s("net demo: boot\r\n").send();
 
-        // 2) global lwIP lock (ec200a_os::Mutex) — required before any socket.
-        if let Err(e) = ec200a_net::init() {
+        // 2) global lwIP lock (ec200a_hal::os::Mutex) — required before any socket.
+        if let Err(e) = ec200a_hal::net::init() {
             diag::write(diag::OFF_TASK_RC, e.code() as u32);
             fatal(e.code());
         }

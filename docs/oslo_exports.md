@@ -64,7 +64,7 @@
 ## 3. 可用接口（按域，名称取自 CSV 的已恢复项）
 
 > `ql_*` 签名以 `docs/ql_symbols.csv` / 归档 `QL_SYMBOLS.md` 为准；**未在真机或反汇编核对过的签名不要直接用**。
-> 本仓库已核对并封装的 13 个 FFI 见 `crates/ec200a-sys/src/ffi.rs` 与 `docs/boot_abi.md` §6。
+> 本仓库已核对并封装的 58 个 FFI stub 见 `crates/ec200a-sys/src/ffi.rs`（RTOS/UART/时钟/复位等见 `docs/boot_abi.md` §6，SIM/驻网/拨号/lwIP 见 `docs/net_abi.md`）。
 
 ### 3.1 网络 / 4G（`network` 164 + `cellular` 96）
 
@@ -116,7 +116,7 @@ veneer（`MOV R12,#0x1211; BX R12`）目标不可静态解析，**未证实，�
 
 ## 4. 与本仓库实现的关系
 
-* `crates/ec200a-sys/src/addr.rs`：只固化本仓库实际使用的绝对地址（`ffi.rs` 的 13 个 FFI 与 `0xD4014090`、
+* `crates/ec200a-sys/src/addr.rs`：只固化本仓库实际使用的绝对地址（`ffi.rs` 的 58 个 FFI stub 与 `0xD4014090`、
   `0x06B47AB8`）；新增导出前先查 `docs/oslo_exports.csv` 并在 `docs/ql_symbols.csv` / 归档核对签名。
 * `crates/ec200a-sys/src/ffi.rs`：Thumb `movw/movt r12; bx r12` 桩（`cache_clean_invalidate` 为 ARM 直跳）。
 * 动态解析（`resolver`）用于一次性/低频调用；热路径用静态 FFI。

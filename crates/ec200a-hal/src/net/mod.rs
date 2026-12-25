@@ -1,9 +1,10 @@
-//! `ec200a-net` — EC200A cellular management + lwIP sockets, **zero-allocation**.
+//! `ec200a_hal::net` — EC200A cellular management + lwIP sockets, **zero-allocation**
+//! (feature `net` of `ec200a-hal`).
 //!
-//! Depends on `ec200a-sys` (OSLO exports), `ec200a-os` (global lwIP mutex,
-//! reactor thread, clock) and `embedded-io` (sync traits); the optional
-//! `embassy` feature adds `embedded-io-async` + `embassy-time` for the async
-//! API.  No `alloc`, no global allocator, no heap anywhere.
+//! Uses `ec200a-sys` (OSLO exports), [`crate::os`] (global lwIP mutex, reactor
+//! thread, clock) and `embedded-io` (sync traits); the optional `embassy`
+//! feature adds `embedded-io-async` + `embassy-time` for the async API.  No
+//! `alloc`, no global allocator, no heap anywhere.
 //!
 //! | module | role |
 //! |---|---|
@@ -13,7 +14,7 @@
 //!
 //! ## Threading and coexistence
 //! * Call [`init`] once (after the OS hand-off) before any network/socket API;
-//!   it creates the global lwIP lock (`ec200a_os::Mutex<()>`).  Every lwIP
+//!   it creates the global lwIP lock (`crate::os::Mutex<()>`).  Every lwIP
 //!   call is serialized by that lock, and blocking waits only hold it for
 //!   20 ms `lwip_select` slices — so **sync sockets** (e.g. a background
 //!   ThreadX thread using [`sync::TcpStream`]) and **async sockets** (embassy
@@ -25,8 +26,6 @@
 //!   NOT auto-activated unless `ql_set_auto_connect` was called, which the
 //!   original C startup never did) are documented in `docs/net_abi.md` §1;
 //!   [`cellular::Modem::start_data_call`] performs the explicit activation.
-#![no_std]
-
 pub mod cellular;
 mod error;
 mod lwip;
@@ -35,16 +34,15 @@ pub mod sync;
 #[cfg(feature = "embassy")]
 pub mod async_io;
 
-pub use ec200a_os as os;
 // Re-export the trait crates so applications need no extra dependency:
-// `use ec200a_net::embedded_io::{Read, Write};` (sync) and, with feature
-// `embassy`, `use ec200a_net::embedded_io_async::{Read, Write};` (async).
+// `use ec200a_hal::net::embedded_io::{Read, Write};` (sync) and, with feature
+// `embassy`, `use ec200a_hal::net::embedded_io_async::{Read, Write};` (async).
 pub use embedded_io;
 #[cfg(feature = "embassy")]
 pub use embedded_io_async;
 pub use error::Error;
 
-/// Initialize the global lwIP lock (`ec200a_os::Mutex<()>`).  Zero allocation.
+/// Initialize the global lwIP lock (`crate::os::Mutex<()>`).  Zero allocation.
 ///
 /// Call once after the OS hand-off (before any [`cellular`], [`sync`] or
 /// `async_io` operation).  Idempotent.  Does not touch the network itself.

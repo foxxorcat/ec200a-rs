@@ -7,7 +7,7 @@ use ec200a_sys::ffi::{
     ql_rtos_semaphore_wait,
 };
 
-use crate::{Error, WAIT_FOREVER_MS};
+use super::{Error, WAIT_FOREVER_MS};
 
 /// Owned ThreadX/OSA semaphore.  Deletes the OS object on drop.
 ///

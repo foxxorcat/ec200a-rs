@@ -1,9 +1,11 @@
 # ec200a-rs — EC200A 纯 Rust 固件（BETA0002 / BETA0905 底座）
 
 EC200A（ASR1803S，ARMv7-R）应用侧纯 Rust 固件工程：从 OSLO 交接进入，建立 ThreadX 任务，
-跑 USB REPL 心跳，并可在收到 `BOOT` 后软进 OBM 下载模式。`no_std`；`ec200a-rt` 提供
-`no_std + alloc` 基础（heap 区地址 API、nested-safe `critical-section`、可选 ThreadX 后端
-embassy 运行时），分配器只允许出现在应用层。
+跑 USB REPL 心跳，并可在收到 `BOOT` 后软进 OBM 下载模式。`no_std`；workspace 收敛为 **3 个核心
+crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200a-sys`）、`ec200a-hal`
+（硬件 + `os` 原语 + feature `net` 的 `net` 4G/lwIP 层；只依赖 `ec200a-sys` 及可选 trait crate）。
+`ec200a-rt` 提供 heap 区地址 API、nested-safe `critical-section`、可选 ThreadX 后端 embassy
+运行时（`embassy` feature 默认关）；分配器只允许出现在应用层。
 
 四个应用（都输出单层 ZIP 刷机包，`tools/build.ps1 -App <name>`）：
 
@@ -21,14 +23,14 @@ embassy 运行时），分配器只允许出现在应用层。
   heap used/free），(b) 异步轮询 port 3 RX：`PING`→`PONG`、`MEM`→堆统计、`BOOT`→软进下载。
   **真机验证通过**（`96d69b2` 构建：raw 13,016 B / heap 1,296,880 B，`MEM` 输出
   `start=0x07333610 end=0x07470000 total=1296880`）：1000 ms 节拍精准、动态分配无泄漏、1.24 MiB 堆健康。
-  当前构建复用 `ec200a-os` 后 raw 13,656 B / heap 1,296,224 B（`MEM` 预期
-  `start=0x073338A0 end=0x07470000 total=1296224`），静态校验 41/41，待再次上机复核。
-* **`apps/os_demo`** — 零分配 OS 原语验证：`ec200a-os` 的 `Mutex<u32>`/`Queue<u32>`/`Task`/`block_on`；
+  当前构建（rt 直接调 `ec200a-sys`、不依赖 hal）raw 13,616 B / heap 1,296,264 B（`MEM` 预期
+  `start=0x07333878 end=0x07470000 total=1296264`），静态校验 41/41，待再次上机复核。
+* **`apps/os_demo`** — 零分配 OS 原语验证：`ec200a_hal::os` 的 `Mutex<u32>`/`Queue<u32>`/`Task`/`block_on`；
   后台 ThreadX 线程与主线程并发争抢 mutex 累加并经 value-copy 队列传递；后台线程
   `block_on(Timer::after_millis(200))` 验证跨线程 `block_on`；主线程 embassy 执行器每秒打印
   `os stats: mutex_val=.. queue_rx=.. block_on_cnt=..`，保留 `PING`/`STATS`/`BOOT` 命令。
   无 `#[global_allocator]`、无 `alloc`。**真机验证通过**（并发统计与后台 `block_on(Timer)` 正常）；
-  当前构建 raw 8,608 B / app.bin 4,345 B，静态校验 35/35。
+  当前构建 raw 8,524 B / app.bin 4,296 B，静态校验 35/35。
 * **`apps/net_demo`** — 4G 联网 + lwIP 同步/异步共存验证（零分配、无 `alloc`）：上电在 port 3 打印
   SIM 状态 → 用 `ql_nw_wait_register(10, 2)` 循环等待双域驻网成功 → 读默认 APN（空则空串交给网络分配）
   → 显式 `ql_start_data_call(sim=1, IPv4, apn, "", "", 0)` 激活 PDP → 打印分配的 IPv4 与主备 DNS；
@@ -37,8 +39,8 @@ embassy 运行时），分配器只允许出现在应用层。
   `SYNC [host]`（后台 ThreadX 线程用阻塞 `sync::TcpStream` 发 `HTTP/1.0 GET /` 打印响应首行）、
   `ASYNC [host]`（embassy 任务用 `AsyncTcpStream`（非阻塞 connect + slot/reactor 唤醒）发同一请求，
   期间心跳继续）、`DIAL`（worker 重试拨号）、`BOOT`→软进下载。零分配（无 `#[global_allocator]`/`alloc`：
-  固定 8 个 async 槽 + 静态单任务槽 + 栈上缓冲区）。当前构建 raw 28,708 B / app.bin 13,093 B /
-  heap 1,280,072 B，静态校验 34/34。**尚未上真机**（4G/lwIP 为纯静态核对）。
+  固定 8 个 async 槽 + 静态单任务槽 + 栈上缓冲区）。当前构建 raw 29,164 B / app.bin 13,319 B /
+  heap 1,279,616 B，静态校验 34/34。**尚未上真机**（4G/lwIP 为纯静态核对）。
 
 ## 工具链
 
@@ -72,21 +74,23 @@ pwsh -File tools/build.ps1 -App bringup        # 或 -App embassy_demo / -App os
 ```
 crates/ec200a-sys/    OSLO 固定地址 + extern "C" FFI（绝对地址 stub：UART/RTOS/信号量/mutex/queue/flag/
                       SIM/驻网/拨号/lwIP/时钟/复位/cache）+ 动态 resolver（ql_sym_lookup）+ 诊断区 0x07C7F100
-crates/ec200a-rt/     link.ld（基址 0x07330000，RAM_END 0x07470000，导出 __heap_start/__heap_end）、
-                      APP 头 3 指针、entry0/4/8、.bss 清零、版本防呆（0x06B51BBC / 0x06ACB071）、
-                      panic_handler、heap_region()、critical-section（CPSR 保存/恢复）、
-                      可选 feature `embassy`（raw Executor + __pender 信号量 + 5 ms tick 时间驱动；
-                      信号量/时间基/任务睡眠复用 ec200a-os）
-crates/ec200a-os/    零分配 OS 原语（仅依赖 ec200a-sys）：Semaphore / Mutex<T>+Guard / Queue<T: Copy> /
-                      Task / block_on（局部 Semaphore + RawWaker）；ThreadX/ql_rtos_* 安全封装
-crates/ec200a-net/    4G 蜂窝管理 + lwIP Socket（零分配，仅 ec200a-sys/ec200a-os/embedded-io，
-                      可选 embassy → embedded-io-async + embassy-time）：
-                      cellular（Modem/DataCall：SIM/驻网/显式 PDP/IPv4/DNS/wait_register）、
-                      sync（TcpStream/embedded-io Read+Write/UdpSocket/resolve_v4）、
-                      async_io（8 槽 + net_reactor ThreadX 线程 + O_NONBLOCK select；
-                      AsyncTcpStream/embedded-io-async Read+Write/AsyncUdpSocket）；
-                      全局 lwIP 锁（ec200a-os::Mutex）+ 20 ms select 分片保证同步/异步共存
-crates/ec200a-hal/    USB port 3（TX 门控 0x06B32F54 + open/write/read）、软进下载（仍无 alloc）
+crates/ec200a-rt/     只依赖 ec200a-sys（严禁依赖 ec200a-hal）：link.ld（基址 0x07330000，
+                      RAM_END 0x07470000，导出 __heap_start/__heap_end）、APP 头 3 指针、entry0/4/8、
+                      .bss 清零、版本防呆（0x06B51BBC / 0x06ACB071）、panic_handler、heap_region()、
+                      critical-section（CPSR 保存/恢复）、可选 feature `embassy`（raw Executor +
+                      __pender 信号量 + 5 ms tick 时间驱动；信号量/时间基/任务睡眠直接调 ec200a-sys）
+crates/ec200a-hal/    只依赖 ec200a-sys（feature 默认全关，不拖累 bringup）：
+                      port3 — USB port 3（TX 门控 0x06B32F54 + open/write/read）、
+                      download — 软进下载（0x07C7F048=0x444B4E4F + cache flush + reset）；
+                      os — 零分配 OS 原语（Semaphore / Mutex<T>+Guard / Queue<T: Copy> / Task /
+                        block_on（局部 Semaphore + RawWaker）/ systicks；无 alloc/embassy-executor）；
+                      net（feature `net`，启用 embedded-io）— 4G 蜂窝管理 + lwIP Socket（零分配）：
+                        cellular（Modem/DataCall：SIM/驻网/显式 PDP/IPv4/DNS/wait_register）、
+                        sync（TcpStream/embedded-io Read+Write/UdpSocket/resolve_v4）、
+                        async_io（feature `embassy`，启用 embedded-io-async + embassy-time：8 槽 +
+                          net_reactor ThreadX 线程 + O_NONBLOCK select；AsyncTcpStream/
+                          embedded-io-async Read+Write/AsyncUdpSocket）；
+                        全局 lwIP 锁（crate::os::Mutex）+ 20 ms select 分片保证同步/异步共存
 apps/bringup/         bring-up 应用（心跳 + BOOT 检测；无 alloc、无 embassy）
 apps/embassy_demo/    embassy 应用（global_allocator + 2 个 async 任务：心跳/命令 shell）
 apps/os_demo/         零分配 OS 原语验证（后台 ThreadX 线程 mutex/queue 生产者 + block_on(Timer)；
@@ -112,7 +116,7 @@ dist/                 构建产物（gitignore）
 * [`docs/net_abi.md`](docs/net_abi.md) — 4G 驻网/PDP 激活责任 + lwIP 最小闭环：函数清单/精确签名/
   结构体布局（`sockaddr_in`、`ql_data_call_info_s`、`addrinfo`、`fd_set`/`timeval`、`O_NONBLOCK`、
   `lwip_select`）、`ql_nw_wait_register` 与驻网判据（`out[0]`/`out[24]` ∈ {1,5}）、`sim_id` 1..8、
-  fd 0..127 与 fd_set 下标、非阻塞 connect 完成判据、调用序列与未知项（`ec200a-net`/`net_demo` 的 ABI 依据）
+  fd 0..127 与 fd_set 下标、非阻塞 connect 完成判据、调用序列与未知项（`ec200a_hal::net`/`net_demo` 的 ABI 依据）
 * [`docs/oslo_exports.md`](docs/oslo_exports.md) + [`docs/oslo_exports.csv`](docs/oslo_exports.csv) —
   OSLO 导出表（474 静态项 + 1 预置项；439 项哈希核对恢复，35 项未恢复）与可用接口（网络/4G、
   外设、Flash/FS、RTOS、低功耗）及动态 resolver 用法

@@ -661,7 +661,7 @@ lwip_close(fd);
   `sub_73673C6(121548472)` … `sub_73673B8(121548472, 1)`（`0x7365196`/`0x73651AE`、`0x7365354` 等）**[核]**。
 * **建议**：所有 `lwip_*` 调用放在**同一个任务**里（或自己加互斥）；不要在中断里调用；`ql_*` 网络 API 内部
   有 OSLO 自己的 mutex（`datacall_mutex`、`nw_mutex`），但**阻塞型 `ql_start_data_call` 可能阻塞数十秒**，
-  不要放在高频/看门狗敏感路径；若需并发，用 `ql_rtos_task_create` 起独立线程（参考 `ec200a-os`）。
+  不要放在高频/看门狗敏感路径；若需并发，用 `ql_rtos_task_create` 起独立线程（参考 `ec200a_hal::os`）。
 * 回调 `ql_wan_start(cb)` 在 OSLO 线程上下文执行；APP 回调里只做置标志/发信号量（原 APP 存 `[0x746EDEC]`
   再转发给上层，不做重活）**[核]**。
 

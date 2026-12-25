@@ -23,7 +23,7 @@ use ec200a_sys::ffi::{
     ql_start_data_call, ql_stop_data_call,
 };
 
-use crate::error::Error;
+use super::error::Error;
 
 /// Valid SIM ids (`1..=8`; `docs/net_abi.md` §1.1/§2.2 — first argument of the
 /// data-call APIs, 1-based).
@@ -357,7 +357,7 @@ impl Modem {
         let mut tries = 0u32;
         while !info.is_active() && tries < 20 {
             tries += 1;
-            let _ = ec200a_os::Task::sleep_ms(50);
+            let _ = crate::os::Task::sleep_ms(50);
             info = self.query_data_call(IP_VERSION_BOTH)?;
         }
         if !info.is_active() {

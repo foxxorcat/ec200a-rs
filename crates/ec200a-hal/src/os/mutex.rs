@@ -10,7 +10,7 @@ use ec200a_sys::ffi::{
     ql_rtos_mutex_unlock,
 };
 
-use crate::{Error, WAIT_FOREVER_MS};
+use super::{Error, WAIT_FOREVER_MS};
 
 /// Mutex-protected value.
 ///
@@ -75,7 +75,7 @@ impl<T: ?Sized> Mutex<T> {
     pub fn lock(&self) -> MutexGuard<'_, T> {
         match self.raw_lock(WAIT_FOREVER_MS) {
             Ok(()) => MutexGuard::new(self),
-            Err(_) => panic!("ec200a-os: mutex lock failed"),
+            Err(_) => panic!("ec200a_hal::os: mutex lock failed"),
         }
     }
 

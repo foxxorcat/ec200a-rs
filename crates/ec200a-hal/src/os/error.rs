@@ -1,4 +1,4 @@
-//! Error type shared by all `ec200a-os` wrappers.
+//! Error type shared by all `ec200a_hal::os` wrappers.
 
 /// Negative OS return code from a `ql_rtos_*` export (see `docs/boot_abi.md` §6).
 ///

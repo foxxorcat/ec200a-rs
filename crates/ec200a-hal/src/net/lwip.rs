@@ -4,7 +4,7 @@
 //! The lwIP socket layer is NOT safe for arbitrary concurrent callers on this
 //! firmware (see `docs/net_abi.md` §5.1: the original APP wraps socket calls
 //! in its own mutex).  Every lwIP call in this crate therefore goes through
-//! one global `ec200a_os::Mutex<()>` created by [`crate::init`].  Blocking
+//! one global `crate::os::Mutex<()>` created by [`super::init`].  Blocking
 //! waits never hold that lock: they use `lwip_select` in **20 ms slices**
 //! (lock held only for the slice), so the sync API and the async reactor can
 //! interleave on different threads.  `errno` (`ql_get_soc_errno`) is read
@@ -20,14 +20,14 @@ use core::net::{Ipv4Addr, SocketAddrV4};
 use core::ptr::null_mut;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-use ec200a_os::{Mutex, MutexGuard, WAIT_FOREVER_MS};
+use crate::os::{Mutex, MutexGuard, WAIT_FOREVER_MS};
 use ec200a_sys::ffi::{
     lwip_bind, lwip_close, lwip_connect, lwip_fcntl, lwip_freeaddrinfo, lwip_getaddrinfo,
     lwip_getaddrinfo_with_pcid, lwip_getsockopt, lwip_getTcpState, lwip_recv, lwip_recvfrom,
     lwip_select, lwip_send, lwip_sendto, lwip_socket, netif_get_default_nw, ql_get_soc_errno,
 };
 
-use crate::error::Error;
+use super::error::Error;
 
 // ---------------------------------------------------------------------------
 // Constants (verified in docs/net_abi.md §3.5 + §2; [推] items marked below)
@@ -55,9 +55,11 @@ pub(crate) const TCP_STATE_ESTABLISHED: i32 = 4;
 
 /// `fd_set` size in bytes (32 B = 256 bits; `docs/net_abi.md` §3.5).
 pub(crate) const FD_SET_BYTES: usize = 32;
-/// Read direction bit of a reactor request/ready mask.
+/// Read direction bit of a reactor request/ready mask (async reactor only).
+#[cfg(feature = "embassy")]
 pub(crate) const MASK_READ: u8 = 0b01;
-/// Write direction bit of a reactor request/ready mask.
+/// Write direction bit of a reactor request/ready mask (async reactor only).
+#[cfg(feature = "embassy")]
 pub(crate) const MASK_WRITE: u8 = 0b10;
 /// `lwip_socket()` fd base (0 unless the OSLO lwIP adds `LWIP_SOCKET_OFFSET`;
 /// verified value in `docs/net_abi.md` §5 / §2).
@@ -79,7 +81,7 @@ static LWIP_MUTEX: LwipMutexCell = LwipMutexCell(UnsafeCell::new(MaybeUninit::un
 static LWIP_LOCK_READY: AtomicBool = AtomicBool::new(false);
 static INIT_CLAIM: AtomicBool = AtomicBool::new(false);
 
-/// Create the global lwIP lock (`ec200a_os::Mutex<()>`).  Zero allocation.
+/// Create the global lwIP lock (`crate::os::Mutex<()>`).  Zero allocation.
 ///
 /// Must be called once from a thread context after the OS hand-off; it is
 /// idempotent and thread-safe (concurrent callers spin briefly until ready).
@@ -174,6 +176,7 @@ pub(crate) fn fdset_set(set: &mut [u8; FD_SET_BYTES], fd: i32) {
 }
 
 #[inline]
+#[cfg(feature = "embassy")]
 pub(crate) fn fdset_isset(set: &[u8; FD_SET_BYTES], fd: i32) -> bool {
     let idx = fdset_index(fd);
     if idx >= 0 && (idx as usize) < FD_SET_BYTES * 8 {
@@ -203,7 +206,7 @@ impl Timeval {
 /// Milliseconds elapsed since `start` (`systicks` tick = 5 ms, wrapping u32).
 #[inline]
 pub(crate) fn elapsed_ms_since(start: u32) -> u32 {
-    ec200a_os::systicks()
+    crate::os::systicks()
         .wrapping_sub(start)
         .wrapping_mul(5)
 }
@@ -516,6 +519,7 @@ pub(crate) fn wait_ready_since(
 /// connect.
 ///
 /// Returns the number of slots with at least one ready bit.
+#[cfg(feature = "embassy")]
 pub(crate) fn select_fds(fds: &[i32], slice_ms: u32, masks: &mut [u8]) -> Result<usize, Error> {
     let mut rset = [0u8; FD_SET_BYTES];
     let mut wset = [0u8; FD_SET_BYTES];

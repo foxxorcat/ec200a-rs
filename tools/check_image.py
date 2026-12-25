@@ -1153,55 +1153,75 @@ def checks_os_demo(img, ck):
     # O3 background ThreadX thread: mutex lock (contention) + queue send + Timer + block_on (local Semaphore + wait)
     ins = img.disasm(bg_name)
     ts, names = target_info(ins)
-    mutex_lock = img.find('ec200a_os', 'mutex', '4lock')
-    queue_send = img.find('ec200a_os', '5queue', '4send')
-    sem_new = img.find('ec200a_os', 'semaphore', '3new')
-    sem_drop = img.find('ec200a_os', 'semaphore', 'drop')
+    mutex_lock = img.find('ec200a_hal', '2os', 'mutex', '4lock')
+    queue_send = img.find('ec200a_hal', '2os', '5queue', '4send')
+    sem_new = img.find('ec200a_hal', '2os', 'semaphore', '3new')
+    sem_drop = img.find('ec200a_hal', '2os', 'semaphore', 'drop')
     guard_drop = img.find('MutexGuard', 'drop_glue')
     timerish = [n for n in names if 'embassy_time' in n and 'timer' in n]
     req = {
         'mutex_lock': img.addr(mutex_lock) if mutex_lock else None,
         'queue_send': img.addr(queue_send) if queue_send else None,
-        'sem_new': img.addr(sem_new) if sem_new else None,
-        'sem_drop': img.addr(sem_drop) if sem_drop else None,
         'guard_drop': img.addr(guard_drop) if guard_drop else None,
         'sem_wait': img.addr('ql_rtos_semaphore_wait'),
     }
-    ck.check(all(a is not None and a in ts for a in req.values()) and timerish
-             and img.addr('ql_power_reset') not in ts,
+    # Semaphore::new / Drop are either separate ec200a_hal::os symbols or
+    # inlined into the caller (the block_on semaphore is stack-local); either
+    # form must show the create / delete stub call in os_bg_entry.
+    sem_create_ok = (img.addr(sem_new) in ts) if sem_new else (img.addr('ql_rtos_semaphore_create') in ts)
+    sem_drop_ok = (img.addr(sem_drop) in ts) if sem_drop else (img.addr('ql_rtos_semaphore_delete') in ts)
+    ck.check(all(a is not None and a in ts for a in req.values()) and sem_create_ok and sem_drop_ok
+             and timerish and img.addr('ql_power_reset') not in ts,
              'O3 后台 ThreadX 线程 os_bg_entry: Mutex::lock + Queue::send + Timer（block_on 跨线程）'
-             ' + Semaphore::new/wait/drop + MutexGuard drop（均经 ec200a-os 封装）',
-             'missing=%s timer=%s' % ([k for k, v in req.items() if not v or v not in ts], [n[:44] for n in timerish[:3]]))
+             ' + Semaphore::new(create)/wait/delete + MutexGuard drop（ec200a_hal::os 封装，允许内联）',
+             'missing=%s sem_create=%s sem_delete=%s timer=%s' % (
+                 [k for k, v in req.items() if not v or v not in ts], sem_create_ok, sem_drop_ok,
+                 [n[:44] for n in timerish[:3]]))
 
     # O4 block_on waker: RawWaker hierarchy (clone/wake_by_ref/drop_waker/VTABLE) + Semaphore create/release/delete wiring
-    clone = img.find('ec200a_os', 'block_on', '5clone')
-    wake = img.find('ec200a_os', 'block_on', '11wake_by_ref')
-    wake_raw = img.find('ec200a_os', 'block_on', '4wake')  # optional: merged into wake_by_ref
-    dropw = img.find('ec200a_os', 'block_on', '10drop_waker')
-    vtab = img.find('ec200a_os', 'block_on', 'VTABLE')
+    clone = img.find('ec200a_hal', '2os', '8block_on', '5clone')
+    wake = img.find('ec200a_hal', '2os', '8block_on', '11wake_by_ref')
+    wake_raw = img.find('ec200a_hal', '2os', '8block_on', '4wake')  # optional: merged into wake_by_ref
+    dropw = img.find('ec200a_hal', '2os', '8block_on', '10drop_waker')
+    vtab = img.find('ec200a_hal', '2os', '8block_on', 'VTABLE')
     vt_ok = False
     vt_vals = []
-    if clone and wake and dropw and vtab:
+    drop_slot = ''
+    if clone and wake and vtab:
         vt_vals = [img.u32(img.addr(vtab) + 4 * i) for i in range(4)]
         w1 = img.addr(wake_raw) if wake_raw else img.addr(wake)
-        vt_ok = vt_vals == [img.addr(clone), w1, img.addr(wake), img.addr(dropw)]
+        # The drop slot may be the dedicated `block_on::drop_waker` symbol or an
+        # identical empty waker-drop function merged with another crate's drop
+        # (LLVM mergefunc; both are no-op waker drops).  Either way it must be a
+        # `*drop*` symbol, and the other three slots must be exact.
+        for n, (a, _sz, t) in syms.items():
+            if a == vt_vals[3] and t in 'tT':
+                drop_slot = n
+                break
+        vt_ok = (vt_vals[:3] == [img.addr(clone), w1, img.addr(wake)]
+                 and (bool(dropw) and vt_vals[3] == img.addr(dropw) or 'drop' in drop_slot))
     w_ts, w_names = target_info(img.disasm(wake)) if wake else (set(), [])
     rel_addr = img.addr('ql_rtos_semaphore_release')
     wake_ok = rel_addr in w_ts or any('ql_rtos_semaphore_release' in n for n in w_names)
     clone_refs_vt = bool(clone and vtab and img.addr(vtab) in [v for (_, _, _, _, v) in img.ldr_literals(img.disasm(clone))])
-    # Semaphore::new -> semaphore_create; Semaphore::drop -> semaphore_delete; __pender -> semaphore_release (thunk)
+    # Semaphore::new -> semaphore_create; Semaphore::drop -> semaphore_delete;
+    # __pender -> semaphore_release (thunk).  new/drop may be inlined into
+    # os_bg_entry (stack-local block_on semaphore), in which case the same
+    # create/delete stub calls appear directly in its targets.
     new_ts, new_names = target_info(img.disasm(sem_new)) if sem_new else (set(), [])
     drop_ts, drop_names = target_info(img.disasm(sem_drop)) if sem_drop else (set(), [])
     p_ts, p_names = target_info(img.disasm('__pender'))
     pend_ok = rel_addr in p_ts or any('ql_rtos_semaphore_release' in n for n in p_names)
     poll_bad = any('poll' in n for n in p_names)
-    new_ok = img.addr('ql_rtos_semaphore_create') in new_ts or any('ql_rtos_semaphore_create' in n for n in new_names)
-    drop_ok = img.addr('ql_rtos_semaphore_delete') in drop_ts or any('ql_rtos_semaphore_delete' in n for n in drop_names)
+    new_ok = (img.addr('ql_rtos_semaphore_create') in new_ts or any('ql_rtos_semaphore_create' in n for n in new_names)) if sem_new \
+        else (img.addr('ql_rtos_semaphore_create') in ts)
+    drop_ok = (img.addr('ql_rtos_semaphore_delete') in drop_ts or any('ql_rtos_semaphore_delete' in n for n in drop_names)) if sem_drop \
+        else (img.addr('ql_rtos_semaphore_delete') in ts)
     ck.check(vt_ok and wake_ok and clone_refs_vt and pend_ok and not poll_bad and new_ok and drop_ok,
-             'O4 block_on 零堆唤醒: VTABLE=[clone,wake,wake_by_ref,drop]；wake_by_ref→ql_rtos_semaphore_release；'
-             'Semaphore::new→create / Drop→delete；__pender→release 且不 poll',
-             'vt=%s vt_ok=%s wake_ok=%s clone_vt=%s pend=%s create=%s delete=%s' % (
-                 ['%#x' % v for v in vt_vals], vt_ok, wake_ok, clone_refs_vt, pend_ok, new_ok, drop_ok))
+             'O4 block_on 零堆唤醒(fn/table 地址一致): VTABLE=[clone,wake,wake_by_ref,drop]；wake_by_ref→ql_rtos_semaphore_release；'
+             'Semaphore::new→create / Drop→delete（允许内联）；__pender→release 且不 poll',
+             'vt=%s vt_ok=%s drop_slot=%s wake_ok=%s clone_vt=%s pend=%s create=%s delete=%s' % (
+                 ['%#x' % v for v in vt_vals], vt_ok, drop_slot[:44], wake_ok, clone_refs_vt, pend_ok, new_ok, drop_ok))
 
     # O5 stats_task (main-thread embassy task): Mutex lock + Queue send + try_recv (ql_rtos_queue_wait) + print_stats + Timer
     sp = img.find('stats_task', 'poll')
@@ -1340,7 +1360,7 @@ def checks_net_demo(img, ck):
     rm = full('rust_main')
     rm_calls = cnames(rm)
     rm_vals = [v for (_, _, _, _, v) in img.ldr_literals(rm)]
-    need_rm = ['ql_uart_open', 'ec200a_net4init', 'Modem10sim_status', 'Modem14network_status',
+    need_rm = ['ql_uart_open', 'ec200a_hal3net4init', 'Modem10sim_status', 'Modem14network_status',
                'ql_nw_wait_register', 'Modem16read_default_apn', 'Modem15start_data_call',
                'Modem14stop_data_call', 'Task5spawn', 'embassy3run']
     miss_rm = [k for k in need_rm if not has(rm_calls, k)]
@@ -1361,11 +1381,11 @@ def checks_net_demo(img, ck):
     lit_ok = all(v is not None and v in rm_vals for v in want.values()) and \
         any(0x07C7F100 <= v < 0x07C7F120 for v in rm_vals)
     ck.check(not miss_rm and lit_ok and spawn_calls == 2,
-             'N2 rust_main 启动流程: ql_uart_open + ec200a_net::init + Modem SIM/驻网/APN/拨号'
+             'N2 rust_main 启动流程: ql_uart_open + ec200a_hal::net::init + Modem SIM/驻网/APN/拨号'
              ' + ql_nw_wait_register + 2×Task::spawn（net_bg / net_reactor）+ embassy::run',
              'missing=%s lits=%s spawn_calls=%d' % (miss_rm, lit_ok, spawn_calls))
 
-    # N3: ec200a_os::Task::spawn clone (stack 0x3000 / prio 0x64) -> ql_rtos_task_create
+    # N3: ec200a_hal::os::Task::spawn clone (stack 0x3000 / prio 0x64) -> ql_rtos_task_create
     sp = find1('4Task5spawn')
     sp_txt = ''
     sp_calls = set()
