@@ -53,8 +53,11 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   `NV READ` 只读。`NV` 显式写 `rust_ab_test_a/b` 两次并完整回读，重启后用 `NV READ` 比对序号、槽与 CRC32。启动不写 NV 或发短信。
   `NETSTAT` 只读显示 USB、WAN、ETH 的 IPv4、掩码、标志和包数，按驱动统计字节与包，WAN 合计跨 PDP。
   `FW DUMP` 打印全局模式和 16 条规则的解析结果与 448 B 原文。两条命令均校验 BETA0905 指纹，不改规则或 NAT。
+  `PROXY <lan_port> <dst_ipv4:port>` 显式转发一条 TCP 连接。仅在 USB `192.168.43.1/24` UP、ETH 未启用且 WAN 在线时监听，
+  只接入 `192.168.43.100`，接入、连接、转发时限分别为 30、10、60 s。命令串行等待，保留心跳。详见[实测步骤](docs/net_firewall_abi.md#72-新镜像验收)。
+  `45d26b9` 冷启后实测三网卡统计正常，控制字及 16 条规则全零。原生 AT 接口缺少 gate 控制和可靠恢复能力，不用于生产透明过滤。
   网络命令用 CR 或 LF 结束。Rust 侧使用固定 8 个 async 槽、32 条事件环、静态单任务槽和栈上缓冲区。
-  当前构建 raw 102,760 B / app.bin 50,133 B / heap 1,203,832 B，静态校验 44/44。
+  当前构建 raw 108,548 B / app.bin 52,810 B / heap 1,196,816 B，静态校验 45/45。
   `1fbd56b` 已真机确认 CELL、NITZ、PWR、同步及异步 HTTPS 和 RNDIS 本地入站。`8b0c1b6` 已确认 4G 共享、PDP 和 LTE 通知、普通 ME 短信事件、GSM-7 与 UCS2 提交、NV 双写回读。详见 [片内能力与验收](docs/qpy_onchip_abi.md)。
 * **`apps/periph_demo`** — 强类型 / 异步片上外设、文件系统与低功耗验证（`Peripherals::take` +
   `reborrow`，`ec200a_hal` 的 `periph` feature，零分配、无 `alloc`）：port 3 shell +

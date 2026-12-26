@@ -95,7 +95,8 @@ apps/net_demo/              零分配 4G/lwIP 验证（ec200a_hal::net）：SIM 
                             显式 start_data_call 首次激活 PDP，打印 IPv4/DNS。后台 ThreadX 同步
                             worker（STATUS/DNS/SYNC/DIAL/INFO/CELL/NITZ/PWR/USBNET/SMS/NV、同步和异步 TLS、同步回环）
                             + 主线程 embassy 心跳、EVENTS 消费和 shell。LISTEN 为本机回环，LISTEN LAN 显式通配监听一次。
-                            NETSTAT 和 FW DUMP 只在命令分派时采样，不改 OSLO 规则或 NAT。
+                            NETSTAT、FW DUMP 和 PROXY 预检仅按命令只读采样，不改 OSLO 规则或 NAT。
+                            PROXY 仅在本板 USB IPv4 上接收指定 PC 的一次连接，目标由本地串口指定。
                             HTTPS 和 HTTPS_ASYNC 均校验证书，HTTPS_INSECURE 仅供手动诊断。启动不自动重拨、发送短信、改 NV 或 USB 共享状态
 apps/periph_demo/           零分配强类型/异步外设验证（Peripherals::take + reborrow；ec200a_hal 的
                             periph feature），port 3 shell（PING/GPIO/UART1/SPI0/I2C[ addr]/ADC/RTC/WDT/
@@ -198,7 +199,7 @@ dist/<App>/                 构建产物（gitignore）
   TLS 工作区由调用者独占提供，内部记录和证书由 OSLO 分配并通过配对 free 释放。`IRQ1` 覆盖 `ql_*`、`lwip_*`、
   `netif_*`、`mbedtls_*`、`quectel_nv_fat_*`、pender 和间接唤醒，时钟计数读取沿用白名单。
   `net_demo` 的 `N14` 核对四类回调仅入队并锁外唤醒，`N15` 核对短信、NV 和停拨的后台命令边界。
-  `N16` 核对 netmgr 指纹、只读访问、表与网卡范围及命令入口。
+  `N16` 核对 netmgr 指纹、只读访问、表与网卡范围及命令入口。`N17` 核对单次代理的地址、来源检查、异步收发和超时清理。
 * **新增 FFI 前**：先在 `docs/oslo_exports.csv` 查名字/地址，再在归档 BETA0905 反汇编里核对 C 签名、
   参数顺序、超时单位（ms vs tick）与返回值（`docs/boot_abi.md` §6 已核对的有：`ql_rtos_semaphore_*`、
   `ql_rtos_mutex_*`、`ql_rtos_queue_*`、`ql_rtos_flag_*`、`ql_rtos_task_*`（含 `task_delete`/`task_get_current_ref`）、

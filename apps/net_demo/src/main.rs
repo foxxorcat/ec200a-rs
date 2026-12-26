@@ -24,7 +24,7 @@
 //!   `HTTP/1.0 GET /` → first response line, 15 s timeout), `HTTPS [host]`
 //!   and HTTPS_ASYNC (TLS 1.2 verified), explicitly unverified HTTPS_INSECURE,
 //!   LISTEN (loopback), LISTEN LAN (single wildcard connection), CELL, NITZ,
-//!   PWR, USBNET, EVENTS, SMS, NV, NETSTAT, FW DUMP, DIAL and BOOT.
+//!   PWR, USBNET, EVENTS, SMS, NV, NETSTAT, FW DUMP, PROXY, DIAL and BOOT.
 //! * [`net_bg_worker`] — persistent ThreadX thread executing blocking jobs
 //!   (DNS, TLS, loopback, dial and modem/AT diagnostics) through a
 //!   lock-free job slot (`IDLE → PENDING → BUSY → DONE → IDLE`); the shell
@@ -53,6 +53,7 @@ mod https;
 mod lan;
 mod netmgr;
 mod onchip;
+mod proxy;
 use ec200a_hal::net::{Error, sync};
 use ec200a_hal::os::{Semaphore, Task};
 use ec200a_hal::{download, port3};
@@ -96,21 +97,23 @@ const JOB_USBNET: u8 = 11;
 const JOB_SMS: u8 = 12;
 const JOB_NV: u8 = 13;
 const JOB_STATUS: u8 = 14;
-const COMMANDS: &str = "PING STATUS INFO CELL NITZ PWR USBNET [MODE 1|3|OPEN|CLOSE] DNS SYNC ASYNC HTTPS HTTPS_ASYNC HTTPS_INSECURE [host] LISTEN [LAN [port]] DIAL BOOT EVENTS SMS [READ|SEND|WATCH] NV [READ] NETSTAT FW DUMP";
+const COMMANDS: &str = "PING STATUS INFO CELL NITZ PWR USBNET [MODE 1|3|OPEN|CLOSE] DNS SYNC ASYNC HTTPS HTTPS_ASYNC HTTPS_INSECURE [host] LISTEN [LAN [port]] DIAL BOOT EVENTS SMS [READ|SEND|WATCH] NV [READ] NETSTAT FW DUMP PROXY <lan_port> <dst_ipv4:port>";
+const LINE_MAX: usize = 256;
+const _: () = assert!(COMMANDS.len() + "net: shell ready ()\r\n".len() <= LINE_MAX);
 
 // ===========================================================================
 // Line builder (no-alloc output on port 3)
 // ===========================================================================
 
 struct Line {
-    buf: [u8; RESP_MAX],
+    buf: [u8; LINE_MAX],
     n: usize,
 }
 
 impl Line {
     fn new() -> Self {
         Self {
-            buf: [0u8; RESP_MAX],
+            buf: [0u8; LINE_MAX],
             n: 0,
         }
     }
@@ -979,6 +982,21 @@ async fn dispatch_line(st: &'static NetState, line: &[u8]) {
         b"EVENTS" if arg.is_empty() => diagnostics::events(st.registrations),
         b"NETSTAT" if arg.is_empty() => netmgr::netstat().await,
         b"FW" if arg == b"DUMP" => netmgr::dump().await,
+        b"PROXY" => {
+            let Some(route) = proxy::Route::parse(arg) else {
+                Line::new()
+                    .s("ERR PROXY <lan_port> <dst_ipv4:port>\r\n")
+                    .send();
+                return;
+            };
+            if !ec200a_hal::net::netmgr::netstat().is_ok_and(|s| route.ready(&s)) {
+                Line::new()
+                    .s("PROXY refused, check USB/ETH/WAN with NETSTAT\r\n")
+                    .send();
+                return;
+            }
+            route.run().await;
+        }
         b"SMS" if matches!(arg, b"WATCH" | b"WATCH OFF") => diagnostics::watch(arg == b"WATCH"),
         b"SMS" => worker_line(st, JOB_SMS, arg).await,
         b"NV" if matches!(arg, b"" | b"READ") => worker_line(st, JOB_NV, arg).await,

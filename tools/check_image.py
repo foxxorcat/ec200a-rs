@@ -1798,6 +1798,12 @@ def checks_net_demo(img, ck):
     disp = find1('dispatch_line0B3_')
     dcalls = with_helpers(full(disp), '14AsyncTcpStream7connect', '14AsyncTcpStream13connect_inner',
                            '14AsyncTcpStream4read', '5Write9write_all') if disp else set()
+    # PROXY also uses short writes. LTO now shares the write future with
+    # write_all. Follow that exact extra edge, never an unrelated send stub.
+    for _, _, target in Image.calls(full(disp)) if disp else []:
+        name = a2n.get(target, '')
+        if ('14AsyncTcpStream' in name and '5Write9write_all' in name and 'drop_glue' not in name):
+            dcalls.update(with_helpers(full(name), '14AsyncTcpStream5write'))
     dtxt = ' '.join(sorted(dcalls))
     async_ev = {
         'connect': 'AsyncTcpStream7connect' in dtxt or 'AsyncTcpStream13connect_inner' in dtxt,
@@ -2223,11 +2229,39 @@ def checks_net_demo(img, ck):
     if len(re.findall(r'\bunsafe\b', code)) != 1 or not re.search(
             r'unsafe\s*\{\s*core::ptr::read_volatile\(address as \*const u32\)\s*\}', code):
         problems.append('review foreign access')
-    if (any(s in raw.upper() for s in (b'AT*LWIPCTRL', b'FW BLOCK', b'FW ALLOW_ONLY', b'FW RESTORE'))
+    if (any(s in raw.upper() for s in (b'AT*LWIPCTRL', b'FW BLOCK', b'FW ALLOW_ONLY', b'FW RESTORE',
+                                      b'FW TEST_BLOCK', b'FW TEST_ALLOW', b'FW RESET'))
             or any(s not in raw for s in (b'NETSTAT FW DUMP', b'FW END rows=16', b'WAN aggregate', b' raw='))):
         problems.append('command surface')
     ck.check(not problems, 'N16 netmgr 仅显式只读，BETA0905 指纹、16×28 B 双采样及流量计数',
              'problems=%s' % problems)
+
+    # N17: LTO folds the relay into dispatch_line. Check its compiled endpoints,
+    # actual I/O futures and cancellation path, then the source ordering of
+    # the peer gate (other demo commands also call bind and connect).
+    errors = []
+    direct = callees(disp)
+    ips = set(img.ldr_values(img.ldr_literals(full(disp)))) if disp else set()
+    if not {0x012BA8C0, 0x642BA8C0} <= ips:
+        errors.append('USB/PC IPv4')
+    for k in ('16AsyncTcpListener4bind', '16AsyncTcpListener6accept', '14AsyncTcpStream7connect',
+              '14AsyncTcpStream4read', '14AsyncTcpStream5write'):
+        if not any(k in n and 'drop_glue' not in n for n in direct):
+            errors.append(k)
+    if not any('TimeoutFuture' in n and '5proxy5relay' in n for n in direct):
+        errors.append('relay timeout cleanup')
+    if any(s not in raw for s in (b'PROXY <lan_port> <dst_ipv4:port>', b'PROXY listen=',
+                                  b'peer rejected', b'PROXY connected peer=', b'PROXY END ')):
+        errors.append('shell markers')
+    proxy = (ROOT / 'apps/net_demo/src/proxy.rs').read_text(encoding='utf-8')
+    order = [proxy.find(s) for s in ('AsyncTcpListener::bind(SocketAddrV4::new(USB, self.port))',
+             'listener.listen(1)', 'listener.accept()', 'drop(listener)', 'if *peer.ip() != PC',
+             'return Err(Error::InvalidArg)', 'AsyncTcpStream::connect(self.dst, 10_000)')]
+    if (min(order) < 0 or order != sorted(order) or proxy.count('::connect(') != 1
+            or proxy.count('::bind(') != 1 or 'UNSPECIFIED' in proxy):
+        errors.append('one-shot source gate')
+    ck.check(not errors, 'N17 PROXY 单次 USB 监听、PC 来源检查、异步读写和超时清理',
+             'errors=%s' % errors)
 
 
 # ===========================================================================

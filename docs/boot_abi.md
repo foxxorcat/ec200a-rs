@@ -1,6 +1,6 @@
 # EC200A 启动 ABI：LOGO 解压、OSLO 交接、软进下载
 
-> 实测蜂窝 PDP IPv4 已替换为 RFC 5737 文档地址，跨记录保持一一对应。
+> 实测蜂窝 PDP IPv4 已替换为 RFC 5737 文档地址，跨记录保持一一对应。`/8` 保留原接口的掩码长度。
 
 > 本文件只记录最终生效、并经真机验证（或反汇编直接核对）的事实。
 > 地址均属 **BETA0002 / BETA0905** 底座（见 §1）。
@@ -356,7 +356,7 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   `"DL magic set, reset to download"` 并切换出下载口。
 * 版本防呆：在 BETA0606 镜像上（同址 `[0x06BF2F84]=0x04000092`）不建任务、不复位，OSLO/AT 存活。
 * `tools/build.ps1` 五个应用的 `check.txt` 均通过，`bringup` 33/33，`embassy_demo` 42/42，
-  `os_demo` 36/36，`net_demo` 44/44，`periph_demo` 41/41。各自的 `verify.txt` 23/23 和
+  `os_demo` 36/36，`net_demo` 45/45，`periph_demo` 41/41。各自的 `verify.txt` 23/23 和
   `verify_orig_roundtrip.txt` 22/22 均通过。
 * `embassy_demo` **真机验证通过**（`96d69b2` 构建：raw 13,016 B / heap 1,296,880 B）：`Timer::after_secs(1)`
   1000 ms 节拍精准（`elapsed_ms` 落在 `1000n..1000n+5`）、每次心跳 `alloc::format!` 动态分配无泄漏、
@@ -388,7 +388,7 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   接收回调只入队、锁外唤醒。上电不触发短信读发、NV 存取或 USB 共享开关。成功路径的串口顺序如下。
   `net demo: boot` → `net: sim status=<0..20>` →（每次尝试打印）`net: reg_a=<stat> reg_b=<stat> registered=<0/1>` →
   `net: registered` → `net: dial apn="..."` 或 `net: dial apn="" (empty -> network/default)` →
-  `net: dial ok ip=<v4> dns1=<v4> dns2=<v4>` → `net: shell ready (PING STATUS INFO … EVENTS SMS [READ|SEND|WATCH] NV [READ] NETSTAT FW DUMP)`，
+  `net: dial ok ip=<v4> dns1=<v4> dns2=<v4>` → `net: shell ready (PING STATUS INFO … EVENTS SMS [READ|SEND|WATCH] NV [READ] NETSTAT FW DUMP PROXY <lan_port> <dst_ipv4:port>)`，
   之后每秒 `net alive #<n> online=1 dns=<n> sync=<n> async=<n> reactor=<n>`。`net_reactor` 的
   ThreadX 优先级为 101（低于 `rust_main` 的 100），并在每轮 select 后睡眠 5 ms。命令：
   `PING`→`PONG`；`STATUS`→`net status: sim=.. reg_a=.. reg_b=.. reg=.. online=.. ip=.. dns1=.. dns2=.. dns_n=.. sync_n=.. async_n=..`；
@@ -400,6 +400,10 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   [核] 实机重插卡后旧心跳仍保留上次拨号的 `online=1`，但最新 CID 1 通知是 0，AT 查询也确认已离线。当前代码由事件消费任务按 CID 1 的 0/1 刷新心跳，
   `STATUS` 在 `net_bg` 查实时 SIM、驻网和 #126 IPv4 状态。未激活时 IP 与 DNS 显示 0.0.0.0，查询失败显示 `online=? pdp_err=`。心跳只反映最后采样或通知，无公网探测及自动重拨。
   [核] [网络统计与防火墙快照](net_firewall_abi.md) 由 shell 显式触发，`NETSTAT` 与 `FW DUMP` 只读。启动不采表、不改规则或 NAT。
-  [未] 更新后的状态显示、新命令输出及与受控流量的相关性待真机核对。
+  [核] 用户在 `45d26b9` 冷重启后 SIM 恢复在线。`NETSTAT` 显示 USB `192.168.43.1/24` UP（RX 175918/649、TX 39444/353），
+  ETH 同地址 DOWN，WAN `198.51.100.12/8`（RX 32266/327、TX 139148/341），单位为字节/包，方向符合双向 NAT。
+  `FW DUMP` 为 `gate=0x00000000 mode=0 l2=0`，16 项全零，`FW END rows=16`，无 `unstable`。复读和差分方法见[真机验收](net_firewall_abi.md#6-当前-rndis-实机验收单)。
+  [核] `PROXY <lan_port> <dst_ipv4:port>` 显式预检网卡后仅在 `192.168.43.1` 接受一次 `192.168.43.100` 的 TCP 连接，再向指定目标连接。
+  等待预算分别为接入 30 s、连接 10 s、转发 60 s。已通过主机和 RNDIS 出口对照，[未] 新镜像板上端到端验收，见[代理实验](net_firewall_abi.md#7-单次-tcp-转发实验)。
   所有 socket 都是非阻塞的，阻塞等待统一由 20 ms `lwip_select` 分片（持 `ec200a_hal::os::Mutex` 全局 lwIP 锁）实现，
   因此同一时刻同步线程与异步任务可以各持 fd 共存。

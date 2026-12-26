@@ -683,6 +683,9 @@ lwip_close(fd);
   **所有可达 IPv4 接口都在监听范围内，可能包括 WAN。** 在受控环境中使用。首个连接建立后立即释放监听，
   最多读 768 B 或等 500 ms，兼容不发请求的 nc。HTTP/1.0 响应仅带对端 IPv4 与源端口，不反射请求内容。
   30 s 预算覆盖接入与收发，超时丢弃 future，清理 reactor 槽和 fd。OSLO 内部关闭时延另计。
+* **[核]** [PROXY](net_firewall_abi.md#7-单次-tcp-转发实验) 由 REPL 显式指定一次 TCP 目的地，仅在本板 USB 地址监听。
+  接入后先释放监听，校验 PC 地址再连接上游。两个流复用同一 reactor，各保留一个槽。一次只轮询各 fd 的一个读等待，
+  转写前取消另一个读等待。客户端写半关闭仍允许收响应，服务端 EOF、错误或超时释放两端。当前 HAL 不向上游传播 FIN。
 * **[核]** [UsbNet](../crates/ec200a-hal/src/net/usbnet.rs) 用 #119/#122 执行固定的 CRLF 命令，后台任务完成整个查询。
   `USBNET` 只读 `QCFG` 第 1 列和 `QNETDEVCTL` 第 3 列（零基）。`worktype=1` 为 ECM，3 为 RNDIS，
   其他数字仅显示。`status` 是 OSLO 的 CID/PDP 绑定判定，与 USB 枚举、DHCP 租约及本地 TCP 可达性分别验收。
