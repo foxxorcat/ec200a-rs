@@ -301,19 +301,29 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   返回后用绝对 `movw/movt r12 + bx r12` 回跳；安装时执行 `dsb sy` + `cache_clean_invalidate`
   （`0x0694763C`）+ `dsb sy` + `isb sy`。每次写记录后另做定向 `DCCMVAC` + `DSB`，即使 MPU
   暂时把保留区当 write-back 也不会丢记录。
-* enhanced ASSERT/异常路径可绕过 post-format 直接复位，因此另装两个前置 hook：
-  `0x0680958C`（Thumb ASSERT，保存原 10B 后回 `0x06809597`）和 `0x069497A4`
-  （ARM 公共异常 helper，重放 MRS SPSR 后经原 LR 返回）。它们覆盖 plain/enhanced 两条路径，
-  分别保留 ASSERT/EXC 标记；post-format 仍负责补齐完整 fatal 文本。异常 helper 在公共后处理前调用，
-  记录是 helper-time 快照，PC/SP/LR/SPSR 可能尚未完成最终归一化；ASSERT 的帧也可能是旧帧。
-* 记录位于保留 RAM **`0x07C7F200`**（不在 APP `.bss` 清零范围），含 `"CRSH"`、length、checksum、
-  generation、19 个帧字和最多 256 B fatal 文本。源帧 **`0x06C05124`** 连续复制：
-  R0..R14（`+0x00..+0x38`）、PC=`+0x3C`（`0x06C05160`）、SPSR=`+0x40`、DFSR=`+0x44`
-  （`0x06C05168`）、DFAR=`+0x48`（`0x06C0516C`）。记录校验通过才由 `crash::record()` 返回。
-  普通 ASSERT 不保证刷新该帧，可能是旧帧；只有硬异常向量路径能把它当作本次异常现场。
-* 写记录顺序固定为 **先写 magic，再算 checksum，最后 DCCMVAC+DSB**；旧实现先算后写 magic 会导致
-  第一次捕获永远无法通过回放校验。`apps/periph_demo` 启动横幅后安装 hook 并回放；`CRASH` 重放，
-  `CRASH CLR` 清除，`CRASH TEST` 写入并立即回放一条 `TEST` 记录（再手动复位验证保留），
+* enhanced 路径可以绕过 post-format。软件断言在 **`0x0680958C`** 入口抓取，硬异常在 ARM
+  公共 helper `0x069497A4` 抓取。后者重放 `MRS R0,SPSR` 后经原 LR 返回，取自 `0x06C05124`
+  的 19 字为 R0..R14、PC、SPSR、DFSR、DFAR。此时部分异常寄存器可能尚未完成归一化。
+* IDA 核对 BETA0905 的 `0x0680958C` 及调用点 `0x06720E98`、`0x06760C62`、`0x067627A8`。
+  参数为 R0 条件表达式或预格式化消息、R1 文件名、R2 行号、R3 模式，入口不读第 5 参。
+  R3 为 0 或 1 时 `0x068095D2` 取行号低 16 位，模式 0 还会调用 `0x0684012A`。
+  R3 > 1 时转 `0x0676E22C` 的 WARNING 分支，传递完整行号，忽略 R0。`0x068095EC`
+  是独立的可变参数包装器，在 `0x06C52ADC` 的 256 B 缓冲区格式化后以模式 1 调用本入口。
+  字符串只读内存地图 §3.1 的六个 OSLO 段、该缓冲区或 APP 安全范围，每项最多 112 B，
+  读到段尾或上限就停止并加 `...`。输出形如 `ASSERT file.c:123 mode=1 expr=cond`。
+* 安装时校验原 10 B。Thumb 补丁借用 R12 进入 ARM，保存入口 SP，在屏蔽 IRQ/FIQ 后用独立的
+  1 KiB、8 字节对齐栈保存 R0..R11、状态与 LR。软件帧 PC 固定为 `0x0680958C`，R12 和
+  硬异常专用槽置零。入口 SP 必须按 4 字节对齐，完整 64 B 必须位于单个 OSLO RAM 窗口
+  （见内存地图 §3.1）或 APP 的 `[__bss_start, __heap_end)`，才复制 16 个字。
+  写完记录并清理缓存后恢复现场，重放 `PUSH.W {R4-R8,LR}` 及三条 MOV，再经 `0x06809597`
+  返回 Thumb 指令 `0x06809596`。后续 post-format 可追加文本，保留 ASSERT 入口帧与栈。
+  尾调用 `B.W` 保留上层 LR，所以不能一律用 LR 减 4 指认调用点。
+* 保留 RAM 记录范围为 **`[0x07C7F200, 0x07C7F3A4)`**，包含 `CRSH`、长度、校验、记录序号、
+  19 字帧、文本长度及 256 B 文本。`+0x160` 起为 16 个栈字，`+0x1A0` 为有效标志。
+  先写 magic，再计算并写入 checksum，最后按 32 B 步长执行 DCCMVAC 并执行 DSB。
+  回放校验 magic、固定长度 420、文本长度和整个记录的 checksum。无效记录不继承序号。
+  `periph_demo` 启动安装 hook 后自动回放，`CRASH` 可重新打印，`CRASH CLR` 清除，
+  `CRASH TEST` 写入测试记录，可手动热复位后用 `CRASH` 验证保留情况。
   `DBG_MAIN` 将 `*(u32*)0x06B21780` 置为 `0xDEAFBEED`（fatal 改走主 UART/AT 脚67）。
   普通 fatal 仍由 UART0（脚12）输出；`EE@Exception` 文本不含 DFSR/DFAR，需直接读帧。
 * 不启用 feature `crash` 的 app（包括 `bringup`）不包含 trampoline/记录逻辑，零 alloc、无全局分配器。

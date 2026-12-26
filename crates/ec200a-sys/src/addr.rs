@@ -18,6 +18,32 @@ pub const OSLO_IMAGE_LEN: u32 = 6_111_232;
 pub const LOAD_BASE: usize = 0x0733_0000;
 /// Upper bound (exclusive) of the APP load window (loader hard limit, 0x14FFFC bytes).
 pub const RAM_END: usize = 0x0747_FFFC;
+
+/// BETA0905 decompressed segments (docs/memory_map.md §3.1). Keep the gaps
+/// out of the ASSERT string allowlist even where the MPU maps a larger bank.
+pub const OSLO_DATA_START: usize = 0x06B0_2F58;
+pub const OSLO_SEGMENTS: &[(usize, usize)] = &[
+    (0x0600_2000, 0x0626_9834),
+    (0x062A_A000, 0x0653_93B8),
+    (0x0657_0000, 0x0670_B830),
+    (0x0672_0000, 0x069E_23D4),
+    (0x069F_0000, OSLO_DATA_START),
+    (OSLO_DATA_START, 0x06BF_9854),
+];
+/// The varargs wrapper at 0x068095EC writes its message to this OSLO buffer.
+pub const ASSERT_MESSAGE: usize = 0x06C5_2ADC;
+pub const ASSERT_ENTRY: usize = 0x0680_958C;
+
+/// Normal RAM windows registered by BETA0905 at 0x067CCEA4..0x067CCEE0.
+/// High windows use base + (last_word - base + 4). Exclude the B002 device
+/// mapping, APP, retained diagnostics, and gaps between windows.
+pub const OSLO_STACK_RAM: &[(usize, usize)] = &[
+    (0x06B2_0000, 0x06FD_4800),
+    (0x06FD_5000, LOAD_BASE),
+    (0x0748_0000, 0x0799_C000),
+    (0x07A0_0000, 0x07BC_0000),
+    (0x07D8_0000, 0x0800_0000),
+];
 /// APP window inside the FBF (APP block `0x17c` .. next block `0x1dc`).
 pub const APP_WINDOW: u32 = 0x0006_0000;
 

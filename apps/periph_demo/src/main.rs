@@ -127,32 +127,41 @@ fn print_crash_record() {
                 .x(r.frame[13], 8)
                 .s(b"\r\n")
                 .send();
-            Line::new()
-                .s(b"SPSR=")
-                .x(r.frame[16], 8)
-                .s(b" DFSR=")
-                .x(r.frame[17], 8)
-                .s(b" DFAR=")
-                .x(r.frame[18], 8)
-                .s(b"\r\n")
-                .send();
-            Line::new()
-                .s(b"R0=")
-                .x(r.frame[0], 8)
-                .s(b" R1=")
-                .x(r.frame[1], 8)
-                .s(b" R2=")
-                .x(r.frame[2], 8)
-                .s(b" R3=")
-                .x(r.frame[3], 8)
-                .s(b"\r\n")
-                .send();
-            if crash::has_text(r) {
+            if !r.is_assert() {
                 Line::new()
-                    .s(b"FATAL text: ")
-                    .s(crash::text(r))
+                    .s(b"SPSR=")
+                    .x(r.frame[16], 8)
+                    .s(b" DFSR=")
+                    .x(r.frame[17], 8)
+                    .s(b" DFAR=")
+                    .x(r.frame[18], 8)
                     .s(b"\r\n")
                     .send();
+            }
+            for (i, row) in r.frame[..12].chunks_exact(4).enumerate() {
+                let mut line = Line::new();
+                for (j, &word) in row.iter().enumerate() {
+                    let label: &[u8] = if j == 0 { b"R" } else { b" R" };
+                    line = line.s(label).u((4 * i + j) as u32).s(b"=").x(word, 8);
+                }
+                line.s(b"\r\n").send();
+            }
+            if r.stack_valid == 1 {
+                for (i, row) in r.stack.chunks_exact(4).enumerate() {
+                    let mut line = Line::new().s(b"[SP+").x((i * 16) as u32, 2).s(b"]");
+                    for &word in row {
+                        line = line.s(b" ").x(word, 8);
+                    }
+                    line.s(b"\r\n").send();
+                }
+            } else if r.is_assert() {
+                put_line(b"STACK", b"unavailable (invalid SP or 64-byte range)");
+            }
+            if crash::has_text(&r) {
+                // A full 256-byte record plus label and CRLF exceeds Line.
+                for part in [b"FATAL text: " as &[u8], crash::text(&r), b"\r\n"] {
+                    Line::new().s(part).send();
+                }
             } else {
                 put_line(b"CRASH", b"no fatal text");
             }

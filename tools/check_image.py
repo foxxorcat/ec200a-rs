@@ -1475,6 +1475,30 @@ def checks_periph_demo(img, ck):
              'P10 BOOT → enter_download（0x07C7F048 magic + cache flush + reset）',
              'enter_download=%s' % (hex(dl) if dl else None))
 
+    # P11: The ASSERT patch crosses Thumb -> ARM -> Thumb. Check the linked
+    # addresses and the BETA0905 prologue independently of the Rust installer.
+    patch = img.disasm('periph_assert_patch0', thumb=True, limit=3)
+    tramp = img.addr('periph_assert_trampoline')
+    ins = img.disasm(tramp, limit=12)
+    replay = img.addr('assert_orig') & ~1
+    literals = img.ldr_literals(ins)
+    ck.check(img.movw_movt(patch) == [(0, 'ip', tramp)] and patch[-1].mnem == 'bx'
+             and patch[-1].op == 'ip' and tramp % 4 == 0
+             and img.call_targets(ins) == {img.addr('crash_capture_assert')}
+             and any(reg == 'pc' and val == (replay | 1) for _, _, reg, _, val in literals)
+             and img.bytes_at(replay, 10) == bytes.fromhex('2de9f04106460f461546')
+             and struct.pack('<I', 0x06809597) in img.bytes_at(replay + 10, 10),
+             'P11 ASSERT 入口、独立捕获、原 10 字节与 Thumb 回跳',
+             'trampoline=%#x replay=%#x' % (tramp, replay))
+
+    # Before the first PUSH, switch to an aligned stack in APP .bss. The
+    # original SP can be invalid even when the hook code itself is intact.
+    push = next((i for i, op in enumerate(ins) if op.mnem == 'push'), -1)
+    ck.check(any(i < push and reg == 'sp' and val % 8 == 0
+                 and img.addr('__bss_start') + 1024 <= val <= img.addr('__bss_end')
+                 for i, _, reg, _, val in literals),
+             'P12 ASSERT 首次压栈前切换到 8 字节对齐的独立栈')
+
 
 def checks_net_demo(img, ck):
     ck.emit('')
