@@ -62,8 +62,9 @@ impl TcpListener {
         lwip::accept_nonblock(self.fd)
     }
 
-    /// Accept one connection and return its independently owned stream and
-    /// peer address. The stream starts with no read or write timeout.
+    /// Accept one connection. Keep this listener alive through the stream's
+    /// final I/O and close. BETA0905 clears child local ports on listener
+    /// close (docs/net_abi.md §4.5). The stream starts without timeouts.
     pub fn accept(&mut self) -> Result<(TcpStream, SocketAddrV4), Error> {
         let start = crate::os::systicks();
         loop {

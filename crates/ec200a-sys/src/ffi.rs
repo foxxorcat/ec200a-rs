@@ -70,6 +70,8 @@ oslo_binding!(quectel_nv_fat_write_file, QUECTEL_NV_FAT_WRITE_FILE);
 oslo_binding!(quectel_nv_fat_delete_file, QUECTEL_NV_FAT_DELETE_FILE);
 oslo_binding!(lwip_accept, LWIP_ACCEPT);
 oslo_binding!(lwip_listen, LWIP_LISTEN);
+oslo_binding!(lwip_getsockname, LWIP_GETSOCKNAME);
+oslo_binding!(lwip_shutdown, LWIP_SHUTDOWN);
 oslo_binding!(ql_adc_init, QL_ADC_INIT);
 oslo_binding!(ql_adc_read, QL_ADC_READ);
 oslo_binding!(ql_adc_deinit, QL_ADC_DEINIT);
@@ -171,6 +173,10 @@ unsafe extern "C" {
     pub fn ql_nw_get_csq(out: *mut u32) -> i32;
     pub fn lwip_accept(s: i32, addr: *mut u8, addrlen: *mut u32) -> i32;
     pub fn lwip_listen(s: i32, backlog: i32) -> i32;
+    /// Supply a writable sockaddr and a nonzero capacity in bytes.
+    pub fn lwip_getsockname(s: i32, addr: *mut u8, addrlen: *mut u32) -> i32;
+    /// Returns zero on success, -1 with errno or a positive error code.
+    pub fn lwip_shutdown(s: i32, how: i32) -> i32;
     pub fn ql_adc_init() -> i32;
     pub fn ql_adc_read(channel: u32, mv: *mut u16) -> i32;
     pub fn ql_adc_deinit() -> i32;

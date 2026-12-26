@@ -472,7 +472,9 @@ impl AsyncTcpListener {
         self.listener.fd()
     }
 
-    /// Wait for one incoming connection. Cancelling this wait leaves the
+    /// Keep the listener alive through the accepted stream's final I/O and
+    /// close. BETA0905 clears child local ports on listener close (§4.5).
+    /// Cancelling this wait leaves the
     /// listener open. If all slots are occupied, the new fd is closed before
     /// returning [`Error::NoSlot`].
     pub async fn accept(&mut self) -> Result<(AsyncTcpStream, SocketAddrV4), Error> {
@@ -566,6 +568,17 @@ impl AsyncTcpStream {
     #[inline]
     pub fn fd(&self) -> i32 {
         self.fd
+    }
+
+    /// Local endpoint selected by OSLO, including the ephemeral source port.
+    pub fn local_addr(&self) -> Result<SocketAddrV4, Error> {
+        lwip::local_addr(self.fd)
+    }
+
+    /// Queue a FIN after pending writes, preserving the read half. Like
+    /// close, this call may wait for OSLO's internal TCP/IP task.
+    pub fn shutdown_write(&mut self) -> Result<(), Error> {
+        lwip::shutdown_write(self.fd)
     }
 
     /// Suspend a TLS BIO retry using the existing socket's reactor slot.

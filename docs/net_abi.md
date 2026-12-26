@@ -74,8 +74,8 @@
    无效用 -1 表示）。`fd_set` = 32 B 位图，**位下标就是 fd 本身**（`bits[fd>>3] |= 1<<(fd&7)`，
    不减去 offset）；`maxfdp1 = fd+1`。`lwip_select` 的**写就绪** = socket 的 `sendevent` 计数 != 0
    （`sock+12`；事件回调 `0x65FB53C` 在 SENDPLUS(2) 置 1、SENDMINUS(3) 清 0）；连上后
-   **`lwip_getTcpState(fd)==4`（ESTABLISHED）** 即成功；APP 的连接路径其实只等 `select`（写集合），
-   不用 `SO_ERROR`。详见 §3.5、§4.2。
+   HAL 等到写/异常就绪后同时检查 `lwip_getTcpState(fd)==4`（ESTABLISHED）和 `SO_ERROR==0`。
+   原厂 APP 建连路径仅等待 `select`。详见 §3.5、§4.2。
 9. `ql_sim_get_card_status` 的 `*status` 是 0..20 的复合码（由 modem 内部 `gSimStatus` + SIM 状态机
    映射，上电初值 `20`）。APP `sim.getStatus()` 基本透传（20→21）。**[核]** 查询 IMSI、ICCID 要求
    该状态等于 1，实际驻网以 `ql_nw_wait_register` 成功为准。详见 §3.2 及 [蜂窝诊断](cellular_abi.md)。
@@ -262,12 +262,13 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 | `lwip_recvfrom` | `0x065FC6B4` | `int lwip_recvfrom(int s, void *mem, size_t len, int flags, struct sockaddr *from, socklen_t *fromlen)` | 同上；`from`/`fromlen` 可同时为 NULL（APP 的 recv 包装 `0x73953E8` 只传 3 参）；APP 调用点 `0x7364ECA`/`0x736538C`；`0`=FIN 由 APP `v22==0 → 置 EOF 标志` 确认 **[核]** |
 | `lwip_read` / `lwip_write` | `0x065FCF58` / `0x065FDB7E` | `int lwip_read(int s, void *mem, size_t len)` / `int lwip_write(int s, const void *data, size_t size)` | APP 的 TCP 收发用到 `lwip_write`（`0x7364FB0` 等） |
 | `lwip_close` | `0x065FBEEA` | `int lwip_close(int s)` | 成功 `0`（errno 清 0）；失败 `-1`+errno（无效 fd→`9` EBADF；`netconn_close` 失败→`err2errno` 映射）；fd 128..255（第二 socket 表）只清标志并返回 0 **[核]** |
-| `lwip_shutdown` | `0x065FE622` | `int lwip_shutdown(int s, int how)` | 标准 |
+| `lwip_shutdown` | `0x065FE622` | `int lwip_shutdown(int s, int how)` | **[核]** #239，`how=1` 只关写。0 成功，负值读 errno，非 TCP/未连接还可能直接返回 95/107，见 §4.5 |
+| `lwip_getsockname` | `0x065FE984` | `int lwip_getsockname(int s, struct sockaddr *addr, u32 *len)` | **[核]** #242，取本地端点。IPv4 传容量 16，0 成功，负值读 errno。见 §4.5 |
 | `lwip_select` | `0x065FDF5C` | `int lwip_select(int maxfdp1, fd_set *readset, fd_set *writeset, fd_set *exceptset, struct timeval *timeout)` | 返回就绪位数 / 0 超时 / -1 错误（errno 9）；`fd_set`=32 B 位图（**位下标=fd**）、`timeval`={u32 sec,u32 usec}；`maxfdp1`=循环上界（传 `fd+1`）；写就绪=`sendevent!=0`、读就绪=`lastdata!=0\|\|rcvevent>0`、异常=`errevent!=0`；详见 §3.5 **[核]** |
 | `lwip_ioctl` | `0x065FF7E2` | `int lwip_ioctl(int s, u32 cmd, void *argp)` | `cmd==0x8004667E`（FIONBIO）：`*(int*)argp!=0`→置 `conn+50` bit1（非阻塞），否则清；返回 0。`cmd==0x4004667F`（**FIONREAD**）：写 `*(u32*)argp`=可读字节数，返回 0。其它 cmd→`-1`+errno `38`；`argp==NULL` 或无效 fd→`-1`（22/9）**[核]** |
 | `lwip_fcntl` | `0x06600892` | `int lwip_fcntl(int s, int cmd, int arg)` | `cmd=3`(F_GETFL) 返回 `(conn+50)>>1 & 1`（0/1）；`cmd=4`(F_SETFL) 仅接受 `arg∈{0,1}`：1=置非阻塞（`conn+50` 的 bit1=0x2）、0=清，返回 0；`arg>>1!=0`→-1；其它 cmd→-1；无效 fd→-1。**`O_NONBLOCK=1`**；fcntl 不写 errno（反汇编 `0x6600914..0x66009AC` **[核]**）；详见 §3.5 |
 | `lwip_setsockopt` | `0x06600344` | `int lwip_setsockopt(int s, int level, int optname, const void *optval, socklen_t optlen)` | `level=0xFFF`(SOL_SOCKET)：`SO_REUSEADDR=4`(len 4)、`SO_KEEPALIVE=8`(len 4)、`SO_SNDTIMEO=0x1005`/`SO_RCVTIMEO=0x1006`(len 4 或 8，`timeval`)、`0x1007` 等；`level=6`(IPPROTO_TCP)：`TCP_KEEPIDLE/INTVL/CNT=3/4/5`(len 4)。APP 实测：`setsockopt(fd,0xFFF,4,&int,4)`、`(fd,0xFFF,8,&1,4)`、`(fd,0xFFF,0x1005/0x1006,&{0,100000},8)`、`(fd,6,3/4/5,&int,4)` **[核]** |
-| `lwip_getsockopt` | `0x065FF2E6` | `int lwip_getsockopt(int s, int level, int optname, void *optval, socklen_t *optlen)` | `level=0xFFF` 接受 optname `2(SO_ACCEPTCONN),4,8,0x20,0x100,0x200,0x400,0x800,0x1000,0x1002,0x1007,0x1008,0x100E,0x2000`（均要求 `*optlen>=4`）、`0x80`（len≥8）、`0x1005/0x1006`（len 4 或 8）、`0x100A`（len≥4）；`level=6` 走 TCP 选项；`level=41` 走 IPv6。APP 只用 `(fd,0xFFF,2)`（SO_ACCEPTCONN）和 `(fd,6,11)` **[核]**；`SO_ERROR=0x1007` 在支持列表内，但实际取值由 OSLO 内部 worker（`0x65FE988` 回调）完成，本轮未逐行追踪 **[未]** |
+| `lwip_getsockopt` | `0x065FF2E6` | `int lwip_getsockopt(int s, int level, int optname, void *optval, socklen_t *optlen)` | `level=0xFFF` 接受 optname `2(SO_ACCEPTCONN),4,8,0x20,0x100,0x200,0x400,0x800,0x1000,0x1002,0x1007,0x1008,0x100E,0x2000`（均要求 `*optlen>=4`）、`0x80`（len≥8）、`0x1005/0x1006`（len 4 或 8）、`0x100A`（len≥4）；`level=6` 走 TCP 选项；`level=41` 走 IPv6。APP 只用 `(fd,0xFFF,2)`（SO_ACCEPTCONN）和 `(fd,6,11)` **[核]**。`SO_ERROR=0x1007` 取值和清除见 §4.2 **[核]** |
 | `lwip_getaddrinfo` | `0x0664F900` | `int lwip_getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res)` | 16 B thunk：`sub_664F4A4(node, svc, hints, res, netif=0)`；0=成功，非 0=lwIP `EAI_*`；成功需 `lwip_freeaddrinfo` **[核]** |
 | `lwip_getaddrinfo_with_pcid` | `0x0664F910` | `int lwip_getaddrinfo_with_pcid(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res, u8 pcid)` | 第 5 参 `pcid` **1 基**：`netif = netif_find_by_pcid((u8)(pcid-1))`，`netif ? 0x683CA90(netif+0xBC) : 0` 作为第 5 参交给核心；APP 传 `1` **[核]** |
 | `lwip_freeaddrinfo` | `0x0664EF2E` | `void lwip_freeaddrinfo(struct addrinfo *ai)` | 语义 `void`：沿 `*(ai+28)`（`ai_next`）逐节点 `memp_free(12, node)`；`NULL` 不处理；r0 残留最后一次 free 的返回值，调用方忽略 **[核]** |
@@ -418,7 +419,7 @@ u8 hints[32] = {0}; *(u32*)(hints + 8) = 1;      // ai_socktype=SOCK_STREAM；UD
 u8 *res = 0;
 int eai = netif_get_default_nw() ? lwip_getaddrinfo(host, svc, hints, &res)
                                  : lwip_getaddrinfo_with_pcid(host, svc, hints, &res, 1);
-if (eai != 0) { /* 失败：eai 是 lwIP EAI_*（非 0、非 -1）；APP 判 !=0 */ }
+if (eai != 0 || !res) return;                        // 失败时不解引用 res
 // res 节点：ai_addr = *(u8**)(res+20)，ai_addrlen = *(u32*)(res+16)
 lwip_freeaddrinfo(res);
 ```
@@ -475,7 +476,7 @@ a4[1]=tv_usec`，`0x65FDF5C` 反编译 `v8=a4[1]; v7=*a4`）。**[核]**
 | `SOL_SOCKET` | `0xFFF` (4095) | usocket 模块表 + APP `movw r1,#4095` + `lwip_getsockopt/setsockopt` 比较 **[核]** |
 | `SO_ACCEPTCONN` / `SO_REUSEADDR` / `SO_KEEPALIVE` | `2` / `4` / `8` | APP：`getsockopt(fd,0xFFF,2)`、`setsockopt(fd,0xFFF,4,...)`、`setsockopt(fd,0xFFF,8,...)`；`getsockopt` 接受列表含 2/4/8 **[核]** |
 | `SO_SNDTIMEO` / `SO_RCVTIMEO` | `0x1005` / `0x1006` | APP `settimeout`（`0x7365906`）`setsockopt(fd,0xFFF,0x1005/0x1006,&{0,100000},8)`；`getsockopt` 要求 len 4 或 8；`setsockopt` 分支 **[核]** |
-| `SO_ERROR`（候选） | `0x1007` | `getsockopt(SOL_SOCKET)` 接受列表含 `0x1007`（len≥4）**[核]**；实际取值为 OSLO 内部 worker 处理，未逐行追踪 **[未]**；APP 不用它 |
+| `SO_ERROR` | `0x1007` | **[核]** 传 4 B，取出待处理的 socket 错误并清零 socket 错误字段，详见 §4.2 |
 | `TCP_KEEPIDLE` / `TCP_KEEPINTVL` / `TCP_KEEPCNT` | `3` / `4` / `5`（`level=6`） | APP keepalive 分支：`setsockopt(fd,6,3/4/5,&int,4)` **[核调用点]** |
 | `TCP_KEEPALIVE` / `IP_ADD_MEMBERSHIP` | `2` / `1024` | usocket 模块表 **[核表]** |
 | `FIONBIO` / `FIONREAD` | `0x8004667E` / `0x4004667F` | `lwip_ioctl` 两个分支 **[核]**；APP `FIONBIO` 调用点 `-2147195266` |
@@ -547,6 +548,8 @@ if (ql_get_data_call_info(1, 2, &info) == 0 && info.v4_state == 1) {
 
 ### 4.2 TCP 客户端（非阻塞 connect + select + 收发）——推荐写法
 
+以下为同步流程伪代码，`deadline_expired()` 表示调用方的总超时判断。HAL 始终保持非阻塞，所有 lwIP 调用和对应的 errno 读取均受全局锁保护。
+
 ```c
 // 1) 解析地址：hints 必须 32B 全零，只设 ai_socktype(+8)
 u8 hints[32] = {0};
@@ -557,41 +560,48 @@ if (netif_get_default_nw() != 0)
     eai = lwip_getaddrinfo("example.com", "80", hints, &res);
 else
     eai = lwip_getaddrinfo_with_pcid("example.com", "80", hints, &res, 1); // pcid 1 基
-if (eai != 0) { /* 失败；eai 是 EAI_* 非零码 */ }
+if (eai != 0 || !res) return;                        // 失败时不解引用 res
 // res 节点：ai_addr = *(u8**)(res+20)（= res+32 的内嵌 sockaddr_in），ai_addrlen = *(u32*)(res+16)（IPv4=16）
 u8 *sa = *(u8 **)(res + 20);
 u32 salen = *(u32 *)(res + 16);
 
 // 2) 建 socket：返回 0..127（无 offset）；-1 时读 errno
 int fd = lwip_socket(AF_INET /*2*/, SOCK_STREAM /*1*/, 0);
-if (fd < 0) { int e = ql_get_soc_errno(); }
+if (fd < 0) { int e = ql_get_soc_errno(); lwip_freeaddrinfo(res); return; }
 
 // 3) 非阻塞 connect
 //   fd 可等于 0，别用 0 当无效值；fd+1 作 maxfdp1
 int one = 1;
-lwip_ioctl(fd, 0x8004667E /*FIONBIO*/, &one);          // 或 lwip_fcntl(fd, 4, O_NONBLOCK=1)
+if (lwip_ioctl(fd, 0x8004667E /*FIONBIO*/, &one) != 0) {
+    int e = ql_get_soc_errno();
+    lwip_freeaddrinfo(res);
+    goto fail;
+}
 int r = lwip_connect(fd, sa, salen);
 int e = ql_get_soc_errno();                          // 紧跟着读（全局 errno）
 lwip_freeaddrinfo(res);                              // res 不再需要即可释放（ai_addr 在 res 块内）
-if (r < 0 && e != 115 /*EINPROGRESS*/) { /* 立即失败 */ }
+if (r < 0 && e != 115 /*EINPROGRESS*/) goto fail;
 
-// 4) 等连接完成：select 写集合按 20~100 ms 分片，然后用 getTcpState 定论
-//    （APP 是同款：select(fd+1,&rfds,&wfds,0,&tv) > 0 即当完成；我们不照抄它的"立即成功"）
-for (;;) {
+// 4) EINPROGRESS 期间按 20 ms 分片，写就绪后检查 TCP 状态和 SO_ERROR
+while (r < 0) {
+    if (deadline_expired()) goto fail;               // 共用一个总截止时间
     u8 wfds[32] = {0};
     wfds[fd >> 3] = (u8)(1u << (fd & 7));            // 位下标 = fd
     u8 tv[8] = { 0, 0, 0, 0, 0, 0, 0, 0 };           // {tv_sec, tv_usec}；20 ms = {0, 20000}
     *(u32 *)tv = 0; *(u32 *)(tv + 4) = 20000;
     int n = lwip_select(fd + 1, 0, wfds, 0, tv);     // maxfdp1 = fd+1；tv 传 u8* 8B
-    if (n < 0) { /* 错误 errno=9 等 */ }
+    if (n < 0) goto fail;
+    if (n == 0) continue;
     int st = lwip_getTcpState(fd);
-    if (st == 4) break;                              // ESTABLISHED = 成功
-    if (st < 0 || st == 0) { /* 失败（无效/CLOSED）；errno 或 ql_get_soc_errno() */ }
-    if (st == 2) continue;                           // SYN_SENT：还在连（n==0 或 n>0 都可能）
-    /* 其它状态（3 SYN_RCVD 等）继续等；外层加总超时（如 10~30 s） */
+    if (st == 2 || st == 3) continue;                 // SYN_SENT / SYN_RCVD
+    int err = 0;
+    u32 optlen = sizeof(err);
+    if (lwip_getsockopt(fd, 0xFFF, 0x1007, &err, &optlen) != 0 || optlen != 4) goto fail;
+    if (st == 4 && err == 115) continue;              // 同一总截止时间
+    if (st == 4 && err == 0) break;
+    goto fail;
 }
-int zero = 0;
-lwip_ioctl(fd, 0x8004667E, &zero);                     // 恢复阻塞（可选；非阻塞 fd 保持 1 也可）
+// HAL 保留非阻塞模式。独立 C 程序如需恢复阻塞，可用 FIONBIO 传入指向整数 0 的指针。
 
 // 5) 收发：非阻塞时 recv/send 可能返回 -1 + errno 11(EAGAIN)，需 select 重试；
 //    阻塞时（或 SO_RCVTIMEO/SO_SNDTIMEO）会等待。recv 返回 0 = 对端关闭。
@@ -599,18 +609,21 @@ int nw = lwip_send(fd, buf, len, 0);                   // 或 lwip_write(fd, buf
 int nr = lwip_recv(fd, buf, sizeof(buf), 0);           // 或 lwip_recvfrom(...,0,0,0)
 // nr>0 字节；nr==0 对端 FIN；nr<0 读 ql_get_soc_errno()（11=EAGAIN 暂无数据）
 
-// 6) 关闭
-lwip_close(fd);                                        // 0 成功；-1+errno
+// 6) 关闭（失败分支也走清理，关闭前保存错误码）
+fail:
+lwip_close(fd);
 ```
 
-* **连接完成判据（推荐 [核]）**：`select` 写就绪后 `lwip_getTcpState(fd)`：`4`=ESTABLISHED（成功）、
-  `2`=SYN_SENT（继续等）、`0`/`-1`=失败。也可以不 select，直接 20~100 ms 轮询 `getTcpState==4`。
+* **[核] HAL 连接完成判据**：直接 connect 成功立即返回。异步 `EINPROGRESS` 后由 reactor 等待写或异常，同步路径等写。
+  在 lwIP 锁内先取 TCP 状态。2/3 继续等，不提前消耗错误；其他状态取一次 `SO_ERROR`，4 且错误为 0 成功，4 且 115 仍按原截止时间重等。
+  即使 PCB 已消失、状态返回 -1 也尝试取 socket 原因。无有效错误而状态不成立时 HAL 用 107 代替。
   **APP 实际**（`0x736527C`）：`connect` 返回 `-1 && errno!=115` 才算失败；之后只等
   `select(fd+1,&rfds,&wfds,0,&{T,0})`，`>0` 就认为连上（`==2` 时再做 0 字节 `recvfrom` 探测），
   **从不查 `getTcpState`/`SO_ERROR` 判连接**；`getTcpState` 只在读路径 `0x7364F1A` 用于 `<=3` 视为未建立。
-* `SO_ERROR`：`lwip_getsockopt(fd, 0xFFF, 0x1007, &err, &len=4)` 在 `getsockopt` 接受列表内，但取值经
-  OSLO 内部 worker，**本轮未逐行核对，[未]**；APP 不用它。**不建议**把 `SO_ERROR` 当唯一判据；优先
-  `getTcpState==4`，失败时用 `ql_get_soc_errno()`/错误事件（`errevent` → `sock+16`）。
+* **[核] `SO_ERROR`**：`0x065FE988` 的 `SOL_SOCKET=0xFFF` 分支在 `0x065FEA64…7E` 对 `0x1007` 读取 `sock+0x10`。
+  若为 0 或 115，`0x065FEABA…D0` 将 `netconn+0x0C` 的有符号字节经 `0x06698C24` 映到 errno。
+  `0x065FEAD4…DA` 将结果写入调用者的 i32，随即清零 `sock+0x10`，并未同时清零 netconn 字段。
+  `0x06697B9E` 的连接完成回调可在通知写就绪前清除非致命的 netconn 错误。不要把诊断查询放到 Drop 后或重复取值。
 * 阻塞模式：`lwip_connect` 在阻塞 socket 上直接等待握手（`r==0` 成功）；默认 socket 是阻塞的，
   只有 `fcntl(F_SETFL,1)` / `ioctl(FIONBIO,&one)` / `SO_*TIMEO` 改变行为。APP 的 `settimeout(T)`：
   `T==0` → `fcntl(fd,4,1)` 非阻塞；`T>0` → `fcntl(fd,4,0)` 且 `SO_RCVTIMEO=SO_SNDTIMEO={0,100000}`
@@ -669,23 +682,32 @@ lwip_close(fd);
   `0x065FB93C` 调 `0x065FB17C` 分配新 fd。`0x065FB846` 只看到新 netconn 置 bit 3，HAL 对新 fd 再做
   一次 `F_SETFL`，不依赖非阻塞标志继承。地址长度、地址族或设置失败时关闭新 fd，保留监听 fd。
 * **[核]** `net::sync::TcpListener::bind(local)` 绑定 `SocketAddrV4`，随后调用一次 `listen(backlog)`。
-  `accept()` 返回独立的 `(TcpStream, SocketAddrV4)`。在监听前调用或重复启动监听返回 `InvalidArg`。
+  `accept()` 返回 `(TcpStream, SocketAddrV4)`。在监听前调用或重复启动监听返回 `InvalidArg`。
   `set_accept_timeout(None)` 默认一直等，`Some(0)` 只尝试一次，队列空时返回 `WouldBlock`。
   正超时按同一截止时间分片等待读就绪。仅开放给 LAN 时应绑定本地 LAN 地址，`0.0.0.0` 会监听所有接口。
 * **[核]** `net::async_io::AsyncTcpListener` 的 `bind` 和 `listen` 同步完成。`accept().await` 先试读队列，
   无连接时用原 `net_reactor` 等待读就绪。监听和每条 `AsyncTcpStream` 各占一个槽。8 槽用尽时，
-  `accept` 关闭刚接收的连接并返回 `NoSlot`。取消等待不关闭监听，释放监听也不影响已交付的连接。
+  `accept` 关闭刚接收的连接并返回 `NoSlot`。取消该等待不关闭监听。
+* **[核] 生命周期约束同样适用于同步 socket。** 接入的 fd 独立，但在 BETA0905 必须让父监听器活到子连接完成收发及关闭。
+  `0x06640C1C` 的建连路径在 `0x06640E50…56` 将本地端口写入子 PCB `+0x40`，`0x06640E90` 在已加 `0x38` 的指针上加 `0xA8`，把监听 PCB 存入 `+0xE0`。
+  `lwip_close → 0x066935C4 → 0x0669780C` 经 TCP/IP 任务处理关闭。`tcp_close_shutdown` 处理 LISTEN 时在 `0x0663AE66` 调 `0x0663AC10`。
+  它用 `0x066EE6CC` 表的第 1…3 项遍历 bound、active、TIME_WAIT 链，`+0xE0` 匹配时，`0x0663AC54` 以 STRH 清零 `+0x40`，`0x0663AC58` 再清 `+0xE0`。
+  `tcp_input` 从 `[0x06B5209C]` 查 active PCB，`0x0664178A…94` 要求 `+0x40` 等于入包目的端口。未匹配且来包非 RST 时可经 `0x06691F6C` 发复位。
+  [真机 TCP 头](net_firewall_abi.md#71-已完成的主机与链路实测)也观察到源端口 0。HAL 的原始返回类型不自动延长监听器寿命，调用者应遵守这个顺序。
+* **[核] 半关闭与地址**：`0x065FE724…34` 将 `how=1` 变成 `(conn,0,1)`，`0x06694BBE` 合成位 2 交给 `0x06693FEE`。
+  `AsyncTcpStream::shutdown_write` 在锁内处理正错误码和 -1/errno，保留反向读。`0x065FE984` 置 R3=1 跳到 `0x065FE7AC`（getpeername 置 0）。
+  `0x065FE826…46` 生成 16 B IPv4 地址，`0x065FE956…6A` 截断复制，长度 0 会当成完整长度。`local_addr` 提供非零容量，检查长度、首字节与 AF_INET，再解析网络序端口和 IPv4。
 * **[核]** `net_demo` 输入无参数 `LISTEN` 时绑定 `127.0.0.1` 的 18101（同步）和 18102（异步）。
   同步路径设 1 s 接入超时。异步路径先对空队列等 100 ms，取消后重新发起本地连接和接入，整体等待预算 3 s。
   两条路径均检查对端回环地址，先关闭发起方，再释放已接入的连接和监听。启动时不开放服务。
   [核] 用户的 `b66f56f` 实机上两条回环路径均通过。[未] 短时间重复绑定是否受 TIME_WAIT 影响。
 * **[核]** `LISTEN LAN [port]` 仅显式输入时创建一次性异步监听，缺省 `0.0.0.0:18101`，可选端口 1…65535。
-  **所有可达 IPv4 接口都在监听范围内，可能包括 WAN。** 在受控环境中使用。首个连接建立后立即释放监听，
+  **所有可达 IPv4 接口都在监听范围内，可能包括 WAN。** 在受控环境中使用。仅 accept 一次，保留监听器至子连接收尾。
   最多读 768 B 或等 500 ms，兼容不发请求的 nc。HTTP/1.0 响应仅带对端 IPv4 与源端口，不反射请求内容。
-  30 s 预算覆盖接入与收发，超时丢弃 future，清理 reactor 槽和 fd。OSLO 内部关闭时延另计。
+  写完传播 FIN，未读到 EOF 时再等最多 750 ms、最多 8 次读。30 s 总预算覆盖接入与收发，超时丢弃 future，先清子连接再清监听。
 * **[核]** [PROXY](net_firewall_abi.md#7-单次-tcp-转发实验) 由 REPL 显式指定一次 TCP 目的地，仅在本板 USB 地址监听。
-  接入后先释放监听，校验 PC 地址再连接上游。两个流复用同一 reactor，各保留一个槽。一次只轮询各 fd 的一个读等待，
-  转写前取消另一个读等待。客户端写半关闭仍允许收响应，服务端 EOF、错误或超时释放两端。当前 HAL 不向上游传播 FIN。
+  接入后保留未武装的监听槽，校验 PC 再连上游。两个流各占一个槽。一次只轮询各 fd 的一个读等待，
+  转写前取消另一个读等待。任一端 EOF 都向另一端传播 SHUT_WR，反向仍可传送，双 EOF、错误或总超时收尾。
 * **[核]** [UsbNet](../crates/ec200a-hal/src/net/usbnet.rs) 用 #119/#122 执行固定的 CRLF 命令，后台任务完成整个查询。
   `USBNET` 只读 `QCFG` 第 1 列和 `QNETDEVCTL` 第 3 列（零基）。`worktype=1` 为 ECM，3 为 RNDIS，
   其他数字仅显示。`status` 是 OSLO 的 CID/PDP 绑定判定，与 USB 枚举、DHCP 租约及本地 TCP 可达性分别验收。
@@ -771,8 +793,7 @@ lwip_close(fd);
    其余 2..19 的精确含义（PIN/PUK/拒绝…）未追到 `pin state` 枚举定义。**[未]**
 4. `ql_start_data_call` 同步等待的超时与失败码（是否可能返回 0 但 `v4.state!=1`）。**[未]**
 5. `ql_set_lwip_dns` 的 `dns1/dns2` 类型（u32 网络序 vs 字符串）与 `0x06602F1A` 的真实语义。**[未]**
-6. `lwip_getsockopt(SOL_SOCKET, 0x1007 /*SO_ERROR*/)` 的真实取值/清零语义（委托给 OSLO 内部 worker
-   `0x65FE988`，未逐行追踪）；APP 不用它，推荐用 `lwip_getTcpState(fd)==4` 判连接成功。**[未]**
+6. `SO_ERROR` 静态取值见 §4.2。[未] 不同基站、断网或拒绝连接时返回的实际 errno 与事件时序。
 7. 非阻塞 connect 失败时 netconn 层发的是哪个错误事件（`0x65FB53C` 的 6/7/8 之一？）以及连接开始时
    `sendevent` 由谁清零；事件回调对 6/7/8 的处理（`errevent=1`、`sock+16`=103/104/107）已核，触发路径未追。**[未]**
 8. [未] 运营商名称字段的实际字符集，以及多来源事件通知的并发顺序。
@@ -803,6 +824,9 @@ lwip_close(fd);
   槽表锁与 lwIP 全局锁互不嵌套，均不跨 `.await`。全局锁只在单次 socket 调用或一个 20 ms `select`
   切片内持有，出错立即在锁内读 errno。`select_fds` 无有效 fd 时直接返回，不传 `maxfdp1==0` 给 OSLO。
   单次 DNS 和关闭 socket 仍可能等待 OSLO 内部处理，20 ms 只约束 `select` 的请求时长，详见 [TLS ABI](tls_abi.md)。
+* **[核]** `0x065FDBDE` 清三个 32 B 输出集合，扫描 `0 <= fd < maxfdp1`。读就绪看 lastdata 或正 rcvevent，写和异常分别看 sendevent、errevent。
+  `select_fds` 逐槽用原 fd 置位并按原 fd 回读，仅发布原方向。主机用槽 1、2 的 fd 9、23，读位分别为字节 1 的 0x02、字节 2 的 0x80，`maxfdp1=24`。
+  覆盖仅一方就绪、仅异常集合就绪、`send/recv=-1, errno=11` 后重新武装，未发现第二槽位错或方向残留。
 * **[核]** 取消 `ReadyFuture` 和释放槽都递增该槽的代数，reactor 发布结果前复核槽号、fd 和代数，丢弃
   取消或 fd 重用前取得的旧快照。已移到锁外的 waker 最多额外唤醒一次，后续操作仍会重查就绪状态。
   `AsyncTcpStream::connect` 在第一次挂起前就接管槽和 fd，取消建连也会依次释放槽、关闭 fd。

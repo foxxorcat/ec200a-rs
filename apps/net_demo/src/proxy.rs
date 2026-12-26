@@ -62,31 +62,35 @@ impl Route {
     }
 
     pub(super) async fn run(self) {
-        let mut count = Counts::default();
-        let mut stage = "bind";
-        let result = self.once(&mut count, &mut stage).await;
-        let line = Line::new().s("PROXY END ").s(stage);
-        match result {
-            Ok(reason) => line.s(reason),
-            Err(Error::Timeout) => line.s(" timeout"),
-            Err(e) => line.s(" err=").i(e.code()),
-        }
-        .s(" up=")
-        .u(count.up)
-        .s(" down=")
-        .u(count.down)
-        .s("\r\n")
-        .send();
+        let mut report = Report::default();
+        let result = self.once(&mut report).await;
+        let (stage, error) = match result {
+            Ok(stage) => (stage, None),
+            Err((stage, error)) => (stage, Some(error)),
+        };
+        let line = Line::new()
+            .s("PROXY END ")
+            .s(stage)
+            .s(" up=")
+            .u(report.up)
+            .s(" down=")
+            .u(report.down)
+            .s(" err=")
+            .reading(error.map(Error::code))
+            .s(" errno=")
+            .reading(match error {
+                Some(Error::Socket(e)) => Some(e),
+                _ => None,
+            });
+        report.source(line).s("\r\n").send();
+        // Allow port3 to drain before the shell consumes the next command.
+        Timer::after_millis(100).await;
     }
 
-    async fn once(
-        &self,
-        count: &mut Counts,
-        stage: &mut &'static str,
-    ) -> Result<&'static str, Error> {
-        let mut listener = AsyncTcpListener::bind(SocketAddrV4::new(USB, self.port))?;
-        listener.listen(1)?;
-        *stage = "accept";
+    async fn once(&self, report: &mut Report) -> Outcome {
+        let mut listener = AsyncTcpListener::bind(SocketAddrV4::new(USB, self.port))
+            .map_err(|e| ("bind_err", e))?;
+        listener.listen(1).map_err(|e| ("listen_err", e))?;
         Line::new()
             .s("PROXY listen=")
             .ip(USB)
@@ -102,52 +106,87 @@ impl Route {
             .send();
         let (mut client, peer) = with_timeout(Duration::from_secs(30), listener.accept())
             .await
-            .map_err(|_| Error::Timeout)??;
-        drop(listener);
+            .map_err(|_| ("accept timeout", Error::Timeout))?
+            .map_err(|e| ("accept_err", e))?;
+        // OSLO clears the local port of *live* children on listener close.
+        // Keep this unarmed listener until the child and its FIN are done.
         if *peer.ip() != PC {
-            *stage = "peer rejected";
-            return Err(Error::InvalidArg);
+            return Err(("peer rejected", Error::InvalidArg));
         }
-        *stage = "connect";
-        let mut server = AsyncTcpStream::connect(self.dst, 10_000).await?;
         Line::new()
-            .s("PROXY connected peer=")
+            .s("PROXY accepted peer=")
             .ip(*peer.ip())
             .s(":")
             .u(peer.port().into())
+            .s(" upstream connect 10s\r\n")
+            .send();
+        let mut server = AsyncTcpStream::connect(self.dst, 10_000)
+            .await
+            .map_err(|e| ("upstream_connect_err", e))?;
+        report.local = Some(server.local_addr());
+        report
+            .source(
+                Line::new()
+                    .s("PROXY connected peer=")
+                    .ip(*peer.ip())
+                    .s(":")
+                    .u(peer.port().into()),
+            )
             .s(" relay 60s\r\n")
             .send();
-        *stage = "relay";
-        with_timeout(
+        let result = with_timeout(
             Duration::from_secs(60),
-            relay(&mut client, &mut server, count),
+            relay(&mut client, &mut server, report),
         )
         .await
-        .map_err(|_| Error::Timeout)?
+        .unwrap_or(Err(("relay_timeout", Error::Timeout)));
+        drop(server);
+        drop(client);
+        // Keep the port intact for a final USB ACK even on client-first FIN.
+        Timer::after_millis(100).await;
+        drop(listener);
+        result
     }
 }
 
+type Outcome = Result<&'static str, (&'static str, Error)>;
+
 #[derive(Default)]
-struct Counts {
+struct Report {
     up: u32,
     down: u32,
+    local: Option<Result<SocketAddrV4, Error>>,
 }
 
-// One read waiter per fd. Poll only until the first completed read, then drop
-// the other wait (ReadyFuture disarms its slot) before writing on that fd.
+impl Report {
+    fn source(&self, line: Line) -> Line {
+        let line = line.s(" up_local=");
+        match self.local {
+            Some(Ok(addr)) => line.ip(*addr.ip()).s(":").u(addr.port().into()),
+            Some(Err(e)) => line.s("n/a getsockname_err=").i(e.code()),
+            None => line.s("n/a"),
+        }
+    }
+}
+
+// One read waiter per fd. Drop the losing wait (and invalidate its select
+// snapshot) before using that fd for a write or SHUT_WR.
 async fn relay(
     client: &mut AsyncTcpStream,
     server: &mut AsyncTcpStream,
-    count: &mut Counts,
-) -> Result<&'static str, Error> {
+    report: &mut Report,
+) -> Outcome {
     let mut up = [0; 1024];
     let mut down = [0; 1024];
     let mut client_eof = false;
+    let mut up_eof = false;
     let mut prefer_up = true;
     let mut chunks = 0u8;
     loop {
-        let (upload, n) = if client_eof {
-            (false, server.read(&mut down).await?)
+        let (upload, read) = if client_eof {
+            (false, server.read(&mut down).await)
+        } else if up_eof {
+            (true, client.read(&mut up).await)
         } else {
             let mut a = pin!(client.read(&mut up));
             let mut b = pin!(server.read(&mut down));
@@ -155,31 +194,72 @@ async fn relay(
                 for upload in [prefer_up, !prefer_up] {
                     let read = if upload { a.as_mut() } else { b.as_mut() };
                     if let Poll::Ready(n) = read.poll(cx) {
-                        return Poll::Ready(n.map(|n| (upload, n)));
+                        return Poll::Ready((upload, n));
                     }
                 }
                 Poll::Pending
             })
-            .await?
+            .await
+        };
+        let n = read.map_err(|e| {
+            (
+                if upload {
+                    "client_read_err"
+                } else {
+                    "up_read_err"
+                },
+                e,
+            )
+        })?;
+        let (writer, mut data, total, write_err) = if upload {
+            (&mut *server, &up[..n], &mut report.up, "up_write_err")
+        } else {
+            (
+                &mut *client,
+                &down[..n],
+                &mut report.down,
+                "client_write_err",
+            )
         };
         if n == 0 {
-            if !upload {
-                return Ok(" EOF");
+            let reason = if upload {
+                client_eof = true;
+                "client_eof"
+            } else {
+                up_eof = true;
+                "up_eof"
+            };
+            Line::new()
+                .s("PROXY FIN ")
+                .s(reason)
+                .s(" -> SHUT_WR\r\n")
+                .send();
+            writer.shutdown_write().map_err(|e| (write_err, e))?;
+            if client_eof && up_eof {
+                return Ok(reason);
             }
-            // Client sent FIN. Allow a response even if the request was small.
-            client_eof = true;
             continue;
         }
         prefer_up = !upload;
-        let (writer, mut data, total) = if upload {
-            (&mut *server, &up[..n], &mut count.up)
-        } else {
-            (&mut *client, &down[..n], &mut count.down)
-        };
+        if *total == 0 {
+            Line::new()
+                .s(if upload {
+                    "PROXY first client_read="
+                } else {
+                    "PROXY first up_read="
+                })
+                .u(n as u32)
+                .s("\r\n")
+                .send();
+        }
         while !data.is_empty() {
-            let sent = writer.write(data).await?;
+            let sent = writer.write(data).await.map_err(|e| (write_err, e))?;
             if sent == 0 {
-                return Ok(" write-zero");
+                return Ok(if upload {
+                    "up_write_err write-zero"
+                } else {
+                    "client_write_err write-zero"
+                });
             }
             *total = total.saturating_add(sent as u32);
             data = &data[sent..];

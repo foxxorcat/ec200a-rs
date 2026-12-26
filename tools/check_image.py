@@ -211,6 +211,8 @@ FFI = {
     'quectel_nv_fat_delete_file': 0x06A628CF,
     'lwip_accept': 0x065FB663,
     'lwip_listen': 0x065FC4C7,
+    'lwip_shutdown': 0x065FE623,
+    'lwip_getsockname': 0x065FE985,
     'ql_adc_init': 0x06AD9D21,
     'ql_adc_read': 0x06AD9DCB,
     'ql_adc_deinit': 0x06AD9D3B,
@@ -1862,6 +1864,7 @@ def checks_net_demo(img, ck):
         ('lwip15set_nonblocking', 'lwip_fcntl'),
         ('lwip13connect_start', 'lwip_connect'),
         ('lwip13connect_check', 'lwip_getTcpState'),
+        ('lwip13connect_check', 'lwip8so_error'),
         ('lwip13send_nonblock', 'lwip_send'),
         ('lwip13recv_nonblock', 'lwip_recv'),
         ('lwip8close_fd', 'lwip_close'),
@@ -1880,7 +1883,7 @@ def checks_net_demo(img, ck):
             bad_pairs.append('%s->%s' % (fsub, tsub))
     ck.check(not bad_pairs,
              'N7 网络 FFI 接线: Modem(SIM/驻网/APN/拨号/信息) + lwip(socket/fcntl/connect/getTcpState/send/recv/'
-             'close/select) + connect 失败时 so_error→getsockopt/errno（getTcpState 为唯一推进判据）'
+             'close/select) + connect_check→getTcpState 和 so_error→getsockopt/errno'
              ' + resolve(getaddrinfo/_with_pcid/freeaddrinfo/netif_get_default_nw)',
              'bad=%s' % bad_pairs)
 
@@ -2255,12 +2258,30 @@ def checks_net_demo(img, ck):
         errors.append('shell markers')
     proxy = (ROOT / 'apps/net_demo/src/proxy.rs').read_text(encoding='utf-8')
     order = [proxy.find(s) for s in ('AsyncTcpListener::bind(SocketAddrV4::new(USB, self.port))',
-             'listener.listen(1)', 'listener.accept()', 'drop(listener)', 'if *peer.ip() != PC',
-             'return Err(Error::InvalidArg)', 'AsyncTcpStream::connect(self.dst, 10_000)')]
+             'listener.listen(1)', 'listener.accept()', 'if *peer.ip() != PC',
+             'return Err(("peer rejected", Error::InvalidArg))', 'AsyncTcpStream::connect(self.dst, 10_000)',
+             'server.local_addr()', 'relay(&mut client, &mut server, report)', 'drop(client)', 'drop(listener)')]
     if (min(order) < 0 or order != sorted(order) or proxy.count('::connect(') != 1
-            or proxy.count('::bind(') != 1 or 'UNSPECIFIED' in proxy):
+            or proxy.count('::bind(') != 1 or proxy.count('listener.accept()') != 1
+            or 'UNSPECIFIED' in proxy):
         errors.append('one-shot source gate')
-    ck.check(not errors, 'N17 PROXY 单次 USB 监听、PC 来源检查、异步读写和超时清理',
+    # BETA0905 0x0663AC54 clears child->local_port at listener teardown.
+    # A host TCP stack allows the opposite drop order. Guard both USB demos.
+    lan = (ROOT / 'apps/net_demo/src/lan.rs').read_text(encoding='utf-8')
+    if not (0 <= lan.find('client.write_all(') < lan.find('client.shutdown_write()')
+            < lan.find('drop(client)') < lan.find('drop(listener)')):
+        errors.append('LAN listener lifetime')
+    if 'writer.shutdown_write()' not in proxy or 'client_eof && up_eof' not in proxy:
+        errors.append('directional FIN')
+    socket_calls = with_helpers(full(disp), 'shutdown_write', 'local_addr') if disp else set()
+    for symbol in ('lwip_shutdown', 'lwip_getsockname'):
+        if symbol not in syms or not has(socket_calls, symbol):
+            errors.append(symbol)
+    for marker in (b'upstream_connect_err', b'client_read_err', b'up_write_err', b'up_read_err',
+                   b'client_write_err', b'client_eof', b'up_eof', b'relay_timeout', b' up_local=', b' errno='):
+        if marker not in raw:
+            errors.append(marker.decode())
+    ck.check(not errors, 'N17 PROXY/LAN 监听生命周期、PC 来源、异步读写、半关闭和阶段诊断',
              'errors=%s' % errors)
 
 

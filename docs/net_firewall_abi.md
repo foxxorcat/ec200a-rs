@@ -161,6 +161,19 @@ typedef struct Node {
 
 [推] 典型 PC 发往公网的包有机会在出口 SNAT 前被检查两次。回包的 IP 层检查可能已处于下行转换之后，若目的已落入 LAN /24，还会触发地址例外。不能将规则的 src/dst 固定解释为内外网，也不能靠单个模式位实现双向强制 ACL。[未] 当前板的快速路径、存量 NAT 会话、分片和 IPv6 覆盖。`FW DUMP` 不执行包匹配，`NETSTAT` 也无法证明规则命中。
 
+### 3.3 RNDIS 隔离的适用条件
+
+**[核] 在普通 IPv4 转发路径上，USB 入接口的直接许可位是 `usbpath`，前提为 `ipfwd=0` 且能从包查到 USB netif。** `39547e5` 真机未执行 OPEN，`USBNET worktype=3 status=0` 时 PC 绑定 `192.168.43.100` 直连 `example.com` 仍获 HTTP 200。此次复读同为 3/0，USB UP，WAN `198.51.100.13/8`，flags=`0x00084A13`（含 NAT 位）。没有修改转发、绑定或防火墙。
+
+| 控制面 | BETA0905 的实际分支与限制 |
+|---|---|
+| USB 转发许可 | [核] p2 `0x06583E7C` 在 `0x06583EB4/CC` 调 `0x066517FA(pbuf)`。`0x0658934E` 读 `ipfwd`（`0x06B34490`）。值为 0 时按 `pbuf+0x17` 的接口索引调 `0x06627BE0`。若 netif `+0xD4` 的 bit16 置位，返回 `0x0658932E()` 即 `[0x06B34498]`。返回 0 时不再取公网出口。接口找不到时默认返回 1。p5 初值分别为 0、1。`0x0664A380 → 0x0665183A` 的一条 IPv6 路径也检查 USB 位。 |
+| 其他分支 | [核] `ipfwd!=0` 时改调 `0x066467DC → 0x06646066`，对 IPv4 TCP/UDP 的源地址、源端口和协议查 `0x06EE5F08` 的 32×16 B 表，不查 `usbpath`。`0x0658F502` 按 key 分派，`0x0658F54A` 写 `usbpath`，`0x0658F5AE` 写 `ipfwd`，两者仅保存低位。`0x066029F0` 的 RNDIS 配置分支也能重设 `usbpath`。 |
+| QNETDEVCTL | [核] p4 `0x06A5ACA2` 查绑定 CID、PDP 和配置位，未读上述两个许可位。`0x06A5A6E0` 的关闭分支要求 CID 匹配，才经 `0x06A59816 → 0x06A58FDE` 进入配置。netdev 分支 `0x06A5931C/34` 可置 `usbpath` 为 0/1，另有 `0x06585504` 网卡配置。`0x06A59FBC → 0x06A6228E` 还可能写 `auto_activity_cid_urc`。不能以 `AT+QNETDEVCTL=0` 当作无副作用的隔离命令。详见[绑定判据](qpy_onchip_abi.md#2-usbnet端口与-pc-下游)。 |
+| WAN NAT | [核] `0x06626954` 在接口等于默认接口时清 `[0x06B51F50]`，再走 `0x066268F0` 清标志及条件性清理会话。这个操作影响共享出口，不能只隔离 PC。`0x0662843C` 也可在设默认接口时重加 NAT。 |
+
+[推] 对希望保留 PC 到模组本地 TCP 的方案，应优先区分本地投递与非本机转发。普通路径的 `usbpath` 是后者的候选控制点。[未] 当前板上两个运行值、快速路径、存量 NAT 会话、反向或 IPv6 全覆盖、重拨后的保持性均未通过切换试验证明。现阶段不能据此签收双向隔离。HAL 和演示程序未新增写入口。
+
 ## 4. 计数器来源与读副作用
 
 [核] 三块驱动统计对象均用相同的低地址更新函数。每个方向的字节数由两个 u32 组成，先提升到 u64，再算 `(whole_mib << 20) + remainder`。余数小于 `0x100000`。每次非空计数调用同时递增相应 u32 包计数。方向以模组为中心。
@@ -227,16 +240,30 @@ typedef struct Node {
 |---|---|
 | 解析 | 仅两个参数，十进制端口 1…65535 和数字 IPv4。拒绝 0/8、环回、链路本地、组播及更高地址和本次 USB /24。只选获准测试的目标。 |
 | 预检 | 沿用 `netmgr::netstat()` 指纹和双采样。USB 必须为 `192.168.43.1/24` 且 UP，ETH 为 DOWN 或不存在，WAN 槽可读且至少一项 UP 并有 IPv4，不能以本机 WAN 地址为目的。拒绝时打印 `PROXY refused`。该快照只代表监听前时刻，不能保证 OSLO 的后续出口选路。 |
-| 接入 | 仅绑定 `192.168.43.1`，backlog 1，30 s 内接入一次后立即丢弃监听。只有源地址 `192.168.43.100` 才建立出向连接，其他来源终止本次实验。地址检查仅适用于这组受控租约，不具备身份认证能力。 |
-| 出向和转发 | `AsyncTcpStream::connect` 等待上限 10 s，连接后转发总时限 60 s。只用同一个 `net_reactor`，最多同时占用 2/8 个槽。每方向 1024 B，交替优先轮询两边的读，先完成的一边胜出，另一边取消读等待后才能复用其槽写入。处理短写，零进度退出，每 8 块主动让出 5 ms。 |
-| 结束 | `PROXY END` 打印阶段、EOF、错误、零写或超时以及实际写入的 `up/down` 字节数。写入表示本地 socket 接受，不保证已经送达。客户端写半关闭后仍收响应，服务端 EOF 结束。没有向上游传播半关闭，依赖 FIN 分帧的协议可能等到超时。写入遇到背压时另一方向暂停。 |
+| 接入 | 仅绑定 `192.168.43.1`，backlog 1，30 s 内只 accept 一次。只为 `192.168.43.100` 建立上游连接。保留监听器至子连接收尾，不再 accept。其间其他连接可能进入内核队列，不获得转发。地址检查仅适用于这组受控租约。 |
+| 出向和转发 | `AsyncTcpStream::connect` 等待上限 10 s，连接后转发总时限 60 s。最多使用 3/8 个槽（监听槽不再武装，两个流可并发等读）。每方向 1024 B，交替优先轮询；转写前取消另一个读等待。处理短写，零进度退出，每 8 块让出 5 ms。写背压期间反向读暂停。 |
+| 结束 | 任一侧 EOF 打印 `PROXY FIN` 并向对侧 `SHUT_WR`，另一方向继续至 EOF、错误或总超时。释放两个流后给 USB 最后 ACK 留 100 ms，再释放监听器。`PROXY END` 发送后再异步等 100 ms 给 port3 排空。两处延时均为宽限，不能保证对端确认。 |
 
-[核] 执行期间 shell 串行等待，心跳、事件和 reactor 独立运行。这里没有新任务、分配器、临界区、AT、重拨或配置写入。取消和出错由已有 Drop 回收槽和 fd。时限均为等待预算，OSLO 调用及关闭时延另计。`IRQ1`、`N1`、`N5`、`N16` 和新增 `N17` 分别检查调度、分配器、异步收发、只读边界及代理的地址常量、调用、超时清理和来源检查顺序。主机内存副本中分别改变 PC 地址、结束标记及加入两种防火墙写命令标记，4 次负向检查均按预期拒绝。
+[核] `PROXY accepted` 表示 LAN 接入，`connected` 后的 `up_local` 取自 `lwip_getsockname`，应与同次 `NETSTAT` 的 WAN 地址对照。连接未建立时显示 `n/a`，查询失败单列 `getsockname_err`。`first client_read/up_read` 各打印一次首块字节数，不打印载荷。`END` 区分 `upstream_connect_err`、`client_read_err`、`up_write_err`、`up_read_err`、`client_write_err`、`relay_timeout` 和最后一端的 `client_eof/up_eof`。FIN 调用失败归到对应写端，零写标记 `write-zero`。`err` 是 HAL 码，`errno` 只显示已保存的 socket 错误码，含 SO_ERROR 或 HAL 的未连接兜底值。无对应值时显示 `n/a`。`up/down` 统计实际交给 socket 的字节，不能单独证明交付。
+
+[核] shell 串行等待，心跳、事件和 reactor 独立运行。没有新增任务、分配器、临界区、AT、重拨或配置写入。取消和出错由 Drop 先回收子连接再回收监听。时限均为等待预算，OSLO 调用及关闭时延另计。`IRQ1`、`N1`、`N5`、`N7`、`N16`、`N17` 覆盖调度、分配器、异步收发、连接检查、只读边界，以及两个入口的监听器寿命、来源检查、半关闭和诊断。
 
 ### 7.1 已完成的主机与链路实测
 
+**[核] TCP 重置原因已定位到监听器释放顺序，未观察到整机复位。** `39547e5` 用户报告心跳从 #185 到 #702，30 s 无人接入正常超时。COM19 和 RNDIS 限定端口的 TCP 头复抓如下，时间为 PC 本地时间。REPL 有缓冲，因果判断采用同一 TCP 流的时序和序号。
+
+| 试验 | 实测 |
+|---|---|
+| `18103 → 172.66.147.243:80` | curl 完整发送请求后报 56，串口 `PROXY END relay EOF up=74 down=892`。固定 PC 源端口 51730 重测，22:11:07.502 向 18103 发 37 B，22:11:07.761 模组从 **0** 回 ACK。22:11:07.803 PC 向原端口重传，18103 回 RST,ACK。22:11:08.170 的 892 B 响应（SEQ=63636）和 22:11:08.171 的 FIN（SEQ=64528）均从端口 **0** 发出，串口 `up=37 down=892`。 |
+| `18102 → 172.66.147.243:443` | 使用启用证书校验的 Python TLS 客户端，22:06:41.039 发出 517 B ClientHello，22:06:41.052 收到 18102 的 RST,ACK。串口之后报告 connected，22:06:57.615 才报 `PROXY END relay EOF up=0 down=0`。另一次 Windows Schannel 在本机获取凭据失败，未发送 ClientHello，不计入网络证据。 |
+| 单独 `LISTEN LAN` | 无上游、无双读等待。`18101 → 51732` 完成握手，22:11:09.983 的 118 B 响应及 FIN 来自端口 0。PC 重传后 18101 回 RST。另测推迟 240 ms 发首包同样重置。 |
+
+[核] `39547e5` 的 `proxy.rs:106` 和 `lan.rs:31` 接入后随即 `drop(listener)`。BETA0905 在 `0x0663AC54` 清掉子 PCB 本地端口。已排队的请求仍可被读取，但回包四元组已经改变，后续原端口入包也无法匹配该子连接。详见 [TCP ABI §4.5](net_abi.md#45-ipv4-tcp-监听与接入)。Windows 本机 socket 不复现这种父子关联。未见双槽打包、取消或 WAN 选路能解释该端口变化。
+
+- [核] 在仓库执行 `python tools/test_proxy.py`。编译实际 `proxy.rs`、`lwip.rs`、`sync.rs`、`async_io.rs`，以 OSLO 替身模拟监听器释放清零、不同位图字节的 fd、提前写就绪、仅异常集合就绪、SO_ERROR、EAGAIN 和 17 B 短写。11 轮通过，含两个 FIN 顺序、双读取消换向、四种收发错误、连接失败、拒绝来源、两个超时与 fd 复用。将入口替换为原版时断言 `listener closed before child` 失败，实际端口 0，预期 18103。
+
 - [核] Windows 主机测试直接编译应用的 `proxy.rs` 和 HAL 的 `async_io.rs`，以本机 TCP、线程和时钟替换 OSLO/lwIP、ThreadX 和 Embassy 时间后端，模拟就绪通知及本板地址。11 轮覆盖服务端先发、双向二进制、每次至多 37 B 的短写、客户端半关闭、来源拒绝、缩短后的 accept/relay 超时、连接失败、零写和重复运行。6 轮成功连接各核对上行 12,345 B、下行 32,776 B，所有轮次结束后宿主 fd 表均空。另测 16 个非法输入及接口歧义。测试替身只用于主机，不进入固件。
-- [核] 在线对照使用 **主机运行转发函数，板上仍为 `45d26b9`**。curl 接入主机回环监听，主机适配层把出向 TCP 绑定到 RNDIS 的 `192.168.43.100`，经板上原生 NAT 访问当时解析的 `example.com`（`172.66.147.243:443`）。保留 SNI 和证书校验，HTTP 200，`ssl_verify_result=0`，响应体 577 B，转发层 `up=393 down=5470`。板上心跳 #1744…1754 连续且 online=1。窗口内 USB RX/TX 分别增加 11039/42 和 9950/48，WAN RX/TX 分别增加 9106/45 和 10083/36（字节/包，包括背景流量）。结束后控制字和 16 条原始规则仍全零。
+- [核] **主机运行新版转发函数，板上仍为 `39547e5`**。Python TLS 客户端连主机回环，出向 TCP 绑定 `192.168.43.100:52294`，经板上 RNDIS NAT 访问 `example.com`（`172.66.147.243:443`）。保留 SNI 和证书校验，TLS 1.3、HTTP 200，响应体 577 B，`PROXY END client_eof up=675 down=5372 err=n/a errno=n/a`。这里的 TLS 由 PC 终止，不能当作板载 mbedTLS 或新固件实测。
 - [未] 新镜像在 ARM、OSLO 实际套接字和板上 reactor 上的端到端转发、时延及清理仍需下节验收。主机回环替身映射了来源地址，无法证明设备实际按来源拒绝。未在板上执行任何 firewall 写命令。
 
 ### 7.2 新镜像验收
@@ -256,6 +283,11 @@ if (!$ip) { throw 'No IPv4 address' }
 curl.exe -q -4 --noproxy "*" --interface 192.168.43.100 --http1.0 --max-time 25 --connect-to example.com:443:192.168.43.1:18102 -sS -o NUL -w "HTTP=%{http_code} verify=%{ssl_verify_result} bytes=%{size_download}" https://example.com/
 ```
 
-3. 需要同时看到 `PROXY connected peer=192.168.43.100:…`、HTTP 200、verify=0、`PROXY END relay EOF` 和双向非零计数。复核心跳与 reactor 进度，执行 `PING`、`NETSTAT`、`FW DUMP`。不重新下令时同一端口应停止接入。另启一轮不接入，等待 `PROXY END accept timeout up=0 down=0`，然后用新端口复测成功路径。超时无需重启或改 NAT。
+3. 预期 `PROXY connected peer=192.168.43.100:… up_local=<WAN IP>:<临时端口>`、HTTP 200、verify=0、双向非零计数和两条 FIN。`PROXY END` 以最后一个 EOF 标明结束方向。对照 `PING`、`NETSTAT`、`FW DUMP`、心跳和 reactor。若抓包，按 PC 临时端口过滤，确认 ACK、响应、FIN 的模组源端口始终是 18102，避免只过滤 18102 漏掉源端口 0。结束后端口应停止接入。另启一轮不接入，等待 `PROXY END accept timeout up=0 down=0`。无需重启或改 NAT。
+4. 另发 `PROXY 18103 <同一目标IPv4>:80`，看到 listen 后执行下列 HTTP 测试。继续使用 `LISTEN LAN 18101` 可单独验证本地服务。每轮等 END 或 LISTEN LAN 完成后再发命令。
+
+```powershell
+curl.exe -q -4 --noproxy "*" --interface 192.168.43.100 --http1.0 --max-time 25 --connect-to example.com:80:192.168.43.1:18103 -i http://example.com/
+```
 
 **适用边界**　普通 RNDIS NAT 仍能绕过这个显式监听。若生产要求强制过滤，应由能约束全部出口的独立网关或受管网络策略保证所有目标流量经过策略点，再验证直连、IPv6、UDP、ICMP 和现有会话。这个实验只验证单条 TCP 字节流的转发。

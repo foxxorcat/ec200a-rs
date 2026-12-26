@@ -324,6 +324,12 @@ pub const LWIP_SETSOCKOPT: usize = 0x0660_0345;
 ///                      socklen_t *optlen)`.
 pub const LWIP_GETSOCKOPT: usize = 0x065F_F2E7;
 
+/// BETA0905 export #242, IPv4 sockaddr with u32 in/out length.
+pub const LWIP_GETSOCKNAME: usize = 0x065F_E985;
+
+/// BETA0905 export #239, how=1 closes the TCP write half.
+pub const LWIP_SHUTDOWN: usize = 0x065F_E623;
+
 /// `int lwip_getaddrinfo(const char *node, const char *service,
 ///                       const struct addrinfo *hints, struct addrinfo **res)`.
 pub const LWIP_GETADDRINFO: usize = 0x0664_F901;

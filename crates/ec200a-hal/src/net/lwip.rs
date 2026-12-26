@@ -23,9 +23,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::os::{Mutex, MutexGuard, WAIT_FOREVER_MS};
 use ec200a_sys::ffi::{
     lwip_accept, lwip_bind, lwip_close, lwip_connect, lwip_fcntl, lwip_freeaddrinfo,
-    lwip_getTcpState, lwip_getaddrinfo, lwip_getaddrinfo_with_pcid, lwip_getsockopt, lwip_listen,
-    lwip_recv, lwip_recvfrom, lwip_select, lwip_send, lwip_sendto, lwip_socket,
-    netif_get_default_nw, ql_get_soc_errno,
+    lwip_getTcpState, lwip_getaddrinfo, lwip_getaddrinfo_with_pcid, lwip_getsockname,
+    lwip_getsockopt, lwip_listen, lwip_recv, lwip_recvfrom, lwip_select, lwip_send, lwip_sendto,
+    lwip_shutdown, lwip_socket, netif_get_default_nw, ql_get_soc_errno,
 };
 
 use super::error::Error;
@@ -38,7 +38,7 @@ pub(crate) const AF_INET: i32 = 2;
 pub(crate) const SOCK_STREAM: i32 = 1;
 pub(crate) const SOCK_DGRAM: i32 = 2;
 pub(crate) const SOL_SOCKET: i32 = 0xFFF;
-/// lwIP standard SO_ERROR (same family as verified SO_SNDTIMEO/RCVTIMEO 0x1005/6).
+/// Read-and-clear socket error (BETA0905, docs/net_abi.md §4.2).
 pub(crate) const SO_ERROR: i32 = 0x1007;
 pub(crate) const F_SETFL: i32 = 4;
 pub(crate) const O_NONBLOCK: i32 = 1;
@@ -336,7 +336,7 @@ pub(crate) enum ConnectStart {
     /// `lwip_connect` returned 0: connection established immediately.
     Connected,
     /// `errno == EINPROGRESS (115)`: wait for write-readiness, then call
-    /// [`connect_finish`].
+    /// [`connect_check`].
     InProgress,
 }
 
@@ -356,36 +356,26 @@ pub(crate) fn connect_start(fd: i32, addr: SocketAddrV4) -> Result<ConnectStart,
     }
 }
 
-/// After `select` reported the connecting socket writable (or as a retry):
-/// check whether the non-blocking connect completed.
-///
-/// `lwip_getTcpState` (TCP state byte at `tcp_pcb+0x3D`) is the authoritative
-/// signal — the original APP uses exactly this and never queries `SO_ERROR`
-/// (`docs/net_abi.md` §5.4).  `SO_ERROR`'s value semantics are NOT statically
-/// verified (`[未]`), so it is only used to *enrich* an already-failed state:
-///
-/// * state `4` (ESTABLISHED) → `Ok(true)`;
-/// * state `2`/`3` (SYN_SENT / SYN_RCVD) → `Ok(false)`, keep waiting
-///   (**ignore `SO_ERROR` here**: a non-zero value while still connecting would
-///   otherwise be misread as a failure);
-/// * state `0` (CLOSED) → failed: `Err(Socket(SO_ERROR or last errno))`;
-/// * state `< 0` (invalid fd / not TCP, errno 9) → `Err(Socket(EBADF))`;
-/// * state `5..=10` (CLOSE_WAIT .. TIME_WAIT: the connection went away) →
-///   `Err(Socket(SO_ERROR or ECONNRESET))`.
+/// Writable/exceptional is a hint. Read SO_ERROR once after the SYN states:
+/// OSLO consumes sock->err and translates netconn->last_err for 0/115.
+/// A failed connect may already have lost its PCB (getTcpState returns -1).
 pub(crate) fn connect_check(fd: i32) -> Result<bool, Error> {
     let _g = guard()?;
     let state = unsafe { lwip_getTcpState(fd) };
-    match state {
-        TCP_STATE_ESTABLISHED => Ok(true),
-        TCP_STATE_SYN_SENT | TCP_STATE_SYN_RECEIVED => Ok(false),
-        0 => Err(Error::Socket(so_error(fd))),
-        s if s < 0 => Err(Error::Socket(EBADF)),
-        _ => Err(Error::Socket(so_error(fd))),
+    if matches!(state, TCP_STATE_SYN_SENT | TCP_STATE_SYN_RECEIVED) {
+        return Ok(false);
+    }
+    match so_error(fd)? {
+        0 if state == TCP_STATE_ESTABLISHED => Ok(true),
+        EINPROGRESS if state == TCP_STATE_ESTABLISHED => Ok(false),
+        0 | EINPROGRESS => Err(Error::Socket(ENOTCONN)),
+        e => Err(Error::Socket(e)),
     }
 }
 
-/// Read `SO_ERROR` (only used once a failure is already established).
-fn so_error(fd: i32) -> i32 {
+/// Caller holds the global lwIP lock.
+#[inline(never)]
+fn so_error(fd: i32) -> Result<i32, Error> {
     let mut val: i32 = 0;
     let mut len: u32 = 4;
     let rc = unsafe {
@@ -397,11 +387,37 @@ fn so_error(fd: i32) -> i32 {
             &mut len,
         )
     };
-    if rc == 0 && val != 0 {
-        val
-    } else {
-        let e = errno();
-        if e != 0 { e } else { ENOTCONN }
+    if rc != 0 {
+        return Err(Error::Socket(errno()));
+    }
+    if len != 4 {
+        return Err(Error::InvalidArg);
+    }
+    Ok(val)
+}
+
+#[cfg(feature = "embassy")]
+pub(crate) fn local_addr(fd: i32) -> Result<SocketAddrV4, Error> {
+    let mut addr = [0u8; 16];
+    let mut len = addr.len() as u32;
+    let _g = guard()?;
+    // SAFETY: #242 copies at most the supplied nonzero capacity.
+    if unsafe { lwip_getsockname(fd, addr.as_mut_ptr(), &mut len) } != 0 {
+        return Err(Error::Socket(errno()));
+    }
+    decode_sockaddr(&addr)
+        .filter(|_| len == 16 && addr[0] == 16)
+        .ok_or(Error::InvalidArg)
+}
+
+#[cfg(feature = "embassy")]
+pub(crate) fn shutdown_write(fd: i32) -> Result<(), Error> {
+    const SHUT_WR: i32 = 1;
+    let _g = guard()?;
+    match unsafe { lwip_shutdown(fd, SHUT_WR) } {
+        0 => Ok(()),
+        rc if rc < 0 => Err(Error::Socket(errno())),
+        rc => Err(Error::Socket(rc)),
     }
 }
 

@@ -2,7 +2,7 @@
 use super::{Error, Line};
 use core::net::{Ipv4Addr, SocketAddrV4};
 use ec200a_hal::net::{async_io::AsyncTcpListener, embedded_io_async::Write as _};
-use embassy_time::{Duration, with_timeout};
+use embassy_time::{Duration, Timer, with_timeout};
 
 fn port(arg: &[u8]) -> Option<u16> {
     if arg == b"LAN" {
@@ -28,7 +28,7 @@ async fn serve_once(port: u16) -> Result<SocketAddrV4, Error> {
         .s(" all interfaces, one connection, 30s\r\n")
         .send();
     let (mut client, peer) = listener.accept().await?;
-    drop(listener);
+    // BETA0905 zeroes the child's local port if the listener closes first.
     // Drain ordinary curl headers so close won't reset an unread request.
     // A silent nc peer also gets the banner. Never reflect untrusted bytes.
     let drain = async {
@@ -37,18 +37,18 @@ async fn serve_once(port: u16) -> Result<SocketAddrV4, Error> {
         while n < buf.len() {
             let got = client.read(&mut buf[n..]).await?;
             if got == 0 {
-                break;
+                return Ok(true);
             }
             n += got;
             if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
                 break;
             }
         }
-        Ok::<(), Error>(())
+        Ok::<bool, Error>(false)
     };
-    if let Ok(result) = with_timeout(Duration::from_millis(500), drain).await {
-        result?;
-    }
+    let eof = with_timeout(Duration::from_millis(500), drain)
+        .await
+        .unwrap_or(Ok(false))?;
     let body = Line::new()
         .s("EC200A peer=")
         .ip(*peer.ip())
@@ -61,6 +61,23 @@ async fn serve_once(port: u16) -> Result<SocketAddrV4, Error> {
         .s("\r\n\r\n")
         .bytes(&body.buf[..body.n]);
     client.write_all(&response.buf[..response.n]).await?;
+    client.shutdown_write()?;
+    // Give the peer time to ACK the response and finish its half. Keep the
+    // wait bounded for silent nc clients and the listener alive throughout.
+    if !eof {
+        let mut tail = [0; 128];
+        let _ = with_timeout(Duration::from_millis(750), async {
+            for _ in 0..8 {
+                if !matches!(client.read(&mut tail).await, Ok(1..)) {
+                    break;
+                }
+            }
+        })
+        .await;
+    }
+    drop(client);
+    Timer::after_millis(100).await;
+    drop(listener);
     Ok(peer)
 }
 
