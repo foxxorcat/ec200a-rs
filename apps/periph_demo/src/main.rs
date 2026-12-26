@@ -21,7 +21,7 @@ use ec200a_hal::port3::{self, Port3};
 use ec200a_hal::spi::Spi;
 use ec200a_hal::uart::Uart;
 use ec200a_rt::embassy;
-use ec200a_sys::diag;
+use ec200a_sys::{diag, ffi};
 use embassy_time::{Duration, Timer, with_timeout};
 use embedded_hal_async::i2c::I2c as AsyncI2c;
 use embedded_hal_async::spi::SpiBus as AsyncSpiBus;
@@ -106,6 +106,20 @@ fn put_err(tag: &[u8], rc: i32) {
         .i(rc)
         .s(b"\r\n")
         .send();
+}
+
+async fn log_ffi(tag: &[u8], function: usize) {
+    let sp: usize;
+    unsafe { core::arch::asm!("mov {}, sp", out(reg) sp) };
+    Line::new()
+        .s(tag)
+        .s(b" fn=")
+        .x(function as u32, 8)
+        .s(b" sp=")
+        .x(sp as u32, 8)
+        .s(b"\r\n")
+        .send();
+    Timer::after_millis(20).await;
 }
 
 // ---------------------------------------------------------------------------
@@ -259,6 +273,7 @@ async fn i2c_stage(step: u32, text: &[u8]) {
 }
 
 async fn cmd_spi0(p: &mut Peripherals) {
+    log_ffi(b"[spi] init", ffi::ql_spi_init as *const () as usize).await;
     spi_stage(1, b"init").await;
     put_line(
         b"SPI0",
@@ -286,6 +301,7 @@ async fn cmd_spi0(p: &mut Peripherals) {
         i += 1;
     }
     let mut rx = [0u8; 16];
+    log_ffi(b"[spi] xfer", ffi::ql_spi_write_read as *const () as usize).await;
     spi_stage(2, b"xfer").await;
     match with_timeout(Duration::from_millis(800), spi.transfer(&mut rx, &tx)).await {
         Ok(Ok(())) => {
@@ -306,6 +322,7 @@ async fn cmd_spi0(p: &mut Peripherals) {
 }
 
 async fn cmd_spi0_blk(p: &mut Peripherals) {
+    log_ffi(b"[spi] init_blk", ffi::ql_spi_init as *const () as usize).await;
     spi_stage(1, b"init_blk").await;
     let mut spi = match Spi::new_blocking(
         p.spi0.reborrow(),
@@ -329,6 +346,11 @@ async fn cmd_spi0_blk(p: &mut Peripherals) {
         i += 1;
     }
     let mut rx = [0u8; 16];
+    log_ffi(
+        b"[spi] xfer_blk",
+        ffi::ql_spi_write_read as *const () as usize,
+    )
+    .await;
     spi_stage(2, b"xfer_blk").await;
     match spi.transfer_bytes(&mut rx, &tx) {
         Ok(()) => {
@@ -380,6 +402,7 @@ fn parse_u8(s: &[u8]) -> Option<u8> {
 }
 
 async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
+    log_ffi(b"[i2c] init", ffi::ql_i2c_init as *const () as usize).await;
     i2c_stage(1, b"init").await;
     put_line(b"I2C", b"I2C0 SCL=41 SDA=42; external 1.8V pull-ups");
     let mut i2c = match I2c0::new_async(p.i2c0.reborrow(), p.gpio35.reborrow(), I2cMode::Standard) {
@@ -389,6 +412,11 @@ async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
             return;
         }
     };
+    log_ffi(
+        b"[i2c] read",
+        ffi::ql_i2c_read_ext_delay as *const () as usize,
+    )
+    .await;
     i2c_stage(2, b"read").await;
     if !arg.is_empty() {
         let addr = match parse_u8(arg) {
@@ -448,6 +476,7 @@ async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
 }
 
 async fn cmd_i2c_blk(p: &mut Peripherals, arg: &[u8]) {
+    log_ffi(b"[i2c] init_blk", ffi::ql_i2c_init as *const () as usize).await;
     i2c_stage(1, b"init_blk").await;
     let mut i2c =
         match I2c0::new_blocking(p.i2c0.reborrow(), p.gpio35.reborrow(), I2cMode::Standard) {
@@ -457,6 +486,11 @@ async fn cmd_i2c_blk(p: &mut Peripherals, arg: &[u8]) {
                 return;
             }
         };
+    log_ffi(
+        b"[i2c] read_blk",
+        ffi::ql_i2c_read_ext_delay as *const () as usize,
+    )
+    .await;
     i2c_stage(2, b"read_blk").await;
     if !arg.is_empty() {
         let addr = match parse_u8(arg) {
@@ -478,35 +512,22 @@ async fn cmd_i2c_blk(p: &mut Peripherals, arg: &[u8]) {
             Err(e) => put_err(b"i2c blk read", e.code()),
         }
     } else {
-        let mut found = 0u32;
-        let mut addr = 0x08u8;
-        while addr <= 0x77 {
-            let mut b = [0u8; 1];
-            if i2c.read(addr, &mut b).is_ok() {
-                found += 1;
-                Line::new()
-                    .s(b"blk ACK addr=")
-                    .x(addr as u32, 2)
-                    .s(b"\r\n")
-                    .send();
-            }
-            addr += 1;
-            if addr & 0x0f == 0 {
-                Line::new()
-                    .s(b"I2C_BLK scan addr=")
-                    .x(addr as u32, 2)
-                    .s(b" found=")
-                    .u(found)
-                    .s(b"\r\n")
-                    .send();
-                Timer::after_millis(20).await;
-            }
+        // A blocking full-bus scan would monopolize the sole executor and
+        // cannot be preempted by with_timeout.  Keep the bisection probe to
+        // one address; the asynchronous I2C command retains the full scan.
+        let addr = 0x08u8;
+        let mut b = [0u8; 1];
+        put_line(b"I2C_BLK", b"single address 0x08 (full scan: I2C)");
+        match i2c.read(addr, &mut b) {
+            Ok(()) => Line::new()
+                .s(b"blk read addr=")
+                .x(addr as u32, 2)
+                .s(b" ACK value=")
+                .x(b[0] as u32, 2)
+                .s(b"\r\n")
+                .send(),
+            Err(e) => put_err(b"i2c blk read", e.code()),
         }
-        Line::new()
-            .s(b"I2C_BLK done found=")
-            .u(found)
-            .s(b"\r\n")
-            .send();
     }
     i2c_stage(3, b"done_blk").await;
 }

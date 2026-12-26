@@ -356,6 +356,38 @@ data；HAL 对空 write 返回 `-22`，不进入 OSLO。`rbuf==NULL && rdlen>0` 
 
 ---
 
+### 3.5 init 入口、FFI 绑定与执行上下文（崩溃复核）
+
+以下结论来自 `tools/scratch/spi_init_entry_ida.md`、`i2c_init_entry_ida.md` 与
+`context_ffi_audit.md` 的原始指令/最终 ELF 对照，等级为 **[核]**：
+
+* `ql_spi_init`（`0x06AD9E75`，body `0x06AD9E74`）合法范围为 `port=0..2`、`mode=0..3`、
+  `clk=0..13`；`port=0` 在 `0x06ADC5DA` 映射 SSP0 `0xD401B000`，当前 demo 传 `(0,0,7)` 合法。
+  首次初始化只有 OSA flag/semaphore 创建失败才进入 `quec_spi.c:1569/1570` 断言；默认是打印、
+  关 IRQ/FIQ、在 `[0x06B30660]=1` 时自旋，**不是直接 reset**。IRQ21 注册冲突的返回值被 init 忽略。
+* `ql_i2c_init`（`0x06AD953B`，body `0x06AD953A`）只让 `port=0/1` 继续初始化；port0 base=
+  `0xD4011000`、aux=`0xD401502C`，pad49/50 写 1 到 `0xD401E1A0/0xD401E1A4`。
+  `mode=0` 符合公开标准模式。库存合法路径没有空句柄或 ASSERT/系统复位分支；I2C bus reset
+  等待超时只返回错误，ql init 忽略该错误并返回 0。
+* 原版 app 的两个 init 序列都直接经 resolver 进入上述入口，MFPR/pinmux、时钟和外设配置由
+  OSLO 自己完成，**没有前置 `ql_pin_set_func` 或独立电源域 API**。归档未找到 `ql_spi_demo.c` 或
+  `ql_i2c_demo.c`，因此不编造官方 demo 对照。
+* 最终 periph_demo ELF 的 `ql_spi_init`/`ql_spi_write_read`/`ql_i2c_init`/`ql_i2c_read_ext_delay`
+  stub 分别是 `0x0733023F`/`0x0733025D`/`0x07330267`/`0x0733027B`（指令地址偶数），
+  均为 `movw/movt r12` + `bx r12` 到正确的 `0x06AD....|1` Thumb 入口；`blx` 调用点与 CSV、
+  p5 `{hash,fn}` 表和 p4 序言逐项一致，无 off-by-one/ARM/Thumb 错位。
+* `SPI0_BLK`/`I2C_BLK` 在 `rust_main` 的普通 Embassy executor poll 中执行，不在 UART RX
+  callback 或本项目 IRQ-disabled 临界区；`command_task` 不是独立 ThreadX 线程。`rust_main`
+  请求栈为 `0x4000`（16 KiB，见 `crates/ec200a-rt/src/lib.rs:203`），command POOL 为 456 B
+  （40 B header + 416 B future），不存在 command future 自身的大栈需求。
+* `main.rs` 的 `log_ffi` 在 init/xfer/read 前打印 app stub `fn` 和当前 `SP`，并延时 20 ms；
+  async transfer 前的 SP 是 executor 的 SP，不是 worker SP。诊断时先比较 `[spi] 1:init` /
+  `[i2c] 1:init` 是否打印，区分 init 与 transfer 阶段。`I2C_BLK` 无参数默认只读 `0x08`，
+  避免 112 地址同步扫描独占 executor 触发看门狗；完整扫描保留在异步 `I2C` 中。
+
+这些证据排除了“合法 port 的公开地址/绑定错误或缺少额外初始化”这一简单解释；尚未取得
+PC/LR/CFSR、复位原因或 OSLO 断言日志，不能把实际复位唯一归因于某个 FFI 入口。
+
 ## 4. 冲突与禁区（RMII / UART0 / boot strap / 保留脚）
 
 ### 4.1 按功能分组的模块脚
