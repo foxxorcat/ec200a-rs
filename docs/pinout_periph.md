@@ -395,7 +395,10 @@ PC/LR/CFSR、复位原因或 OSLO 断言日志，不能把实际复位唯一归�
   ASSERT、PM-clock、DMA-cache、OSA flag/semaphore 或全局句柄函数（剔除 init 已调用项仍如此）。
   SPI-only 候选是 `0x0680AE54([0x06BF463C],-1)` acquire 非零 → `quec_spi.c:380`，release 非零
   → line517，最终到 `0x0680958C`；I2C wait 则是忙等/log→重新 init→返回错误，无 assert。
-  证据：`tools/scratch/xfer_callgraph_intersection.md` [核]。
+  证据：`tools/scratch/xfer_callgraph_intersection.md` 与 raw 复核 `xfer_raw_recheck.md` [核]。
+  raw 还确认 I2C delay 的真实调用是 `0x06AD9B1E → 0x06A53EA6`（旧 IDB 的
+  `0x06AD9AE6 → 0x0683D1BC` 不成立）；`[0x06BF4145]=1`，SPI0 默认走 DMA
+  `0x06ADBEAE → 0x06ADB75E`，不是 polling。SPI DMA 的 semaphore/ASSERT 与 I2C wait 仍无交集。
 * **原版 app 实参**：SPI 链 `0x0735D1A8→0x073922E0→0x0739232E→0x06AD9F66`，临时 RX
   由 `0x0739231A` 调 calloc，成功后回拷用户 RX；OSLO 收 `(ql port,临时RX,用户TX,len)`。
   当前 Rust 等长 `(0,rx,tx,16)` 的可写缓冲与 ABI 等价，不能因未 calloc 推断非法。
