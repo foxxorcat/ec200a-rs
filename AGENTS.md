@@ -18,7 +18,8 @@
 3. **构建产物只进 `dist/`。**
    `cargo build` 产物在 `target/`（gitignore）；`build.ps1` 的 ELF 副本、`*.raw.bin`、`app.bin`、
    `*_fbf.bin`、`*.zip`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`
-   全部只写 `dist/<App>/`。不要把二进制、ZIP、报告提交到仓库，也不要写到仓库外。
+   全部只写 `dist/<App>/`。不要把构建二进制、ZIP、报告提交到仓库，也不要写到仓库外。
+   厂商主机工具仅例外保留 `tools/swdconsole/SWDConsole.exe`（4.9.1.3，7,515,648 B，摘要见开发与调试工具链 §1.1）。
 
 4. **文档原地更新，不堆勘误。**
    `docs/` 里的文档只保留**当前最终事实**：发现错误就直接改正文（连同表格/数字/哈希），
@@ -110,6 +111,9 @@ tools/lzma_alone.py         raw → LZMA-alone app.bin
 tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI/防呆/heap/LZMA + 按 --app 专属断言）
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
+tools/flash.ps1             Windows 全包下载入口，-DryRun 仅预检（flash_plan.py），测试用 test_flash.ps1
+tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/dev_debug_toolchain.md
+tools/crash_gdb.py          主机离线 CRASH 回放（回环 TCP / stdio），test_crash_gdb.py 用真实 ARM GDB 验证
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
                             cellular_abi.md / tls_abi.md / pinout_periph.md / oslo_capabilities.md /
@@ -146,7 +150,7 @@ dist/<App>/                 构建产物（gitignore）
   edition 2024 写法：`unsafe fn` 内的 unsafe 操作也要显式 `unsafe { }` 块；`extern` 块写 `unsafe extern`；
   属性写 `#[unsafe(no_mangle)]` / `#[unsafe(link_section = ...)]` / `#[unsafe(naked)]`。
 * **文档**　[OSLO 能力与封装路线](docs/oslo_capabilities.md)（475 项导出、内部调用前提、风险与验收边界）、
-  [开发与调试工具链](docs/dev_debug_toolchain.md)（SWDConsole 与分区擦写边界、JTAG、CP14、ThreadX 上下文和 GDB 回放）、
+  [开发与调试工具链](docs/dev_debug_toolchain.md)（刷机预检与擦写边界、JTAG、CP14、ThreadX、GDB 回放、原厂 Dump 与 NV 持久性）、
   `docs/memory_map.md`（Flash/RAM/MPU、APP 安全上限 0x07470000 + heap 区、时间基准）、
   `docs/boot_abi.md`（LOGO 解压、OSLO 交接、软进下载与 USB 枚举超时（≈0.9 s）、RTOS 信号量/mutex/queue/
   flag/task/时间基准/resolver/critical-section/embassy 运行时）、`docs/usb_port3.md`（port 3、TX 门控、
@@ -215,4 +219,4 @@ dist/<App>/                 构建产物（gitignore）
   `..._<App>_fbf.bin`、`..._orig_roundtrip.zip`（纯 BETA0002 底座回环验证包）、
   `app.bin`、`<App>.raw.bin`、`<App>.elf`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`。
 * **Git**：提交前 `git status` 应干净（`target/`、`dist/`、`vendor/`、`tools/scratch/` 已忽略）；
-  提交说明写清改动点与 `build.ps1` 结果。不要提交二进制/ZIP。
+  提交说明写清改动点与 `build.ps1` 结果。除上文列出的厂商主机工具外，不提交二进制/ZIP 或设备 Dump。

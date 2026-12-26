@@ -13,6 +13,7 @@
 *.rlib
 *.a
 *.exe
+!/tools/swdconsole/SWDConsole.exe
 *.raw
 
 # ---- python / editors / OS ------------------------------------------------
