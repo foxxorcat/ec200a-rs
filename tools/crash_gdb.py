@@ -1,10 +1,12 @@
-"""Serve the last EC200A CRASH record as one immutable ARM GDB snapshot."""
+"""Serve an EC200A CRASH text record or BETA0905 RAM dump to read-only ARM GDB."""
 import argparse
 from dataclasses import dataclass, field
 import os
 import re
 import socket
 import sys
+
+from ramdump import RamDump, Thread
 
 PORT = 2333
 PACKET = 4096
@@ -32,6 +34,21 @@ class Snapshot:
     registers: dict = field(default_factory=dict)
     stack: dict = field(default_factory=dict)  # sparse byte offsets from the original SP
     fatal: str = ''
+    dump: RamDump = None
+    selected: int = 1
+    cursor: int = 0
+
+    def __post_init__(self):
+        self.threads = self.dump.threads if self.dump else [Thread('CRASH snapshot', self.registers)]
+
+    def thread_page(self, restart):
+        if restart:
+            self.cursor = 0
+        start = self.cursor
+        self.cursor = min(start + 128, len(self.threads))
+        if self.cursor == start:
+            return 'l'
+        return 'm' + ','.join(f'{i+1:x}' for i in range(start, self.cursor))
 
     @classmethod
     def parse(cls, lines):
@@ -77,10 +94,15 @@ class Snapshot:
         return snap
 
     def reg(self, num):
-        value = self.registers.get(REGS.get(num))
+        value = self.threads[self.selected - 1].regs.get(REGS.get(num))
         return 'xxxxxxxx' if value is None else value.to_bytes(4, 'little').hex()
 
     def memory(self, addr, count):
+        if self.dump:
+            try:
+                return self.dump.read(addr, count).hex() if count <= PACKET // 2 else 'E14'
+            except ValueError:
+                return 'E14'
         offset = addr - self.registers['sp']
         if offset < 0 or count > PACKET // 2 or addr + count > 1 << 32:
             return 'E14'
@@ -103,13 +125,23 @@ def reply(snap, cmd):
         return snap.reg(int(cmd[1:], 16))
     if match := re.fullmatch('m([0-9a-fA-F]+),([0-9a-fA-F]+)', cmd):
         return snap.memory(*(int(x, 16) for x in match.groups()))
-    if cmd.startswith(('Hc', 'Hg', 'T')):
-        return 'OK' if cmd in ('T1', 'Hg1', 'Hg0', 'Hg-1', 'Hc1', 'Hc0', 'Hc-1') else 'E01'
+    if cmd in ('qfThreadInfo', 'qsThreadInfo'):
+        return snap.thread_page(cmd == 'qfThreadInfo')
+    if match := re.fullmatch('(Hc|Hg|T|qThreadExtraInfo,)(-1|[0-9a-fA-F]+)', cmd):
+        tid = int(match[2], 16)
+        if match[1] in ('Hc', 'Hg') and tid in (0, -1):
+            tid = 1
+        if not 1 <= tid <= len(snap.threads):
+            return 'E01'
+        if match[1] == 'Hg':
+            snap.selected = tid
+        if match[1] == 'qThreadExtraInfo,':
+            return snap.threads[tid - 1].label.encode('ascii').hex()
+        return 'OK'
     if cmd.startswith(('M', 'X', 'P', 'G', 'Z', 'z', 'vFlash', 'vCont;', 'vRun', 'vKill',
                        'c', 's', 'C', 'S', 'R', 'qRcmd,')):
         return 'E01'
-    return {'?': 'T05thread:1;', 'qC': 'QC1', 'qAttached': '1', 'qfThreadInfo': 'm1',
-            'qsThreadInfo': 'l', 'qThreadExtraInfo,1': b'CRASH snapshot'.hex(),
+    return {'?': 'T05thread:1;', 'qC': 'QC1', 'qAttached': '1',
             'D': 'OK', 'D;1': 'OK'}.get(cmd, '')
 
 
@@ -158,22 +190,33 @@ def serve(snap, source, dest):
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument('log', nargs='?', default='-', help='UTF-8 serial log, default stdin to EOF')
+    ap.add_argument('log', nargs='?', help='UTF-8 serial log, default stdin to EOF')
+    ap.add_argument('--ramdump', metavar='DIR', help='BETA0905 DDR, EE_Hbuf and optional DTCM directory')
     group = ap.add_mutually_exclusive_group()
-    group.add_argument('--stdio', action='store_true', help='use binary RSP on stdin/stdout (requires log file)')
+    group.add_argument('--stdio', action='store_true', help='binary RSP on stdin/stdout, needs log or --ramdump')
     group.add_argument('--port', type=int, default=PORT, help='loopback TCP port, 0 for automatic assignment')
     args = ap.parse_args()
-    if args.stdio and args.log == '-':
-        ap.error('--stdio needs a log file, stdin is reserved for GDB')
+    if args.ramdump and args.log is not None:
+        ap.error('choose --ramdump or a text log')
+    if args.stdio and not args.ramdump and args.log in (None, '-'):
+        ap.error('--stdio needs a log file or --ramdump, stdin is reserved for GDB')
     if not 0 <= args.port <= 65535:
         ap.error('invalid port')
-    if args.log == '-':
+    if args.ramdump:
+        dump = RamDump(args.ramdump)
+        snap = Snapshot(dump=dump)
+        print(f'{dump.ee_label} checksum={dump.checksum:#06x} contexts={len(dump.threads)} '
+              f'FATAL text: {dump.fatal!r}', file=sys.stderr, flush=True)
+        for warning in dump.warnings:
+            print(f'WARNING: {warning}', file=sys.stderr, flush=True)
+    elif args.log in (None, '-'):
         snap = Snapshot.parse(sys.stdin)
     else:
         with open(args.log, encoding='utf-8-sig', errors='replace') as f:
             snap = Snapshot.parse(f)
-    print(f'CRASH generation={snap.generation} text_len={snap.text_len} stack={len(snap.stack)} B '
-          f'FATAL text: {snap.fatal!r}', file=sys.stderr, flush=True)
+    if not snap.dump:
+        print(f'CRASH generation={snap.generation} text_len={snap.text_len} stack={len(snap.stack)} B '
+              f'FATAL text: {snap.fatal!r}', file=sys.stderr, flush=True)
     if args.stdio:
         if os.name == 'nt':
             import msvcrt

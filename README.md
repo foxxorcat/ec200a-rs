@@ -112,9 +112,13 @@ pwsh -File tools/build.ps1 -App bringup        # 或 embassy_demo / os_demo / ne
 pwsh -NoProfile -File tools/flash.ps1 -App net_demo -DryRun
 pwsh -NoProfile -File tools/test_flash.ps1
 python -B tools/test_crash_gdb.py
+python -B tools/test_pull_ramdump.py
+python -B tools/test_ramdump.py
 ```
 
 `-DryRun` 只做离线预检。**去掉它将启动真实全包下载**，存在引导区、文件系统及校准数据被改写的风险。`-App` 只选包。仓库随附的 SWDConsole 需要系统 USB 驱动，尚未实刷验收。GDB 测试使用 `net_demo`、`periph_demo` 的 ELF 和两份真机 ASSERT 节选。日志回放、工具依赖和原厂 Dump 的 NV 风险见[开发与调试工具链](docs/dev_debug_toolchain.md)。
+
+已有 BETA0905 原厂 Dump 可用 `python -B tools/crash_gdb.py --ramdump tools/scratch/capture` 离线回放 ThreadX 任务。`test_pull_ramdump.py` 只使用内存模拟串口。实际接收器 `pull_ramdump.py` 会打开已枚举的 `2C7C:6000`，用法和数据保密要求见[工具链 §4.3.4](docs/dev_debug_toolchain.md)。
 
 ## 结构
 
@@ -164,7 +168,8 @@ apps/net_demo/        零分配 4G/lwIP 验证（蜂窝诊断、PWR、USBNET、E
 apps/periph_demo/     强类型外设、ADC/RTC/WDT、文件与低功耗验证，支持 CRASH 回放与清除
 tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 --app 专属断言）/
                       pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）/
-                      flash.ps1 / flash_plan.py / swdconsole/ / crash_gdb.py / test_flash.ps1 / test_crash_gdb.py
+                      flash.ps1 / flash_plan.py / swdconsole/ / test_flash.ps1
+                      crash_gdb.py / ramdump.py / pull_ramdump.py / test_crash_gdb.py / test_ramdump.py / test_pull_ramdump.py
 docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md / pinout_periph.md /
                       cellular_abi.md / tls_abi.md / oslo_capabilities.md / qpy_onchip_abi.md / net_firewall_abi.md /
                       dev_debug_toolchain.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
@@ -174,7 +179,7 @@ dist/                 构建产物（gitignore）
 
 ## 文档
 
-* [开发与调试工具链](docs/dev_debug_toolchain.md) — 命令行刷机与分区擦写边界、JTAG 和 CP14 证据、ThreadX 线程枚举、只读 GDB 快照回放与原厂 USB Dump。
+* [开发与调试工具链](docs/dev_debug_toolchain.md) — 命令行刷机与分区擦写边界、JTAG 和 CP14 证据、ThreadX 多线程 GDB 回放、原厂 USB Dump 接收与自动复位留痕。
 * [OSLO 能力与封装路线](docs/oslo_capabilities.md) — BETA0905 的 475 项导出、HAL 接入基线、IPv4 转发与防火墙、
   PHY、TLS、外设、内存及升级边界，按证据等级标注已核实的实现和待验证项。
 

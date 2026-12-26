@@ -113,7 +113,9 @@ tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
 tools/flash.ps1             Windows 全包下载入口，-DryRun 仅预检（flash_plan.py），测试用 test_flash.ps1
 tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/dev_debug_toolchain.md
-tools/crash_gdb.py          主机离线 CRASH 回放（回环 TCP / stdio），test_crash_gdb.py 用真实 ARM GDB 验证
+tools/crash_gdb.py          主机离线 CRASH / 原厂 Dump 回放（回环 TCP / stdio），test_crash_gdb.py 验证文本
+tools/ramdump.py            BETA0905 DDR、DTCM、EE 和 ThreadX 帧，test_ramdump.py 用真实 ARM GDB 验证
+tools/pull_ramdump.py       仅接收 2C7C:6000 原厂 USB Dump，test_pull_ramdump.py 只用内存模拟串口
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
                             cellular_abi.md / tls_abi.md / pinout_periph.md / oslo_capabilities.md /
@@ -150,7 +152,7 @@ dist/<App>/                 构建产物（gitignore）
   edition 2024 写法：`unsafe fn` 内的 unsafe 操作也要显式 `unsafe { }` 块；`extern` 块写 `unsafe extern`；
   属性写 `#[unsafe(no_mangle)]` / `#[unsafe(link_section = ...)]` / `#[unsafe(naked)]`。
 * **文档**　[OSLO 能力与封装路线](docs/oslo_capabilities.md)（475 项导出、内部调用前提、风险与验收边界）、
-  [开发与调试工具链](docs/dev_debug_toolchain.md)（刷机预检与擦写边界、JTAG、CP14、ThreadX、GDB 回放、原厂 Dump 与 NV 持久性）、
+  [开发与调试工具链](docs/dev_debug_toolchain.md)（刷机预检与擦写边界、JTAG、CP14、ThreadX 多线程 GDB 回放、原厂 YModem、自动复位留痕与 NV 持久性）、
   `docs/memory_map.md`（Flash/RAM/MPU、APP 安全上限 0x07470000 + heap 区、时间基准）、
   `docs/boot_abi.md`（LOGO 解压、OSLO 交接、软进下载与 USB 枚举超时（≈0.9 s）、RTOS 信号量/mutex/queue/
   flag/task/时间基准/resolver/critical-section/embassy 运行时）、`docs/usb_port3.md`（port 3、TX 门控、
