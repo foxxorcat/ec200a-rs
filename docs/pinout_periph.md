@@ -404,6 +404,11 @@ PC/LR/CFSR、复位原因或 OSLO 断言日志，不能把实际复位唯一归�
   init 与 xfer 之间没有额外 sleep/PM/pinmux 调用。证据：`tools/scratch/app_xfer_callchains.md` [核]。
 * `log_spi_args` / `log_i2c_args` 现在打印原始 init rc 和全部实参（含缓冲地址、len、delay），
   每条后延时 20 ms；`rust_main=100`、`periph_async=101`，worker 不会抢占主执行器。
+  当前 ELF 的 `command_task::POOL=0x07337BF0`（`.bss`），dispatch future=POOL+0xA8；
+  `SPI0_BLK` 的 TX=`0x07337CB8`、RX=`0x07337CC8`，`I2C_BLK <addr>` 的 rbuf=`0x07337CC9`，
+  都在 future POOL 的 `.bss`，不是 `.rodata` 或普通 C 栈。只有无参数 `I2C_BLK` 的单地址分支
+  使用运行时 SP；异步 worker 的 TX/cmd=`0x07337F28`、RX/rbuf=`0x07338028`（`.bss`）。
+  原版 SPI 的 OSLO RX 则是 calloc 动态缓冲，不能用地址段差异直接判非法。
 * **fatal 输出通道**：默认普通 ASSERT/异常由 `0x0683DA2E` 写 debug UART0 `0xD4017000`（模块
   TX 脚12/RX脚11），不是 USB port3；若 `[0x06B21780]=0xDEAFBEED`，日志通道改为主 UART/AT
   `0xD4036000`（TX 脚67/RX脚68）。`EE@Exception` 只打印 PC/LR/SP/R0-R2，不打印 DFSR/DFAR [核]。
