@@ -12,6 +12,9 @@ pub enum Error {
     NotInitialized,
     /// OSLO management call returned `rc` (negative; e.g. `-1` data call fail).
     Os(i32),
+    /// X.509 validation failed. Contains OSLO's raw verify flags captured
+    /// before session teardown. u32::MAX means no result was available.
+    TlsVerify(u32),
     /// lwIP socket call failed with `errno` (positive: 115 EINPROGRESS,
     /// 11 EAGAIN, 111 ECONNREFUSED, ...).  Also used for `EBADF` (9).
     Socket(i32),
@@ -33,6 +36,7 @@ impl Error {
             Error::InvalidArg => -22,
             Error::NotInitialized => -19,
             Error::Os(rc) => rc,
+            Error::TlsVerify(_) => -0x2700,
             Error::Socket(e) => e,
             Error::Resolve(rc) => rc,
             Error::Timeout => -110,
@@ -61,6 +65,10 @@ impl core::fmt::Display for Error {
             Error::NotInitialized => f.write_str("ec200a_hal::net not initialized"),
             Error::NoSlot => f.write_str("no free async socket slot"),
             Error::Os(rc) => write!(f, "os error {}", rc),
+            Error::TlsVerify(flags) => write!(
+                f,
+                "TLS certificate verification failed, flags={flags:#010x}"
+            ),
             Error::Socket(e) => write!(f, "socket errno {}", e),
             Error::Resolve(rc) => write!(f, "resolve error {}", rc),
             Error::Timeout => f.write_str("timeout"),

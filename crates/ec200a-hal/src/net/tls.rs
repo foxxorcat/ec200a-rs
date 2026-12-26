@@ -14,6 +14,7 @@ use ec200a_sys::ffi::tls as ffi;
 const WANT_READ: i32 = -0x6900;
 const WANT_WRITE: i32 = -0x6880;
 const PEER_CLOSE_NOTIFY: i32 = -0x7880;
+const X509_CERT_VERIFY_FAILED: i32 = -0x2700;
 const SEND_FAILED: i32 = -78;
 const RECV_FAILED: i32 = -76;
 
@@ -259,6 +260,17 @@ impl<'a> Session<'a> {
                 Op::Write(b) => ffi::mbedtls_ssl_write(self.ssl, b.as_ptr(), b.len() as u32),
             }
         };
+        // A failed required handshake still owns the negotiating session.
+        // #374 can read its flags only until the guard frees it. Never fall
+        // back to a different auth mode, even for an empty/unavailable mask.
+        if matches!(op, Op::Handshake)
+            && (rc == X509_CERT_VERIFY_FAILED || (rc == 0 && self.authenticated))
+        {
+            let flags = unsafe { ffi::mbedtls_ssl_get_verify_result(self.ssl) };
+            if rc != 0 || flags != 0 {
+                return Err(Error::TlsVerify(flags));
+            }
+        }
         match rc {
             WANT_READ => return Ok(Step::WantRead),
             WANT_WRITE => return Ok(Step::WantWrite),
@@ -268,9 +280,6 @@ impl<'a> Session<'a> {
         }
         if matches!(op, Op::Handshake) {
             checked(rc)?;
-            if self.authenticated && unsafe { ffi::mbedtls_ssl_get_verify_result(self.ssl) } != 0 {
-                return Err(Error::Os(-0x2700)); // X509_CERT_VERIFY_FAILED
-            }
         }
         if matches!(op, Op::Write(_)) && rc == 0 {
             return Err(Error::Socket(104));

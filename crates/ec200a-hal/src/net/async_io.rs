@@ -33,6 +33,8 @@
 //! has already collected its Waker. All waker vtable calls run unlocked.
 //! Use an executor supporting delayed wakes, such as Embassy. The stack
 //! waker of [`crate::os::block_on`] cannot outlive that call.
+//! Persistent workers may also use [`crate::os::block_on::block_on_static`]
+//! with a dedicated static semaphore for delayed wakes.
 
 use core::cell::UnsafeCell;
 use core::future::Future;

@@ -44,13 +44,13 @@
 ## 4. 接口与等待约束
 
 - [核] HAL 的 `tls` feature 启用 `net`。先 `net::init()`，再把已连接的 `sync::TcpStream` 移交给 `TlsStream::connect(socket, &mut workspace, host, verification, timeout_ms)`。流实现 `embedded_io::{Read, Write}`。握手和后续每次操作各有非零等待预算，`set_timeout_ms` 可传入本次操作剩余的毫秒数。
-- [核] `Verification::Pem(&CStr)` 接收尾部含一个 NUL 的 PEM，可含多张根证书。`Verification::Der(&[u8])` 接收单张 DER。两者都要求证书链验证、主机名和验证结果通过。显式的 `InsecureSkipVerification` 仅限受控实验，无法确认对端身份。示例命令没有关闭验证的选项，失败直接上报。
+- [核] `Verification::Pem(&CStr)` 接收尾部含一个 NUL 的 PEM，可含多张根证书。`Verification::Der(&[u8])` 接收单张 DER。两者都要求证书链验证、主机名和验证结果通过。显式的 `InsecureSkipVerification` 仅限受控实验，无法确认对端身份。只有手动输入 `HTTPS_INSECURE` 才选择此模式。认证失败不会重试、降级或发送 HTTP 请求。
 - [核] 加开 `embassy` 后先 `async_io::init()`，`AsyncTlsStream::connect(...).await` 消耗 `AsyncTcpStream`，保留其原槽位，实现 `embedded_io_async::{Read, Write}`。取消已开始的握手会清理整条连接。取消进行中的读写会使流失效，调用方应立即丢弃。加密计算仍在调用任务执行。
 - [核] 同步 DNS 持有 lwIP 全局锁。`lwip_close` 的 `0x065FC04A → 0x066935C4 → 0x06589F3E → 0x0658A00E` 路径等待 TCPIP 工作完成，`0x06589710..26` 把 0 等待值转为无限等待。[推] 20 ms 只限制一次 select，无法限制锁竞争、DNS、证书运算和 close 等内部步骤。创建、读写和销毁均在 IRQ 开启的任务上下文执行，不能持有网络锁再调用 TLS。
 
 ## 5. net_demo 的信任根与实机验收
 
-[核] [demo-roots.pem](../apps/net_demo/src/demo-roots.pem) 选自本机 Git for Windows 的 `mingw64/etc/ssl/certs/ca-bundle.crt`（Mozilla 公共 CA 集合），只含下列公开证书。指纹按每张证书的 DER 计算。产品应按服务端链和自身更新策略选择信任根。
+[核] [demo-roots.pem](../apps/net_demo/src/demo-roots.pem) 的前五张来自本机 Git for Windows 的 `mingw64/etc/ssl/certs/ca-bundle.crt`。其余 14 张来自本机 certifi 2024.02.02 的 Mozilla 公共 CA 集合，前五张也已逐张与该集合比对。19 张均检查了 CA 基本约束、有效期、自签名和 DER 的 SHA-256。生产部署应按实际站点和更新策略维护更小的信任集。
 
 | 根证书 | SHA-256 |
 |---|---|
@@ -59,9 +59,49 @@
 | GTS Root R1 | `d947432abde7b7fa90fc2e6b59101b1280e0e1c7e4e40fa3c6887fff57a7f4cf` |
 | GTS Root R4 | `349dfa4058c5e263123b398ae795573c4e1313c83fe68f93556cd5e8031b3c7d` |
 | ISRG Root X1 | `96bcec06264976f37460779acf28c5a7cfe8a3c0aae11a8ffcee05c0bddf08c6` |
+| SSL.com TLS ECC Root CA 2022 | `c32ffd9f46f936d16c3673990959434b9ad60aafbb9e7cf33654f144cc1ba143` |
+| SSL.com TLS RSA Root CA 2022 | `8faf7d2e2cb4709bb8e0b33666bf75a5dd45b5de480f8ea8d4bfe6bebc17f2ed` |
+| SSL.com Root Certification Authority ECC | `3417bb06cc6007da1b961c920b8ab4ce3fad820e4aa30b9acbc4a74ebdcebc65` |
+| SSL.com Root Certification Authority RSA | `85666a562ee0be5ce925c1d8890a6f76a87ec16d4d7d5f29ea7419cf20123b69` |
+| GlobalSign Root CA | `ebd41040e4bb3ec742c9e381d31ef2a41a48b6685c96e7cef3c1df6cd4331c99` |
+| GlobalSign Root CA - R3 | `cbb522d7b7f127ad6a0113865bdf1cd4102e7d0759af635a7cf4720dc963c53b` |
+| GlobalSign Root CA - R6 | `2cabeafe37d06ca22aba7391c0033d25982952c453647349763a3ab5ad6ccf69` |
+| DigiCert Global Root CA | `4348a0e9444c78cb265e058d5e8944b4d84f9662bd26db257f8934a443c70161` |
+| ISRG Root X2 | `69729b8e15a86efc177a57afb7171dfc64add28c2fca8cf1507e34453ccb1470` |
+| USERTrust RSA Certification Authority | `e793c9b02fd8aa13e21c31228accb08119643b749c898964b1746d46c3d4cbd2` |
+| USERTrust ECC Certification Authority | `4ff460d54b9c86dabfbcfc5712e0400d2bed3fbc4d4fbdaa86e06adcd2a9ad7a` |
+| GDCA TrustAUTH R5 ROOT | `bfff8fd04433487d6a8aa60c1a29767a9fc2bbb05e420f713a13b992891d3893` |
+| TrustAsia Global Root CA G3 | `e0d3226aeb1163c2e48ff9be3b50b4c6431be7bb1eacc5c36b5d5ec509039a08` |
+| TrustAsia Global Root CA G4 | `be4b56cb5056c0136a526df444508daa36a0b54f42e4ac38f72af470e479654c` |
 
-[推] 在正确日历时间、已驻网并激活 PDP 的设备上，用 CR 或 LF 结束命令。
+### 5.1 证书链定位
 
-1. 输入 `HTTPS` 或 `HTTPS example.com`。后台 `net_bg` 的栈为 32 KiB，reactor 仍为 12 KiB。固定 TCP 443，SNI 和 HTTP Host 使用同一域名。TCP 连接预算 8 s，TLS 握手预算 15 s。发送 `GET / HTTP/1.0` 后，状态行的所有分段共用 15 s 等待预算。成功打印 `TLS1.2 verified` 及最多 72 字节可打印首行。
-2. 比较首轮预热后连续多次请求的 `heap_before` 与 `heap_after`。采样覆盖 DNS 前至全部对象析构后。交替测试可用站点、不可达站点以及证书不匹配的受控测试站点。失败时确认没有未认证的 HTTP 请求，心跳和 `reactor=` 持续推进。若同等负载下堆读数持续阶梯式下降，应暂停长测并跟踪底座分配。
-3. [未] 实网证书链可能轮换，当前域名的链、固件支持的套件、RTC 校时、峰值用量和失败后的 OSLO 堆回收均需实机确认。遇到 `err=-9984`（−0x2700）优先查证书、主机名和时间。主机模拟覆盖 100 次重复连接、五项逆序释放、失败回滚、WANT 重试、超时和异步取消。镜像检查 N10/N11 另核对认证模式 2、TLS 版本上下界、回调、堆采样和释放调用顺序。
+[核] 用户的 `b66f56f` 实机上，RTC 读数正常，`HTTPS example.com:443` 返回 −9984。第 2 至 4 次 `heap_after` 约为 1,575,264 B（±32 B），这组失败路径样本没有持续下降。旧版在负返回码分支直接退出，未记录本次验证位。
+
+[核] 主机仅加载指定 PEM，开启证书和主机名校验，限定 TLS 1.2、P-256 与 AES128-GCM-SHA256。针对同一域名分别要求 ECDSA 和 RSA 认证。两条链的叶证书签发者分别为 `Cloudflare TLS Issuing ECC CA 3` 和 `Cloudflare TLS Issuing RSA CA 3`。结果如下。
+
+| 信任集 | example.com ECDSA | example.com RSA |
+|---|---|---|
+| 原五张 | 找不到本地签发者 | 找不到本地签发者 |
+| 原五张加 SSL.com TLS ECC Root CA 2022 | HTTP 200 | 找不到本地签发者 |
+| 原五张加 SSL.com TLS RSA Root CA 2022 | 找不到本地签发者 | HTTP 200 |
+| 当前 19 张 | HTTP 200 | HTTP 200 |
+
+[核] 同一主机以新包验证 `www.cloudflare.com`、`www.baidu.com`、`www.qq.com`、`www.aliyun.com`，均返回 HTTP 200。[推] 缺这两张 SSL.com 根能解释原现象。[未] 模组实际收到的链、固件对新增根的解析、密码套件与链构建仍需实机验证。CDN 链可能因时间、位置和 ClientHello 改变。
+
+[核] 导出 #374 的 Thumb 指针为 `0x06A7A047`，原型 `uint32_t mbedtls_ssl_get_verify_result(const mbedtls_ssl_context *ssl)`。偶入口先读 `ssl+0x34`，为空再读协商中的 `ssl+0x38`，取会话 `+0x64`。`0x06A78D68…80` 将协商会话的该字段地址交给验证函数。同步和异步共用 `Session::step`，在握手直接返回 `-0x2700` 或要求认证且握手成功时，先读取结果再决定能否继续。失败时 `Error::TlsVerify(mask).code()` 保持 −9984，完整掩码在释放前保存。
+
+| `verify_flags` 位 | 解释 |
+|---|---|
+| `0x00000001 / 0x00000200` | EXPIRED / FUTURE，检查证书有效期和模组时钟 |
+| `0x00000004` | CN_MISMATCH，检查 DNS 名、SNI 与证书 SAN |
+| `0x00000008` | BADCERT_NOT_TRUSTED，检查根、缺失中间证书和签发链 |
+| `0x00004000 / 0x00008000 / 0x00010000` | BAD_MD / BAD_PK / BAD_KEY，检查签名算法、密钥类型和参数策略 |
+| `0xFFFFFFFF` | 无可用校验结果，不逐位解释。握手已失败时即使位掩码为零也拒绝连接 |
+
+### 5.2 实机复测
+
+1. 输入 `NITZ` 核对当前 RTC，再交替执行 `HTTPS example.com:443` 和 `HTTPS_ASYNC example.com`。两者也可省略主机名。只允许端口 443，SNI 与 HTTP Host 使用剥离端口后的同一域名。TCP 预算 8 s，握手预算 15 s。同步首行及异步收发各自共享 15 s 预算。预期显示 `TLS1.2 verified` 和 HTTP 状态行。
+2. 两个客户端都在 32 KiB 的 `net_bg` 内运行，主执行器继续运行心跳。异步客户端真实使用 `AsyncTcpStream`、`AsyncTlsStream`、共享 `net_reactor` 及 `embedded_io_async`。专用的静态信号量交给 `block_on_static` 等待，防止取消后迟到的 Waker 访问失效的栈。观察 `net alive` 与 `reactor=` 计数及超时后下一次连接。
+3. 校验失败保留 `err` 和 `verify_flags`。仅限受控诊断，单独手动输入 `HTTPS_INSECURE example.com`，只发送无凭据的 `GET / HTTP/1.0`。成功标记 `UNVERIFIED`，只能帮助区分认证问题与其他握手问题。下一条 `HTTPS` 必须重新严格认证。
+4. 交替测试成功、证书失败、网络超时。比较预热后 DNS 前与全部析构后的 `heap_before/heap_after`，检查长测趋势。主机模拟覆盖 100 次重复连接、五项逆序释放、负握手结果的多位掩码、WANT 重试、超时和异步取消。镜像检查 N10…N12 覆盖认证模式、版本、根包、BIO、堆采样、失败读位及同步/异步释放。

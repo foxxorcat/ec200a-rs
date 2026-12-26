@@ -40,6 +40,14 @@ oslo_binding!(ql_dev_get_imei, QL_DEV_GET_IMEI);
 oslo_binding!(ql_sim_get_imsi, QL_SIM_GET_IMSI);
 oslo_binding!(ql_sim_get_iccid, QL_SIM_GET_ICCID);
 oslo_binding!(ql_nw_get_signal_strength, QL_NW_GET_SIGNAL_STRENGTH);
+oslo_binding!(ql_get_powerup_reason, QL_GET_POWERUP_REASON);
+oslo_binding!(ql_get_powerdown_reason, QL_GET_POWERDOWN_REASON);
+oslo_binding!(ql_get_battery_vol, QL_GET_BATTERY_VOL);
+oslo_binding!(ql_atcmd_send_sync, QL_ATCMD_SEND_SYNC);
+oslo_binding!(ql_atcmd_get_para_value_str, QL_ATCMD_GET_PARA_VALUE_STR);
+oslo_binding!(ql_nw_get_nitz_time_info, QL_NW_GET_NITZ_TIME_INFO);
+oslo_binding!(ql_nw_get_operator_name, QL_NW_GET_OPERATOR_NAME);
+oslo_binding!(ql_nw_get_cell_info, QL_NW_GET_CELL_INFO);
 oslo_binding!(ql_nw_get_csq, QL_NW_GET_CSQ);
 oslo_binding!(lwip_accept, LWIP_ACCEPT);
 oslo_binding!(lwip_listen, LWIP_LISTEN);
@@ -90,6 +98,30 @@ unsafe extern "C" {
     pub fn ql_sim_get_imsi(out: *mut u8, len: u32) -> i32;
     pub fn ql_sim_get_iccid(out: *mut u8, len: u32) -> i32;
     pub fn ql_nw_get_signal_strength(out: *mut i32) -> i32;
+    // See docs/qpy_onchip_abi.md. Active modem, no SIM argument. The cell
+    // and NITZ buffers must be word-aligned, including on error paths.
+    pub fn ql_nw_get_operator_name(out: *mut [u8; 74]) -> i32;
+    pub fn ql_nw_get_cell_info(out: *mut [u32; 256]) -> i32;
+    pub fn ql_nw_get_nitz_time_info(out: *mut [u32; 10]) -> i32;
+    pub fn ql_get_battery_vol() -> u32;
+    pub fn ql_get_powerup_reason() -> i32;
+    pub fn ql_get_powerdown_reason() -> i32;
+    /// NUL-terminated command with CRLF. NULL/zero output for setters.
+    pub fn ql_atcmd_send_sync(
+        cmd: *const u8,
+        out: *mut u8,
+        cap: u32,
+        prefix: *const u8,
+        timeout: u32,
+    ) -> i32;
+    /// Returns copied length (excluding NUL) or a negative parse error.
+    pub fn ql_atcmd_get_para_value_str(
+        src: *mut u8,
+        row: i32,
+        col: i32,
+        dst: *mut u8,
+        cap: i32,
+    ) -> i32;
     pub fn ql_nw_get_csq(out: *mut u32) -> i32;
     pub fn lwip_accept(s: i32, addr: *mut u8, addrlen: *mut u32) -> i32;
     pub fn lwip_listen(s: i32, backlog: i32) -> i32;
@@ -144,6 +176,8 @@ pub mod tls {
             recv_timeout: Option<BioTimeout>,
         );
         pub fn mbedtls_ssl_handshake(ssl: *mut u8) -> i32;
+        /// #374 reads the active or negotiating session. Snapshot before
+        /// ssl_free. UINT32_MAX means no result is available.
         pub fn mbedtls_ssl_get_verify_result(ssl: *const u8) -> u32;
         pub fn mbedtls_ssl_close_notify(ssl: *mut u8) -> i32;
         pub fn mbedtls_ssl_write(ssl: *mut u8, data: *const u8, len: u32) -> i32;

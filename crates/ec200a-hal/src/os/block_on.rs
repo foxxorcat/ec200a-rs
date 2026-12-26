@@ -44,14 +44,23 @@ pub fn block_on<F: Future>(future: F) -> F::Output {
         Ok(s) => s,
         Err(_) => panic!("ec200a_hal::os: block_on semaphore create failed"),
     };
-    // SAFETY: `sem` lives until this function returns; the vtable only uses the
-    // pointer while we are still inside the loop below (see contract above).
-    let waker = unsafe {
-        Waker::from_raw(RawWaker::new(
-            &sem as *const Semaphore as *const (),
-            &VTABLE,
-        ))
-    };
+    // SAFETY: the supported futures observe the lifetime contract above.
+    unsafe { drive(&sem, future) }
+}
+
+/// Drive one future on a persistent worker. Use a dedicated, initially empty
+/// semaphore with exactly one waiter. A timer or the network reactor can
+/// retain a cloned waker after cancellation. A late release is safe and
+/// merely causes a spurious poll on the next invocation.
+pub fn block_on_static<F: Future>(sem: &'static Semaphore, future: F) -> F::Output {
+    // SAFETY: the semaphore outlives every possible waker clone.
+    unsafe { drive(sem, future) }
+}
+
+// SAFETY: sem must outlive all clones of the waker handed to the future.
+unsafe fn drive<F: Future>(sem: &Semaphore, future: F) -> F::Output {
+    let waker =
+        unsafe { Waker::from_raw(RawWaker::new(sem as *const Semaphore as *const (), &VTABLE)) };
     let mut cx = Context::from_waker(&waker);
     let mut future = pin!(future);
     loop {

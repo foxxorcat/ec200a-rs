@@ -32,6 +32,20 @@ mod lwip;
 pub mod sync;
 #[cfg(feature = "tls")]
 pub mod tls;
+pub mod usbnet;
+
+// OSLO serializes individual AT commands, but QCELL also uses a shared
+// completion flag/cache after the AT call. Don't overlap these transactions
+// even across distinct Modem/UsbNet handles. Never mask IRQs or spin here.
+fn at_transaction<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+    use core::sync::atomic::{AtomicBool, Ordering};
+    static BUSY: AtomicBool = AtomicBool::new(false);
+    BUSY.compare_exchange(false, true, Ordering::Acquire, Ordering::Relaxed)
+        .map_err(|_| Error::WouldBlock)?;
+    let result = f();
+    BUSY.store(false, Ordering::Release);
+    result
+}
 
 #[cfg(feature = "embassy")]
 pub mod async_io;

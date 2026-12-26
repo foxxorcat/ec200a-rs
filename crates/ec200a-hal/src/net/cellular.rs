@@ -27,6 +27,9 @@ use ec200a_sys::ffi::{
 
 use super::error::Error;
 
+mod diagnostics;
+pub use diagnostics::{CellInfo, LteCell, NitzTime, OperatorName};
+
 /// Valid SIM ids (`1..=8`; `docs/net_abi.md` §1.1/§2.2 — first argument of the
 /// data-call APIs, 1-based).
 pub const MAX_SIM_ID: u8 = 8;

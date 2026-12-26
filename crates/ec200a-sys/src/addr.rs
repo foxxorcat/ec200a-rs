@@ -544,6 +544,15 @@ pub const QL_DEV_GET_IMEI: usize = 0x06AC_9EA5;
 pub const QL_SIM_GET_IMSI: usize = 0x06A5_62C7;
 pub const QL_SIM_GET_ICCID: usize = 0x06A5_6313;
 pub const QL_NW_GET_SIGNAL_STRENGTH: usize = 0x06AB_2151;
+// BETA0905 #93–95, #119/#122, #183/#184/#189. See docs/qpy_onchip_abi.md.
+pub const QL_GET_POWERUP_REASON: usize = 0x06AB_64ED;
+pub const QL_GET_POWERDOWN_REASON: usize = 0x06AB_655F;
+pub const QL_GET_BATTERY_VOL: usize = 0x06AB_659D;
+pub const QL_ATCMD_SEND_SYNC: usize = 0x06AB_14A7;
+pub const QL_ATCMD_GET_PARA_VALUE_STR: usize = 0x06AB_1261;
+pub const QL_NW_GET_NITZ_TIME_INFO: usize = 0x06AB_1F07;
+pub const QL_NW_GET_OPERATOR_NAME: usize = 0x06AB_1F41;
+pub const QL_NW_GET_CELL_INFO: usize = 0x06AB_217F;
 pub const QL_NW_GET_CSQ: usize = 0x06AB_1E37;
 pub const LWIP_ACCEPT: usize = 0x065F_B663;
 pub const LWIP_LISTEN: usize = 0x065F_C4C7;

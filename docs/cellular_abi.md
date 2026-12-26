@@ -50,4 +50,14 @@
 
 [核] 在 [net_demo](../apps/net_demo/src/main.rs) 的 USB 命令行输入 `INFO` 并以 CR 或 LF 结束，后台 `net_bg_worker` 执行诊断。查询时不持有 lwIP 锁或 IRQ 临界区，尤其要避免在关 IRQ 状态调用同步 AT 或等待信号量。主执行器用定时器等结果。单项出错仍打印其他字段，未知值显示 `n/a`。响应槽在归还前清零。该命令按要求显示完整标识符，分享串口记录前请脱敏。启动、心跳和 `STATUS` 不输出这些标识符。
 
-[未] 真机复测需覆盖有卡驻网、未就绪、断网、重拨和连续多次查询，观察查询期间心跳与错误返回。对照同一时刻的扩展信号读数验证 SINR 正负值和单位，RSRQ 比对时保留整数截断误差。
+[核] 用户的 `b66f56f` 实机已通过 `INFO` 的身份和信号读取。[未] 未就绪、断网、重拨和连续多次查询仍需观察心跳与错误返回。对照同一时刻的扩展信号读数验证 SINR 正负值和单位，RSRQ 比对时保留整数截断误差。
+
+## 4. 运营商、小区和网络时间
+
+[核] [HAL 实现](../crates/ec200a-hal/src/net/cellular/diagnostics.rs) 对应 [片内 ABI 第 4 节](qpy_onchip_abi.md#4-蜂窝查询校时与事件)。三项使用当前活动的调制解调器，底层无 PDP 或 SIM 参数。`net_bg` 串行处理，QCELL、NITZ 与 USBNET 新接口还共享非等待式原子占用标记。并发进入返回 `WouldBlock`，不跨阻塞 FFI 关 IRQ。
+
+| 命令 | 接口和输出 | 现场核对 |
+|---|---|---|
+| `CELL` | `operator_name()` 保留 74 B 的四个字段。`cell_info()` 使用 1024 B 原始布局，每制式最多 10 条，超限拒绝。LTE 按 flag=0 取服务小区 | 运营商缓存可能暂空。核对 ECI、TAC、PCI、EARFCN 和强度原值。`neighbors=` 后的数为邻区总数，随后显示能放入一行的 PCI/强度对。不推算 RSRQ |
+| `NITZ` | `nitz_time()` 返回 40 B 的原始文本、时间字与闰秒字段，并独立读取 RTC 和星期 | 两项独立报错。已有 RTC 自动校时实机记录，仍需区分暂空、旧缓存与时区差异。命令不改开关也不写 RTC |
+| `PWR` | `Pm::new(p.pm)` 提供 `get_vbatt()`（mV）、`power_on_reason()`、`power_down_reason()` | 对照 [电源原因表](qpy_onchip_abi.md#51-电源状态和动作)。本轮只查询，不切电、不注册 PowerKey 回调 |

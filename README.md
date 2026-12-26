@@ -38,11 +38,18 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   `ASYNC [host]`（embassy 任务用 `AsyncTcpStream`（非阻塞 connect + slot/reactor 唤醒）发同一请求，
   期间心跳继续）、`DIAL`（worker 重试拨号）、`BOOT`→软进下载。
   `INFO` 显示完整 IMEI、ICCID、IMSI、CSQ、RSRP、RSRQ 和有符号 SINR 原值，分享串口记录前请脱敏。
-  `HTTPS [host]` 默认连接 `example.com:443`，要求 TLS 1.2、可信 CA 和主机名校验。打印状态行及
-  `heap_before`/`heap_after` 供重复连接时观察 OSLO 堆。`LISTEN` 仅在本机回环上试验同步和异步接入。
+  `CELL` 打印运营商、服务小区和邻区摘要，`NITZ` 并列显示网络时间与 RTC，`PWR` 读取 VBAT 和上次开关机原因。
+  `HTTPS [host]`、`HTTPS_ASYNC [host]` 默认连接 `example.com:443`，要求 TLS 1.2、可信 CA 和主机名校验。
+  输出状态行及 `heap_before`/`heap_after`，证书失败附 `verify_flags`。仅手动 `HTTPS_INSECURE [host]`
+  跳过本次认证并标记 `UNVERIFIED`，不自动降级。详见 [TLS 验收](docs/tls_abi.md)。
+  `LISTEN` 验证同步/异步回环。`LISTEN LAN [port]` 默认在 `0.0.0.0:18101` 等一个连接，30 s 超时，
+  响应中带来源 IP 与端口。**通配绑定可能对 WAN 可见**，仅在受控网络中测试。
+  `USBNET` 只查询运行模式和连接状态。`USBNET MODE 1`（ECM）或 `USBNET MODE 3`（RNDIS）写 NV，需手动重启。
+  `USBNET OPEN` / `USBNET CLOSE` 操作 CID 1，也可能清除自动拨号配置。上电不执行上述操作。
+  写入前阅读 [USB 回退清单](docs/qpy_onchip_abi.md#72-usb-防失联与回退清单)，确认有独立救援路径。
   网络命令用 CR 或 LF 结束。Rust 侧使用固定 8 个 async 槽、静态单任务槽和栈上缓冲区。
-  当前构建 raw 45,676 B / app.bin 21,626 B / heap 1,263,032 B，静态校验 39/39。
-  已有真机记录覆盖驻网、PDP、DNS 和同步、异步明文 HTTP。新增诊断、TLS 与监听仍待上板。
+  当前构建 raw 80,868 B / app.bin 39,953 B / heap 1,227,232 B，静态校验 41/41。
+  驻网、PDP、DNS、明文 HTTP、`INFO` 和双路径回环已有真机记录。新根证书、异步 TLS 及 USB 入站待实机验证。
 * **`apps/periph_demo`** — 强类型 / 异步片上外设、文件系统与低功耗验证（`Peripherals::take` +
   `reborrow`，`ec200a_hal` 的 `periph` feature，零分配、无 `alloc`）：port 3 shell +
   3 s 心跳。**上电只开 REPL 口，不驱动任何外部引脚**，全部测试仅在用户输入命令时执行：
@@ -60,7 +67,7 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   所有异步外设等待均带超时，心跳独立运行。环回需 1 kΩ 短接：脚 1↔2（GPIO28→29）、63↔66
   （UART1 TX/RX）、38↔39（SPI0 MOSI/MISO）；I2C 41/42 需外部 1.8 V 上拉。
   当前构建 raw 46,144 B / app.bin 18,840 B，静态校验 41/41。`5637228` 已真机确认 SPI0 16 B 环回成功、
-  I2C 返回 `rc=-308` 且无复位、心跳持续。新增 ADC、RTC、WDT 仍待上板。
+  I2C 返回 `rc=-308` 且无复位、心跳持续。`b66f56f` 实测 ADC0/1、RTC 读取与自动校时、WDT 初始化/喂狗/停止通过。
 
 ## 工具链
 
@@ -105,7 +112,8 @@ crates/ec200a-hal/    只依赖 ec200a-sys（feature 默认全关，不拖累 br
                       os — 零分配 OS 原语（Semaphore / Mutex<T>+Guard / Queue<T: Copy> / Task /
                         block_on（局部 Semaphore + RawWaker）/ systicks；无 alloc/embassy-executor）；
                       net（feature `net`，启用 embedded-io）— 4G 蜂窝管理 + lwIP Socket（零分配）：
-                        cellular（Modem/DataCall、SIM/驻网/显式 PDP/IPv4/DNS、身份与信号质量）、
+                        cellular（Modem/DataCall、SIM/驻网/显式 PDP/IPv4/DNS、身份与信号、运营商/小区/NITZ）、
+                        usbnet（UsbNet、WorkType，内部 AT 通道，显式操作）、
                         sync（TcpStream/TcpListener/embedded-io Read+Write/UdpSocket/resolve_v4）、
                         async_io（feature `embassy`，启用 embedded-io-async + embassy-time：8 槽 +
                           net_reactor ThreadX 线程 + O_NONBLOCK select；AsyncTcpStream/
@@ -130,7 +138,7 @@ apps/bringup/         bring-up 应用（心跳 + BOOT 检测；无 alloc、无 e
 apps/embassy_demo/    embassy 应用（global_allocator + 2 个 async 任务：心跳/命令 shell）
 apps/os_demo/         零分配 OS 原语验证（后台 ThreadX 线程 mutex/queue 生产者 + block_on(Timer)；
                       embassy 主线程每秒打印并发统计；PING/STATS/BOOT）
-apps/net_demo/        零分配 4G/lwIP 验证（PING/STATUS/INFO/DNS/SYNC/ASYNC/HTTPS/LISTEN/DIAL/BOOT，
+apps/net_demo/        零分配 4G/lwIP 验证（蜂窝诊断、PWR、USBNET、同步/异步 HTTP 和 HTTPS、回环与 LAN 监听，
                       后台 ThreadX 同步 worker + 主线程 embassy 心跳 + async reactor）
 apps/periph_demo/     强类型外设、ADC/RTC/WDT、文件与低功耗验证，支持 CRASH 回放与清除
 tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 --app 专属断言）/

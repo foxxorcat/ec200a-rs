@@ -61,7 +61,8 @@ crates/ec200a-hal/          硬件/OS/网络抽象（只依赖 ec200a-sys；feat
                             os — 零分配 OS 原语（Semaphore/Mutex<T>+MutexGuard/Queue<T: Copy>/Task/
                               block_on/systicks；无 alloc、无 embassy-executor、无全局分配器）；
                             net（feature `net`，并启用 embedded-io）— 4G 蜂窝管理 + lwIP Socket：
-                              cellular（Modem/DataCall/SIM/驻网/显式 PDP/IPv4+DNS/wait_register/身份与信号）、
+                              cellular（Modem/DataCall/SIM/驻网/显式 PDP/IPv4+DNS/wait_register/身份与信号/运营商/小区/NITZ）、
+                              usbnet（UsbNet/WorkType，内部 AT，显式模式与 CID 1 共享控制）、
                               sync（TcpStream/TcpListener/embedded-io Read+Write/UdpSocket/resolve_v4），
                             net::async_io（feature `embassy`，并启用 embedded-io-async + embassy-time）：
                               固定 8 槽 + 后台 ThreadX net_reactor 线程 + O_NONBLOCK/lwip_select 20 ms 轮询；
@@ -81,7 +82,7 @@ crates/ec200a-hal/          硬件/OS/网络抽象（只依赖 ec200a-sys；feat
                               worker（periph+embassy：单一静态 job + ThreadX 卸载线程，prio 101；
                                 空闲只 Semaphore::wait_forever，静态 256 B 分片缓冲，支持取消）、
                               fs（Fs 服务令牌 + File Drop 自动 ql_fclose + write_atomic；不碰裸 Flash）、
-                              pm（Pm 服务令牌 + autosleep_enable + RAII SleepLock + USB 状态）
+                              pm（Pm 服务令牌 + autosleep_enable + RAII SleepLock + USB 状态 + VBAT 与开关机原因）
 apps/bringup/               bring-up 应用：每秒 "pure rust alive #<n>"，收到 "BOOT" 进下载（无 alloc/embassy）
 apps/embassy_demo/          no_std+alloc+embassy 示例：应用层 LlffHeap #[global_allocator]；
                             2 个 async 任务（1 s Timer 心跳 + 动态分配；PING/MEM/BOOT shell）
@@ -90,8 +91,9 @@ apps/os_demo/               零分配 OS 原语验证（ec200a_hal::os）：后�
                             mutex_val/queue_rx/block_on_cnt；PING/STATS/BOOT
 apps/net_demo/              零分配 4G/lwIP 验证（ec200a_hal::net）：SIM 状态 → ql_nw_wait_register 循环等驻网 →
                             显式 start_data_call 激活 PDP → 打印 IPv4/DNS；后台 ThreadX 同步
-                            worker（DNS/SYNC/DIAL/INFO/HTTPS/同步监听）+ 主线程 embassy 心跳（net alive）与 shell
-                            （PING/STATUS/INFO/DNS/SYNC/ASYNC/HTTPS/LISTEN/DIAL/BOOT），LISTEN 仅本机回环
+                            worker（DNS/SYNC/DIAL/INFO/CELL/NITZ/PWR/USBNET、同步和异步 TLS、同步回环）
+                            + 主线程 embassy 心跳与 shell。LISTEN 为本机回环，LISTEN LAN 显式通配监听一次。
+                            HTTPS 和 HTTPS_ASYNC 均校验证书，HTTPS_INSECURE 仅供手动诊断。启动不改 USB 模式或共享状态
 apps/periph_demo/           零分配强类型/异步外设验证（Peripherals::take + reborrow；ec200a_hal 的
                             periph feature），port 3 shell（PING/GPIO/UART1/SPI0/I2C[ addr]/ADC/RTC/WDT/
                             FS/FS_KEEP/FS_READ/PM/BOOT/CRASH[ CLR|TEST]/DBG_MAIN）+ 3 s 心跳，上电只开 REPL，不驱动任何外部引脚，
@@ -181,6 +183,7 @@ dist/<App>/                 构建产物（gitignore）
   `block_on` 用局部 `Semaphore` + `RawWaker`（零堆），waker 生命周期仅在调用期内有效。
   `ec200a-rt` 的 embassy 模块**不依赖 `ec200a-hal`**：执行器唤醒信号量、`ql_rtos_get_systicks` 时钟与
   失败空转的 `ql_rtos_task_sleep_ms` 直接调 `ec200a-sys::ffi`（薄封装只存在于 `ec200a-rt` 内部）。
+  可能迟到的网络和定时器唤醒用 `block_on::block_on_static`，每个等待线程独占一个常驻信号量。
   `apps/os_demo` 是零分配应用（无 `#[global_allocator]`/`alloc`）。
 * **网络层**（`ec200a_hal::net`，feature `net` 才编译；`embassy` 才引入 `embedded-io-async` + `embassy-time`；
   禁 alloc/全局分配器）。全局 lwIP 锁为 `crate::os::Mutex<()>`，所有 lwIP 调用持锁、`errno` 在锁内读取；

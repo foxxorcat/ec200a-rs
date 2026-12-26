@@ -184,6 +184,14 @@ FFI = {
     'ql_sim_get_imsi': 0x06A562C7,
     'ql_sim_get_iccid': 0x06A56313,
     'ql_nw_get_signal_strength': 0x06AB2151,
+    'ql_get_powerup_reason': 0x06AB64ED,
+    'ql_get_powerdown_reason': 0x06AB655F,
+    'ql_get_battery_vol': 0x06AB659D,
+    'ql_atcmd_send_sync': 0x06AB14A7,
+    'ql_atcmd_get_para_value_str': 0x06AB1261,
+    'ql_nw_get_nitz_time_info': 0x06AB1F07,
+    'ql_nw_get_operator_name': 0x06AB1F41,
+    'ql_nw_get_cell_info': 0x06AB217F,
     'ql_nw_get_csq': 0x06AB1E37,
     'lwip_accept': 0x065FB663,
     'lwip_listen': 0x065FC4C7,
@@ -1769,7 +1777,8 @@ def checks_net_demo(img, ck):
     need_r = ['lwip_select', 'ql_get_soc_errno', 'ql_rtos_task_sleep_ms', 'lock_slots']
     miss_r = [k for k in need_r if not has(rcalls, k)]
     disp = find1('dispatch_line0B3_')
-    dcalls = with_helpers(full(disp), '14AsyncTcpStream7connect', '14AsyncTcpStream13connect_inner') if disp else set()
+    dcalls = with_helpers(full(disp), '14AsyncTcpStream7connect', '14AsyncTcpStream13connect_inner',
+                           '14AsyncTcpStream4read', '5Write9write_all') if disp else set()
     dtxt = ' '.join(sorted(dcalls))
     async_ev = {
         'connect': 'AsyncTcpStream7connect' in dtxt or 'AsyncTcpStream13connect_inner' in dtxt,
@@ -1800,7 +1809,10 @@ def checks_net_demo(img, ck):
                b'net: registration wait timeout', b'net: dial apn="', b'net: dial ok ip=',
                b'net: dial failed rc=', b'net: shell ready', b'net alive #', b'net status: ',
                b'reg_a=', b'reg_b=', b'dns ', b' -> ', b'sync ', b'async ', b'resp="', b'PONG\r\n',
-               b'ERR commands: PING|STATUS|INFO|DNS [host]|SYNC [host]|ASYNC [host]|HTTPS [host]|LISTEN|DIAL|BOOT',
+               b'ERR commands: ', b'PING STATUS INFO CELL NITZ PWR USBNET [MODE 1|3|OPEN|CLOSE] ',
+               b'DNS SYNC ASYNC HTTPS HTTPS_ASYNC HTTPS_INSECURE [host] LISTEN [LAN [port]] DIAL BOOT',
+               b'LISTEN LAN 0.0.0.0:', b'EC200A peer=', b'HTTP/1.0 200 OK', b'Content-Length: ',
+               b'CELL', b' neighbors=', b' RTC=', b'PWR VBAT=', b' worktype=', b' status=',
                b'INFO IMEI=', b' ICCID=', b' IMSI=', b' CSQ=', b' RSRP(dBm)=', b' RSRQ(dB)=', b' SINR(raw)=',
                b'LISTEN sync OK', b'LISTEN async OK', b':443 heap_before=', b' heap_after=', b'TLS1.2 verified ',
                b'GET / HTTP/1.0\r\nHost: ', b'\r\nUser-Agent: ec200a-net/1\r\n\r\n',
@@ -1860,7 +1872,7 @@ def checks_net_demo(img, ck):
 
     # N9: follow both listener paths to a shared nonblocking accept helper.
     info = with_helpers(bg, '10Identifier4read')
-    async_accept = with_helpers(full(disp), '16AsyncTcpListener6accept') if disp else set()
+    async_accept = with_helpers(full(disp), '16AsyncTcpListener6accept', '16AsyncTcpListener4bind') if disp else set()
     accept = find1('11TcpListener13try_accept_fd')
     acalls = cnames(full(accept)) if accept else set()
     missing = [k for k in ('ql_dev_get_imei', 'ql_sim_get_iccid', 'ql_sim_get_imsi',
@@ -1879,11 +1891,19 @@ def checks_net_demo(img, ck):
     ck.check(not missing, 'N9 INFO 五项查询、同步/异步 bind/listen/accept、非阻塞子连接与取消清理',
              'missing=%s' % missing)
 
-    # N10: check the verified HTTPS client, actual BIO pointers and bracketing
-    # heap samples. Keep callback addresses distinct from direct BL targets.
-    https = find1('9https_get')
+    # N10: both sync modes and the async future share Session::new/step.
+    # Require the actual call edges, not just unrelated symbols in the ELF.
+    def body(fragment):
+        name = img.find_code(fragment)
+        return full(name) if name else []
+
+    runner = body('9run_https')
+    https = img.find_code('9https_get')
     hi = full(https) if https else []
-    hc = with_helpers(hi, '9TlsStream5drive')
+    setup, step = body('7Session3new'), body('7Session4step')
+    sync_tls = with_helpers(hi, '9TlsStream5drive')
+    async_tls = with_helpers(runner, '14AsyncTlsStream5drive')
+    hc = sync_tls | cnames(setup) | cnames(step)
     need = ['mbedtls_' + k for k in (
         'entropy_init', 'ctr_drbg_init', 'ctr_drbg_seed', 'x509_crt_init', 'x509_crt_parse',
         'ssl_config_init', 'ssl_init', 'ssl_config_defaults', 'ssl_conf_min_version',
@@ -1892,21 +1912,36 @@ def checks_net_demo(img, ck):
         'ssl_write', 'ssl_read')]
     missing = [k for k in need + ['lwip16wait_ready_since', '9TcpStream7connect', '13build_request']
                if not has(hc, k)]
-    # Guard the demo against accidentally disabling certificate verification
-    # or changing the TLS version at either end of the range.
-    config = {'mbedtls_ssl_conf_min_version': {'r1': 3, 'r2': 3},
-              'mbedtls_ssl_conf_max_version': {'r1': 3, 'r2': 3},
-              'mbedtls_ssl_conf_authmode': {'r1': 2}}
-    for fn, required in config.items():
-        sites = [k for k, _, t in Image.calls(hi) if a2n.get(t, '').split('Thunk_')[-1] == fn]
-        if len(sites) != 1:
-            missing.append(fn + ' call site')
-            continue
-        k = sites[0]
-        args = {r: v for _, r, v in Image.mov_imms(hi[max(0, k - 3):k])}
-        if any(args.get(r) != v for r, v in required.items()):
+    for mode, path, required in [('sync', sync_tls, '9TlsStream5drive'),
+                                 ('async', async_tls, '14AsyncTlsStream5drive')]:
+        missing.extend(mode + ':' + k for k in ('7Session3new', '7Session4step', required, '13build_request')
+                       if not has(path, k))
+    missing.extend(k for k in ('14AsyncTcpStream7connect', 'ReadyFuture', 'ql_rtos_semaphore_wait')
+                   if not has(async_tls, k))
+    # On the verified branch authmode follows ca_chain with r1=2. LTO
+    # may use a saved register to merge it with the explicit lab mode.
+    def sites(ins, fn):
+        return [k for k, _, t in Image.calls(ins) if a2n.get(t, '').split('Thunk_')[-1] == fn]
+
+    for bound in ('min', 'max'):
+        fn = 'mbedtls_ssl_conf_' + bound + '_version'
+        at = sites(setup, fn)
+        if len(at) != 1 or not {('r1', 3), ('r2', 3)} <= {
+                (r, v) for _, r, v in Image.mov_imms(setup[max(0, at[0]-3):at[0]])}:
             missing.append(fn + ' args')
-    refs = {v for _, _, _, _, v in img.ldr_literals(hi)}
+    ca = sites(setup, 'mbedtls_ssl_conf_ca_chain')
+    auth = sites(setup, 'mbedtls_ssl_conf_authmode')
+    args = {}
+    if len(ca) == len(auth) == 1 and 0 < auth[0] - ca[0] <= 6:
+        for i in setup[ca[0]+1:auth[0]]:
+            if i.mnem != 'mov':
+                args.clear()
+                break
+            dst, src = i.op.split(', ')
+            args[dst] = int(src[1:], 0) if src.startswith('#') else args.get(src)
+    if args.get('r1') != 2:
+        missing.append('required auth after ca_chain')
+    refs = {v for _, _, _, _, v in img.ldr_literals(setup)}
     for name in ('mbedtls_entropy_func', 'mbedtls_ctr_drbg_random'):
         if name not in syms or (img.addr(name) | 1) not in refs:  # Thumb stub
             missing.append(name)
@@ -1914,12 +1949,21 @@ def checks_net_demo(img, ck):
         name = find1(sub)
         if not name or img.addr(name) not in refs or not has(cnames(full(name)), call):
             missing.append(sub)
-    samples = [a2n.get(t, '').split('Thunk_')[-1] for _, _, t in Image.calls(bg)]
+    samples = [a2n.get(t, '').split('Thunk_')[-1] for _, _, t in Image.calls(runner)]
     heap = 'ql_rtos_get_free_heap_size'
-    order = [n for n in samples if n in (heap, https)]
-    ck.check(not missing and order == [heap, https, heap] and b'-----BEGIN CERTIFICATE-----' in raw,
-             'N10 HTTPS 两次堆采样包围 TLS 认证握手与读写，含 CA/SNI、随机源、非阻塞 BIO',
-             'missing=%s order=%s' % (missing, order))
+    order = [n for n in samples if n in (heap, https) or '7Session3new' in n or '14AsyncTlsStream5drive' in n]
+    roots = (ROOT / 'apps/net_demo/src/demo-roots.pem').read_bytes().replace(b'\r\n', b'\n')
+    roots_addr = saddr(b'-----BEGIN CERTIFICATE-----')
+    # One literal for verified sync, one for async. Check the actual bundle
+    # at that address independently of the source checkout's newline style.
+    bundle_ok = (roots_addr is not None and sum(v == roots_addr for *_, v in img.ldr_literals(runner)) == 2
+                 and raw[roots_addr-BASE:].split(b'\0', 1)[0].replace(b'\r\n', b'\n') == roots)
+    bracketed = (has(bg_calls, '9run_https') and order.count(heap) == 2 and order.count(https) == 2
+                 and order[0] == order[-1] == heap and has(order, '7Session3new'))
+    ck.check(not missing and bracketed and bundle_ok
+             and roots.count(b'-----BEGIN CERTIFICATE-----') == 19,
+             'N10 同步和异步 TLS 1.2 共用认证、19 张根、BIO 与握手读写，两次堆采样包围请求',
+             'missing=%s bracketed=%s bundle=%s' % (missing, bracketed, bundle_ok))
 
     # N11: include tail calls (the last free can jump via a linker thunk).
     def callees(name):
@@ -1939,6 +1983,66 @@ def checks_net_demo(img, ck):
              and drop in release and has(release[release.index(drop)+1:], 'lwip8close_fd'),
              'N11 HTTPS 错误回滚与正常 Drop 共用五个逆序 free，随后关闭 TCP',
              'teardown=%s stream_drop=%s' % (teardown, release))
+
+    # Release the session before the async slot and socket. LLVM merges
+    # identical stream/listener close glue, so inspect the callee's body.
+    async_drop = img.find('drop_glue', '3tls14AsyncTlsStreamE')
+    cleanup = callees(async_drop)
+    tail = cleanup[cleanup.index(drop)+1:] if drop in cleanup else []
+    close = tail + [k for name in tail if 'drop_glue' in name and name in syms for k in callees(name)]
+    hs, verify = sites(step, 'mbedtls_ssl_handshake'), sites(step, 'mbedtls_ssl_get_verify_result')
+    failed = False
+    if len(hs) == len(verify) == 1:
+        # cmn r0,#0x2700; beq <read flags> before the generic rc<0 path.
+        for k in range(hs[0]+1, verify[0]-1):
+            cmp, branch = step[k:k+2]
+            if cmp.mnem == 'cmn' and cmp.op.endswith('#0x2700') and branch.mnem == 'beq':
+                failed = int(branch.op[1:], 0) in {i.addr for i in step[verify[0]-2:verify[0]+1]}
+    markers = (b' verify_flags=0x', b' BADCERT_NOT_TRUSTED', b' CN_MISMATCH', b' BAD_MD',
+               b' EXPIRED', b'WARNING HTTPS_INSECURE', b'TLS1.2 UNVERIFIED ')
+    release_order = [k.split('async_io')[-1] if 'release_slot' in k else k.split('lwip')[-1]
+                     for k in close if 'release_slot' in k or 'lwip8close_fd' in k]
+    ck.check(failed and all(m in raw for m in markers) and has(async_tls, '3tls14AsyncTlsStreamE')
+             and release_order == ['12release_slot', '8close_fd'],
+             'N12 握手 -0x2700 读取验证位，手动跳过有告警，异步析构依次释放会话、槽和 fd',
+             'verify_branch=%s async_close=%s' % (failed, close))
+
+    # Only the on-demand worker may reach USBNET. In particular neither
+    # startup nor either read method may call the setter.
+    onchip = with_helpers(bg, '6onchip4cell', '6onchip6usbnet')
+    query, setter = body('6usbnet5query'), body('6usbnet3set')
+    calls = with_helpers(query, '6usbnet4send')
+    writes = with_helpers(setter, '6usbnet4send')
+    need = ('ql_nw_get_operator_name', 'ql_nw_get_cell_info', 'ql_nw_get_nitz_time_info',
+            'ql_rtc_get_time', 'ql_get_battery_vol', 'ql_get_powerup_reason', 'ql_get_powerdown_reason',
+            '6onchip6usbnet', '6usbnet5query', '6usbnet3set')
+    missing = [k for k in need if not has(onchip, k)]
+    for path in (calls, writes):
+        if not has(path, 'ql_atcmd_send_sync'):
+            missing.append('ql_atcmd_send_sync')
+    if not has(calls, 'ql_atcmd_get_para_value_str') or has(calls, '6usbnet3set'):
+        missing.append('read-only AT query')
+    forbidden = ('usbnet', 'ql_atcmd_send_sync', 'lwip_listen', 'ql_rtc_set_time')
+    boot = [k for k in rm_calls if any(name in k for name in forbidden)]
+    # Reject indirect startup paths through outlined helpers as well. Check
+    # all incoming direct and tail calls for the worker and both AT paths.
+    allowed = {'6onchip6usbnet': ('net_bg_worker',),
+               '6usbnet3set': ('6onchip6usbnet',), '6usbnet5query': ('6onchip6usbnet',),
+               '6usbnet4send': ('6usbnet3set', '6usbnet5query'),
+               'ql_atcmd_send_sync': ('6usbnet4send',),
+               'ql_atcmd_get_para_value_str': ('6usbnet5query',)}
+    for caller, (_, size, ty) in syms.items():
+        if ty not in 'tT' or not size or 'Thunk' in caller:
+            continue
+        for callee in cnames(full(caller)):
+            for sub, owners in allowed.items():
+                if sub in callee and not any(owner in caller for owner in owners):
+                    boot.append((caller, sub))
+    commands = (b'AT+QCFG="usbnet"', b'AT+QCFG="usbnet",1', b'AT+QCFG="usbnet",3',
+                b'AT+QNETDEVCTL?', b'AT+QNETDEVCTL=1,1,1', b'AT+QNETDEVCTL=0,1,1')
+    missing.extend(c for c in commands if c + b'\r\n\0' not in raw)
+    ck.check(not missing and not boot, 'N13 蜂窝、电源与 RTC 只读查询，USBNET 指令与启动边界',
+             'missing=%s boot=%s' % (missing, boot))
 
 
 # ===========================================================================
