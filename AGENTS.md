@@ -107,7 +107,7 @@ tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
                             cellular_abi.md / tls_abi.md / pinout_periph.md / oslo_capabilities.md /
-                            oslo_exports.md / oslo_exports.csv / ql_symbols.csv
+                            qpy_onchip_abi.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
 vendor/                     BETA0001 布局参考包 + BETA0002 源包（gitignore；本地必备）
 dist/<App>/                 构建产物（gitignore）
 ```
@@ -143,6 +143,7 @@ dist/<App>/                 构建产物（gitignore）
   `docs/boot_abi.md`（LOGO 解压、OSLO 交接、软进下载与 USB 枚举超时（≈0.9 s）、RTOS 信号量/mutex/queue/
   flag/task/时间基准/resolver/critical-section/embassy 运行时）、`docs/usb_port3.md`（port 3、TX 门控、
   错误码、诊断块）、`docs/net_abi.md`（4G 驻网/PDP、TCP 监听、异步 reactor 与取消），
+  [QuecPython 片内能力与 ABI](docs/qpy_onchip_abi.md)（实际注册表、USBNET 与端口回退、短信、蜂窝事件、电源和 NV），
   [蜂窝诊断 ABI](docs/cellular_abi.md)（标识符、CSQ 和 36 B 信号快照），
   [TLS 客户端 ABI](docs/tls_abi.md)（BETA0905 对象跨度、BIO、CA 和连续连接验收），
   `docs/eth_pm_abi.md`（以太网 RMII/YT8512H 驱动与 PHY 选型（YT8522H 不可

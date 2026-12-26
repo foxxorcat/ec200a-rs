@@ -136,7 +136,8 @@ apps/periph_demo/     强类型外设、ADC/RTC/WDT、文件与低功耗验证�
 tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 --app 专属断言）/
                       pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）
 docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md / pinout_periph.md /
-                      cellular_abi.md / tls_abi.md / oslo_capabilities.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
+                      cellular_abi.md / tls_abi.md / oslo_capabilities.md / qpy_onchip_abi.md /
+                      oslo_exports.md / oslo_exports.csv / ql_symbols.csv
 vendor/               BETA0001 布局参考包 + BETA0002 源包（gitignore，本地必备）
 dist/                 构建产物（gitignore）
 ```
@@ -156,6 +157,7 @@ dist/                 构建产物（gitignore）
   结构体布局（`sockaddr_in`、`ql_data_call_info_s`、`addrinfo`、`fd_set`/`timeval`、`O_NONBLOCK`、
   `lwip_select`）、`ql_nw_wait_register` 与驻网判据（`out[0]`/`out[24]` ∈ {1,5}）、`sim_id` 1..8、
   fd 0..127 与 fd_set 下标、非阻塞 connect 完成判据、监听与接入、reactor 槽锁和取消规则。
+* [QuecPython 片内能力与 ABI](docs/qpy_onchip_abi.md) — BETA0905 实际模块注册表、USBNET 与双串口回退、短信、蜂窝事件、电源、NV 和分批验收计划。
 * [蜂窝诊断 ABI](docs/cellular_abi.md) — 标识符容量、CSQ 未知值和 36 B 信号快照的字段证据。
 * [TLS 客户端 ABI](docs/tls_abi.md) — 五个对象的跨度、BIO、认证选项、内存归属、示例根证书指纹和连续连接验收。
 * [`docs/eth_pm_abi.md`](docs/eth_pm_abi.md) — IDA 核对结论（FS/pm 已接 FFI，见 `ec200a_hal::fs`/`pm`；
