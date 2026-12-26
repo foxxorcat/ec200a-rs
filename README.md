@@ -54,7 +54,7 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   `NETSTAT` 只读显示 USB、WAN、ETH 的 IPv4、掩码、标志和包数，按驱动统计字节与包，WAN 合计跨 PDP。
   `FW DUMP` 打印全局模式和 16 条规则的解析结果与 448 B 原文。两条命令均校验 BETA0905 指纹，不改规则或 NAT。
   网络命令用 CR 或 LF 结束。Rust 侧使用固定 8 个 async 槽、32 条事件环、静态单任务槽和栈上缓冲区。
-  当前构建 raw 102,760 B / app.bin 50,100 B / heap 1,203,832 B，静态校验 44/44。
+  当前构建 raw 102,760 B / app.bin 50,133 B / heap 1,203,832 B，静态校验 44/44。
   `1fbd56b` 已真机确认 CELL、NITZ、PWR、同步及异步 HTTPS 和 RNDIS 本地入站。`8b0c1b6` 已确认 4G 共享、PDP 和 LTE 通知、普通 ME 短信事件、GSM-7 与 UCS2 提交、NV 双写回读。详见 [片内能力与验收](docs/qpy_onchip_abi.md)。
 * **`apps/periph_demo`** — 强类型 / 异步片上外设、文件系统与低功耗验证（`Peripherals::take` +
   `reborrow`，`ec200a_hal` 的 `periph` feature，零分配、无 `alloc`）：port 3 shell +
@@ -151,7 +151,7 @@ apps/periph_demo/     强类型外设、ADC/RTC/WDT、文件与低功耗验证�
 tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 --app 专属断言）/
                       pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）
 docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md / pinout_periph.md /
-                      cellular_abi.md / tls_abi.md / oslo_capabilities.md / qpy_onchip_abi.md / rtu_fw_abi.md /
+                      cellular_abi.md / tls_abi.md / oslo_capabilities.md / qpy_onchip_abi.md / net_firewall_abi.md /
                       oslo_exports.md / oslo_exports.csv / ql_symbols.csv
 vendor/               BETA0001 布局参考包 + BETA0002 源包（gitignore，本地必备）
 dist/                 构建产物（gitignore）
@@ -159,7 +159,7 @@ dist/                 构建产物（gitignore）
 
 ## 文档
 
-* [OSLO 能力与封装路线](docs/oslo_capabilities.md) — BETA0905 的 475 项导出、HAL 接入基线、RTU 转发与防火墙、
+* [OSLO 能力与封装路线](docs/oslo_capabilities.md) — BETA0905 的 475 项导出、HAL 接入基线、IPv4 转发与防火墙、
   PHY、TLS、外设、内存及升级边界，按证据等级标注已核实的实现和待验证项。
 
 * [`docs/memory_map.md`](docs/memory_map.md) — Flash 分区、RAM 布局（APP 安全上限 0x07470000、heap 区）、
@@ -173,7 +173,7 @@ dist/                 构建产物（gitignore）
   `lwip_select`）、`ql_nw_wait_register` 与驻网判据（`out[0]`/`out[24]` ∈ {1,5}）、`sim_id` 1..8、
   fd 0..127 与 fd_set 下标、非阻塞 connect 完成判据、监听与接入、reactor 槽锁和取消规则。
 * [QuecPython 片内能力与 ABI](docs/qpy_onchip_abi.md) — BETA0905 实际模块注册表、USBNET 与双串口回退、短信、蜂窝事件、电源、NV 和分批验收计划。
-* [RTU 防火墙与流量计数](docs/rtu_fw_abi.md) — BETA0905 规则布局、USB 与 WAN 转发路径、NAT、只读命令和 RNDIS 验收方法。
+* [网络防火墙与流量计数](docs/net_firewall_abi.md) — BETA0905 规则布局、USB 与 WAN 转发路径、NAT、只读命令和 RNDIS 验收方法。
 * [蜂窝诊断 ABI](docs/cellular_abi.md) — 标识符容量、CSQ 未知值和 36 B 信号快照的字段证据。
 * [TLS 客户端 ABI](docs/tls_abi.md) — 五个对象的跨度、BIO、认证选项、内存归属、示例根证书指纹和连续连接验收。
 * [`docs/eth_pm_abi.md`](docs/eth_pm_abi.md) — IDA 核对结论（FS/pm 已接 FFI，见 `ec200a_hal::fs`/`pm`；

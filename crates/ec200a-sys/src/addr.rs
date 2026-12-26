@@ -61,9 +61,9 @@ pub const HANDOFF_R0_EXPECT: u32 = 0x06B5_1BBC;
 pub const RESOLVER_SLOT_ADDR: usize = 0x06BF_2F84;
 pub const RESOLVER_EXPECT: u32 = 0x06AC_B071;
 
-/// BETA0905 internal data only. See docs/rtu_fw_abi.md for the corresponding
+/// BETA0905 internal data only. See docs/net_firewall_abi.md for the corresponding
 /// p2 literals, p5 driver statistics pointers and the limits of these counters.
-pub mod rtu {
+pub mod netmgr {
     pub const FIREWALL: usize = 0x06ED_1F28;
     pub const CONTROL: usize = 0x06B5_2138;
     pub const USB: usize = 0x06CC_5D8C;

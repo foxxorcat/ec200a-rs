@@ -2150,14 +2150,15 @@ def checks_net_demo(img, ck):
               'ql_stop_data_call': ('net_bg_worker', 'Modem14stop_data_call'),
               'Modem14stop_data_call': ('net_bg_worker',)}
     unexpected = [k for k in ('ql_sms_delete_msg', 'quectel_nv_fat_delete_file') if k in syms]
-    rtu_callers = []
+    netmgr_prefix = '10ec200a_hal3net6netmgr'
+    netmgr_callers = []
     for caller, (_, size, ty) in syms.items():
         if ty not in 'tT' or not size or 'Thunk' in caller:
             continue
         for callee in cnames(full(caller)):
-            if '10ec200a_hal3net3rtu' in callee and '10ec200a_hal3net3rtu' not in caller:
-                if caller != disp or not callee.endswith(('3rtu8firewall', '3rtu7netstat')):
-                    rtu_callers.append((caller, callee))
+            if netmgr_prefix in callee and netmgr_prefix not in caller:
+                if caller != disp or not callee.endswith(('6netmgr8firewall', '6netmgr7netstat')):
+                    netmgr_callers.append((caller, callee))
             for sub, allowed in owners.items():
                 if sub in callee and not any(owner in caller for owner in allowed):
                     unexpected.append((caller, sub))
@@ -2167,13 +2168,12 @@ def checks_net_demo(img, ck):
     # N16: check the compiled BETA0905 probe table, explicit entry points,
     # foreign read primitive and the bounded table walk. Stores to the Rust
     # snapshot/stack are expected. Audit the sole unsafe boundary separately.
-    problems = rtu_callers
-    prefix = '10ec200a_hal3net3rtu'
-    rtu = {n for n in a2n.values() if prefix in n and 'Thunk' not in n}
-    guard, load, table, dump, stats = [img.find_code(prefix, part) for part in
+    problems = netmgr_callers
+    netmgr = {n for n in a2n.values() if netmgr_prefix in n and 'Thunk' not in n}
+    guard, load, table, dump, stats = [img.find_code(netmgr_prefix, part) for part in
         ('14check_firmware', '4word', '12sample_table', '8firewall', '7netstat')]
     if not all((guard, load, table, dump, stats, disp)):
-        problems.append('missing RTU symbols')
+        problems.append('missing netmgr symbols')
     else:
         probes = [(RESOLVER_SLOT, RESOLVER_EXPECT), (0x0664447C, 0xF04F0005),
                   (0x066444C8, 0x06B52138), (0x066444D0, 0x06ED1F28),
@@ -2208,7 +2208,7 @@ def checks_net_demo(img, ck):
         for entry in (dump, stats):
             if callees(entry)[:1] != [guard] or entry not in callees(disp):
                 problems.append(('unguarded or unreachable', entry))
-        for name in rtu:
+        for name in netmgr:
             ins = full(name)
             if Image.call_targets(ins) - a2n.keys():
                 problems.append((name, 'unknown call'))
@@ -2216,9 +2216,9 @@ def checks_net_demo(img, ck):
                 if i.mnem.startswith(('blx', 'cps')) or (i.mnem == 'bx' and i.op != 'lr'):
                     problems.append((name, i.mnem))
             for target in callees(name):
-                if target not in rtu and target != 'memcmp' and not target.startswith(('__aeabi_memcpy', '__aeabi_memclr')):
+                if target not in netmgr and target != 'memcmp' and not target.startswith(('__aeabi_memcpy', '__aeabi_memclr')):
                     problems.append((name, target))
-    source = (ROOT / 'crates/ec200a-hal/src/net/rtu.rs').read_text(encoding='utf-8')
+    source = (ROOT / 'crates/ec200a-hal/src/net/netmgr.rs').read_text(encoding='utf-8')
     code = re.sub(r'//.*', '', source)
     if len(re.findall(r'\bunsafe\b', code)) != 1 or not re.search(
             r'unsafe\s*\{\s*core::ptr::read_volatile\(address as \*const u32\)\s*\}', code):
@@ -2226,7 +2226,7 @@ def checks_net_demo(img, ck):
     if (any(s in raw.upper() for s in (b'AT*LWIPCTRL', b'FW BLOCK', b'FW ALLOW_ONLY', b'FW RESTORE'))
             or any(s not in raw for s in (b'NETSTAT FW DUMP', b'FW END rows=16', b'WAN aggregate', b' raw='))):
         problems.append('command surface')
-    ck.check(not problems, 'N16 RTU 仅显式只读，BETA0905 指纹、16×28 B 双采样及流量计数',
+    ck.check(not problems, 'N16 netmgr 仅显式只读，BETA0905 指纹、16×28 B 双采样及流量计数',
              'problems=%s' % problems)
 
 

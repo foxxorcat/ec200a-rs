@@ -1,4 +1,4 @@
-# BETA0905 RTU 防火墙、IPv4 转发与流量计数
+# BETA0905 网络防火墙、IPv4 转发与流量计数
 
 **当前可交付的是只读观测。** `net_demo` 仅在收到 `NETSTAT` 或 `FW DUMP` 后取样。规则装载会先清空全表，匹配器还读取表外状态。没有找到可与 OSLO 转发线程共同持有的锁、原子提交或全状态恢复接口。**不提供 `FW BLOCK`、`FW ALLOW_ONLY`、`FW RESTORE`，不写 NAT，不安装包钩子。**
 
@@ -138,7 +138,9 @@ typedef struct Node {
 
 ## 5. HAL 和 REPL 边界
 
-- [核] [地址与指纹](../crates/ec200a-sys/src/addr.rs)、[HAL](../crates/ec200a-hal/src/net/rtu.rs)、[命令](../apps/net_demo/src/rtu.rs)。每次显式采样先核对 11 对地址和值，包括 resolver、装载指令、表与控制块字面量、三张网卡、汇总计数地址及三个驱动指针槽。失败返回 `BETA0905 fingerprint mismatch`，不采业务 RAM。指纹为防误用检查，不提供固件签名认证。
+[核] 在 HAL 的 `net` feature 下，`ec200a_hal::net::netmgr::netstat()` 返回 `Result<NetStats, Error>`，`firewall()` 返回 `Result<FirewallSnapshot, Error>`。对应的串口命令为 `NETSTAT` 和 `FW DUMP`。
+
+- [核] [地址与指纹](../crates/ec200a-sys/src/addr.rs)、[HAL](../crates/ec200a-hal/src/net/netmgr.rs)、[命令](../apps/net_demo/src/netmgr.rs)。每次显式采样先核对 11 对地址和值，包括 resolver、装载指令、表与控制块字面量、三张网卡、汇总计数地址及三个驱动指针槽。失败返回 `BETA0905 fingerprint mismatch`，不采业务 RAM。指纹为防误用检查，不提供固件签名认证。
 - [核] 只用对齐 volatile u32 读取固定地址，绝不跟随读到的指针。网卡核对标签和 input 指针，两者均零报 absent，异常时不解析。每个对象最多三轮双读。表按 112 个字完整复采，末尾重查控制字。读数不稳定报告 `unstable, retry`。不锁 OSLO、不关 IRQ、不用堆、不插入 waker 或阻塞调用。等样仍可能遇到写者暂停或先改后还原，没有全局瞬时一致性保证。
 - [核] [镜像检查 N16](../tools/check_image.py) 独立核对链接后指纹、只读 LDR、HAL 调用边界、32 槽步距、表长和重复采样。只允许命令分派进入两个公开采样函数。与 `IRQ1`、`N14/N15` 同时运行。主机替身验证了端序、端口、超过 4 GiB 的进位、异常余数、指纹失败早退、槽类型和变化中的表。尚无本版新命令真机输出。
 - [核] 串口 `0x06A5552A → 0x06A54946` 以请求长和可读长的较小值拷贝，环绕分两段，推进读位置后返回实际长度。原 shell 只分派有效前缀，未复现 `EVENTS` 被下一行重新执行。[分帧器](../apps/net_demo/src/framing.rs) 现在在 await 前一次取走长度，跳过空 CR/LF，只消费本次返回范围，异常长度拒绝，非法或超过 255 B 的行丢弃至分隔符。仅保留 PING、STATUS、BOOT 在接收队列读空时的裸命令兼容。建议始终用 CR/LF。

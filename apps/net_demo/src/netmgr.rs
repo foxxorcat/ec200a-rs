@@ -1,6 +1,6 @@
 //! Passive diagnostics on the shell task. Yield between rows for the USB TX ring.
 use super::{Line, Timer};
-use ec200a_hal::net::rtu::{self, Endpoint, Error, Slot, Traffic};
+use ec200a_hal::net::netmgr::{self, Endpoint, Error, Slot, Traffic};
 
 fn report(line: Line, err: Error) {
     line.s(match err {
@@ -23,7 +23,7 @@ fn endpoint(line: Line, ep: Endpoint) -> Line {
 }
 
 pub(super) async fn dump() {
-    let table = match rtu::firewall() {
+    let table = match netmgr::firewall() {
         Ok(t) => t,
         Err(e) => return report(Line::new().s("FW DUMP"), e),
     };
@@ -108,7 +108,7 @@ fn totals(label: &str, result: Result<Traffic, Error>) {
 }
 
 pub(super) async fn netstat() {
-    let stats = match rtu::netstat() {
+    let stats = match netmgr::netstat() {
         Ok(s) => s,
         Err(e) => return report(Line::new().s("NETSTAT"), e),
     };

@@ -51,8 +51,8 @@ mod diagnostics;
 mod framing;
 mod https;
 mod lan;
+mod netmgr;
 mod onchip;
-mod rtu;
 use ec200a_hal::net::{Error, sync};
 use ec200a_hal::os::{Semaphore, Task};
 use ec200a_hal::{download, port3};
@@ -977,8 +977,8 @@ async fn dispatch_line(st: &'static NetState, line: &[u8]) {
         b"NITZ" if arg.is_empty() => worker_line(st, JOB_NITZ, b"").await,
         b"PWR" if arg.is_empty() => worker_line(st, JOB_PWR, b"").await,
         b"EVENTS" if arg.is_empty() => diagnostics::events(st.registrations),
-        b"NETSTAT" if arg.is_empty() => rtu::netstat().await,
-        b"FW" if arg == b"DUMP" => rtu::dump().await,
+        b"NETSTAT" if arg.is_empty() => netmgr::netstat().await,
+        b"FW" if arg == b"DUMP" => netmgr::dump().await,
         b"SMS" if matches!(arg, b"WATCH" | b"WATCH OFF") => diagnostics::watch(arg == b"WATCH"),
         b"SMS" => worker_line(st, JOB_SMS, arg).await,
         b"NV" if matches!(arg, b"" | b"READ") => worker_line(st, JOB_NV, arg).await,

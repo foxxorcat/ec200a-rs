@@ -399,7 +399,7 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   `EVENTS` 查看计数与最近通知，`SMS WATCH` 只显示索引和存储。`SMS`、`SMS READ`、`SMS SEND`、`NV` 与 `NV READ` 由 32 KiB 栈的 `net_bg` 执行。
   [核] 实机重插卡后旧心跳仍保留上次拨号的 `online=1`，但最新 CID 1 通知是 0，AT 查询也确认已离线。当前代码由事件消费任务按 CID 1 的 0/1 刷新心跳，
   `STATUS` 在 `net_bg` 查实时 SIM、驻网和 #126 IPv4 状态。未激活时 IP 与 DNS 显示 0.0.0.0，查询失败显示 `online=? pdp_err=`。心跳只反映最后采样或通知，无公网探测及自动重拨。
-  [核] [RTU 观测](rtu_fw_abi.md) 由 shell 显式触发，`NETSTAT` 与 `FW DUMP` 只读。启动不采表、不改规则或 NAT。
+  [核] [网络统计与防火墙快照](net_firewall_abi.md) 由 shell 显式触发，`NETSTAT` 与 `FW DUMP` 只读。启动不采表、不改规则或 NAT。
   [未] 更新后的状态显示、新命令输出及与受控流量的相关性待真机核对。
   所有 socket 都是非阻塞的，阻塞等待统一由 20 ms `lwip_select` 分片（持 `ec200a_hal::os::Mutex` 全局 lwIP 锁）实现，
   因此同一时刻同步线程与异步任务可以各持 fd 共存。

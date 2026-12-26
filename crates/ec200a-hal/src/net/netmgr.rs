@@ -1,9 +1,9 @@
 //! Explicit, passive BETA0905 observations. No AT, lwIP calls, pointer chasing,
 //! IRQ masking, or writes to OSLO. Equal samples are not a transactional snapshot.
-//! See docs/rtu_fw_abi.md for counter scope, exclusions and matching semantics.
+//! See docs/net_firewall_abi.md for counter scope, exclusions and matching semantics.
 
 use core::net::Ipv4Addr;
-use ec200a_sys::addr::rtu as abi;
+use ec200a_sys::addr::netmgr as abi;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Error {
@@ -75,7 +75,7 @@ impl RuleWords {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub struct Firewall {
+pub struct FirewallSnapshot {
     /// Raw gate, not a confirmed rule count.
     pub gate: u32,
     pub mode: u32,
@@ -84,7 +84,7 @@ pub struct Firewall {
 }
 
 #[inline(never)]
-fn sample_table(out: &mut Firewall) {
+fn sample_table(out: &mut FirewallSnapshot) {
     out.gate = word(abi::CONTROL);
     out.mode = word(abi::CONTROL + 4);
     out.l2_active = word(abi::CONTROL + 8);
@@ -98,9 +98,9 @@ fn sample_table(out: &mut Firewall) {
 /// Refuse to print a known-torn table. Even two equal reads cannot exclude
 /// an OSLO writer paused after clearing the table. Never use this for restore.
 #[inline(never)]
-pub fn firewall() -> Result<Firewall, Error> {
+pub fn firewall() -> Result<FirewallSnapshot, Error> {
     check_firmware()?;
-    const EMPTY: Firewall = Firewall {
+    const EMPTY: FirewallSnapshot = FirewallSnapshot {
         gate: 0,
         mode: 0,
         l2_active: 0,
