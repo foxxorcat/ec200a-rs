@@ -3,6 +3,7 @@
 /dist/
 /vendor/
 /tools/scratch/
+/tools/swdconsole/temp/
 
 # ---- binaries / packages / databases --------------------------------------
 *.zip

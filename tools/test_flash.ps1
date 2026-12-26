@@ -7,8 +7,40 @@ $tokens = $errors = $null
 $ast = [System.Management.Automation.Language.Parser]::ParseFile($flash, [ref] $tokens, [ref] $errors)
 if ($errors.Count) { throw $errors[0] }
 foreach ($fn in $ast.FindAll({param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst]}, $false)) {
-    if ($fn.Name -in 'Get-FlashInventory','Get-SingleTarget') { . ([scriptblock]::Create($fn.Extent.Text)) }
+    if ($fn.Name -in 'Get-FlashInventory','Get-SingleTarget','Initialize-FlashStage','Get-FlashFailure') {
+        . ([scriptblock]::Create($fn.Extent.Text))
+    }
 }
+
+$warning = 'Dircetory have not written permission: example.'
+if ((Get-FlashFailure $warning) -notlike 'TIM output redirected*' -or
+    -not (Get-FlashFailure 'Error: Images TIMH and OBMI overlap in flash') -or
+    (Get-FlashFailure 'GenerateTim  Successfully.....') -or
+    (Get-FlashFailure 'InitializeBL successfully....')) { throw 'Incorrect SWDConsole output classification' }
+
+# Exercise only file operations on synthetic names, never run an executable.
+$root = Join-Path ([IO.Path]::GetTempPath()) ('ec200a-stage-test-' + [guid]::NewGuid().ToString('N'))
+$null = New-Item -ItemType Directory -Path $root
+$probe = Join-Path $root 'marvellswd_testfile'
+$blf = Join-Path $root 'synthetic.blf'
+$Bundled = Join-Path $root 'fixture.exe'
+$EngineHash = 'wrong'
+$copy = Join-Path $root 'SWDConsole.exe'
+try {
+    [IO.File]::WriteAllText($probe, 'keep')
+    try { $null = Initialize-FlashStage 'external.exe' $blf $root; throw 'Probe collision accepted' }
+    catch [IO.IOException] { }
+    if ([IO.File]::ReadAllText($probe) -ne 'keep') { throw 'Probe overwritten' }
+    [IO.File]::Delete($probe)
+    if ((Initialize-FlashStage 'external.exe' $blf $root) -ne 'external.exe') { throw 'External engine relocated' }
+    [IO.File]::WriteAllText($Bundled, 'fixture')
+    try { $null = Initialize-FlashStage $Bundled $blf $root; throw 'Invalid engine accepted' }
+    catch { if ($_.Exception.Message -ne 'Staged SWDConsole hash mismatch') { throw } }
+} finally {
+    foreach ($path in $probe,$copy,$Bundled) { [IO.File]::Delete($path) }
+    [IO.Directory]::Delete($root)
+}
+Write-Host 'PASS TIM redirect, overlap, probe collision, external path and staged hash checks'
 
 $parent = @{ PNPDeviceID = 'USB\VID_2C7C&PID_6005\A'; Name = 'USB Composite Device' }
 $repl = @{ PNPDeviceID = 'USB\VID_2C7C&PID_6005&MI_20\A'; Name = 'REPL (COM120)' }
@@ -48,6 +80,11 @@ foreach ($app in 'bringup','embassy_demo','os_demo','net_demo','periph_demo') {
         -not ($log -match 'FS_U .*CALW') -or -not ($log -match 'Command: .* -f .* -n 1 -t 180$') -or
         -not ($log -match "DRY RUN PASS app=$app")) { throw ($log -join [Environment]::NewLine) }
     $path = ($log -match '^BLF: ')[0].Substring(5)
-    if (Test-Path -LiteralPath $path) { throw "Unclean staging: $path" }
-    Write-Host "PASS $app hashes, layout, erase plan, command and cleanup"
+    $stage = [IO.FileInfo]::new($path).Directory.Parent.Parent.FullName
+    $copy = Join-Path $stage 'SWDConsole.exe'
+    $expected = 'Command: "{0}" -f "{1}" -n 1 -t 180' -f $copy,$path
+    if (-not ($log -match '^BLF directory probe OK') -or $log -notcontains "Staged SWDConsole SHA256 OK: $copy" -or
+        $log -notcontains $expected) { throw ($log -join [Environment]::NewLine) }
+    if (Test-Path -LiteralPath $stage) { throw "Unclean staging: $stage" }
+    Write-Host "PASS $app hashes, layout, erase plan, probe, isolated command and cleanup"
 }

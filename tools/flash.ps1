@@ -44,6 +44,34 @@ function Resolve-FlashEngine {
     return $file.FullName
 }
 
+function Initialize-FlashStage([string] $Engine, [string] $Blf, [string] $Stage) {
+    # 4.9.1.3 may delete an existing probe. Only create a new file in the
+    # verified extraction tree, never truncate or delete a pre-existing one.
+    $probe = Join-Path ([IO.Path]::GetDirectoryName($Blf)) 'marvellswd_testfile'
+    $stream = [IO.File]::Open($probe, 'CreateNew', 'ReadWrite', 'None')
+    try { $stream.Flush() } finally { $stream.Dispose() }
+    [IO.File]::Delete($probe)
+    Write-Host "BLF directory probe OK ($($probe.Length) characters)"
+
+    # Temp files follow the executable, regardless of WorkingDirectory.
+    # Keep external installations with their own DLLs and configuration.
+    if ($Engine -ne $Bundled) { return $Engine }
+    $copy = Join-Path $Stage 'SWDConsole.exe'
+    [IO.File]::Copy($Engine, $copy, $false)
+    if ((Get-FileHash -LiteralPath $copy -Algorithm SHA256).Hash -ne $EngineHash) {
+        throw 'Staged SWDConsole hash mismatch'
+    }
+    Write-Host "Staged SWDConsole SHA256 OK: $copy"
+    return $copy
+}
+
+function Get-FlashFailure([string] $Line) {
+    if ($Line -match 'Dircetory have not written permission') {
+        return "TIM output redirected, original TIMH may overlap OBMI. $Line"
+    }
+    if ($Line -match 'failed|timeout|invalid parameters|error:') { return $Line }
+}
+
 # Keep inventory parsing independent of device I/O. Group physical parents, not
 # COM interfaces. Include every WTPTP ID in the local Quectel WinUSB INF.
 function Get-FlashInventory([object[]] $Devices) {
@@ -127,7 +155,8 @@ function Invoke-FlashDownload([string] $Engine, [string] $Blf, [string] $Stage) 
                 if ($null -eq $line) { $reads[$i] = $null; continue }
                 $reads[$i] = $streams[$i].ReadLineAsync()
                 Write-Host $line
-                if ($line -match 'failed|timeout|invalid parameters|error:') { $failure = $line }
+                # Preserve the first failure even if ReadBLF emits a generic error next.
+                if (-not $failure) { $failure = Get-FlashFailure $line }
                 if ($line -match 'InitializeBL successfully') { $initialized = $true }
                 if ($line -match 'Download Completed successfully') { $completed = $true }
                 if (-not $SkipBoot -and $initialized -and -not $sent -and -not $failure -and
@@ -154,8 +183,9 @@ function Invoke-FlashDownload([string] $Engine, [string] $Blf, [string] $Stage) 
             }
             if (-not $warned -and $watch.Elapsed.TotalSeconds -gt $TimeoutSec + 10) {
                 $warned = $true
-                $failure = 'Vendor timeout exceeded. Do not interrupt an active burn. Waiting for engine exit.'
-                Write-Warning $failure
+                $message = 'Vendor timeout exceeded. Do not interrupt an active burn. Waiting for engine exit.'
+                if (-not $failure) { $failure = $message }
+                Write-Warning $message
             }
             Start-Sleep -Milliseconds 10
         }
@@ -234,6 +264,7 @@ try {
     $files = @(Get-ChildItem -LiteralPath $stage -Recurse -File -Filter '*.blf')
     if ($files.Count -ne 1) { throw 'Expected one BLF' }
     $blf = $files[0].FullName
+    $engine = Initialize-FlashStage $engine $blf $stage
     Write-Host ('Command: "{0}" -f "{1}" -n 1 -t {2}' -f $engine, $blf, $TimeoutSec)
     if ($DryRun) {
         Write-Host "DRY RUN PASS app=$App (offline only)"

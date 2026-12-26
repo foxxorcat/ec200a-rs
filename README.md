@@ -116,7 +116,7 @@ python -B tools/test_pull_ramdump.py
 python -B tools/test_ramdump.py
 ```
 
-`-DryRun` 只做离线预检。**去掉它将启动真实下载引擎**，存在引导区、文件系统及校准数据被改写的风险。`-App` 只选包。内置 SWDConsole 4.9.1.3 首次接板验收在准备原厂 BLF 时报告 TIMH 与 OBMI 重叠，未发送 BOOT。问题解决前请勿重复实刷，详见[工具链 §1.4](docs/dev_debug_toolchain.md)。GDB 测试使用 `net_demo`、`periph_demo` 的 ELF 和两份真机 ASSERT 节选。日志回放、工具依赖和原厂 Dump 的 NV 风险见同一文档。
+`-DryRun` 只做离线预检，含 BLF 目录探针、内置引擎隔离副本及哈希校验。**去掉它将启动真实下载引擎**，存在引导区、文件系统及校准数据被改写的风险。`-App` 只选包。内置 SWDConsole 4.9.1.3 首次接板时将生成的 TIM 写到另一目录，后续按原文件长度判 TIMH 与 OBMI 重叠，未发送 BOOT。厂商准备阶段仍待复验，请勿重复实刷，详见[工具链 §1.4](docs/dev_debug_toolchain.md)。GDB 测试使用 `net_demo`、`periph_demo` 的 ELF 和两份真机 ASSERT 节选。只读查询的实际返回、原厂主动断言入口及 NV 风险见同一文档 §4.3。
 
 已有 BETA0905 原厂 Dump 可用 `python -B tools/crash_gdb.py --ramdump tools/scratch/capture` 离线回放 ThreadX 任务。`test_pull_ramdump.py` 只使用内存模拟串口。实际接收器 `pull_ramdump.py` 会打开已枚举的 `2C7C:6000`，用法和数据保密要求见[工具链 §4.3.4](docs/dev_debug_toolchain.md)。
 
