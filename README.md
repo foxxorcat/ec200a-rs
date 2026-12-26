@@ -156,13 +156,14 @@ tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 
                       pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）
 docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md / pinout_periph.md /
                       cellular_abi.md / tls_abi.md / oslo_capabilities.md / qpy_onchip_abi.md / net_firewall_abi.md /
-                      oslo_exports.md / oslo_exports.csv / ql_symbols.csv
+                      dev_debug_toolchain.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
 vendor/               BETA0001 布局参考包 + BETA0002 源包（gitignore，本地必备）
 dist/                 构建产物（gitignore）
 ```
 
 ## 文档
 
+* [开发与调试工具链](docs/dev_debug_toolchain.md) — SWDConsole 下载流程与分区擦写边界、JTAG 和 CP14 证据、ThreadX 线程枚举及 GDB 快照回放。
 * [OSLO 能力与封装路线](docs/oslo_capabilities.md) — BETA0905 的 475 项导出、HAL 接入基线、IPv4 转发与防火墙、
   PHY、TLS、外设、内存及升级边界，按证据等级标注已核实的实现和待验证项。
 
