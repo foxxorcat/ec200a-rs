@@ -2048,6 +2048,7 @@ def checks_net_demo(img, ck):
     # Reject indirect startup paths through outlined helpers as well. Check
     # all incoming direct and tail calls for the worker and both AT paths.
     allowed = {'6onchip6usbnet': ('net_bg_worker',),
+               '10run_status': ('net_bg_worker',),
                '6usbnet3set': ('6onchip6usbnet',), '6usbnet5query': ('6onchip6usbnet',),
                '6usbnet4send': ('6usbnet3set', '6usbnet5query'),
                'ql_atcmd_send_sync': ('6usbnet4send',),
@@ -2062,7 +2063,12 @@ def checks_net_demo(img, ck):
     commands = (b'AT+QCFG="usbnet"', b'AT+QCFG="usbnet",1', b'AT+QCFG="usbnet",3',
                 b'AT+QNETDEVCTL?', b'AT+QNETDEVCTL=1,1,1', b'AT+QNETDEVCTL=0,1,1')
     missing.extend(c for c in commands if c + b'\r\n\0' not in raw)
-    ck.check(not missing and not boot, 'N13 蜂窝、电源与 RTC 只读查询，USBNET 指令与启动边界',
+    status = img.find_code('net_demo', '10run_status')
+    live = cnames(full(status)) if status else set()
+    if (not has(cnames(bg), '10run_status') or b'online=? pdp_err=' not in raw
+            or not all(has(live, k) for k in ('Modem10sim_status', 'Modem14network_status', 'Modem15query_data_call'))):
+        missing.append('STATUS on net_bg with live SIM, registration and PDP')
+    ck.check(not missing and not boot, 'N13 蜂窝、电源、RTC 与 STATUS 实时 PDP 查询，USBNET 指令与启动边界',
              'missing=%s boot=%s' % (missing, boot))
 
     # Registration is single-slot. Check the actual callback literal loaded
@@ -2144,15 +2150,84 @@ def checks_net_demo(img, ck):
               'ql_stop_data_call': ('net_bg_worker', 'Modem14stop_data_call'),
               'Modem14stop_data_call': ('net_bg_worker',)}
     unexpected = [k for k in ('ql_sms_delete_msg', 'quectel_nv_fat_delete_file') if k in syms]
+    rtu_callers = []
     for caller, (_, size, ty) in syms.items():
         if ty not in 'tT' or not size or 'Thunk' in caller:
             continue
         for callee in cnames(full(caller)):
+            if '10ec200a_hal3net3rtu' in callee and '10ec200a_hal3net3rtu' not in caller:
+                if caller != disp or not callee.endswith(('3rtu8firewall', '3rtu7netstat')):
+                    rtu_callers.append((caller, callee))
             for sub, allowed in owners.items():
                 if sub in callee and not any(owner in caller for owner in allowed):
                     unexpected.append((caller, sub))
     ck.check(not missing and not unexpected, 'N15 短信、NV 写入与停拨限后台命令，无删除入口',
              'missing=%s unexpected=%s' % (sorted(missing), unexpected))
+
+    # N16: check the compiled BETA0905 probe table, explicit entry points,
+    # foreign read primitive and the bounded table walk. Stores to the Rust
+    # snapshot/stack are expected. Audit the sole unsafe boundary separately.
+    problems = rtu_callers
+    prefix = '10ec200a_hal3net3rtu'
+    rtu = {n for n in a2n.values() if prefix in n and 'Thunk' not in n}
+    guard, load, table, dump, stats = [img.find_code(prefix, part) for part in
+        ('14check_firmware', '4word', '12sample_table', '8firewall', '7netstat')]
+    if not all((guard, load, table, dump, stats, disp)):
+        problems.append('missing RTU symbols')
+    else:
+        probes = [(RESOLVER_SLOT, RESOLVER_EXPECT), (0x0664447C, 0xF04F0005),
+                  (0x066444C8, 0x06B52138), (0x066444D0, 0x06ED1F28),
+                  (0x0658B588, 0x06CC5D8C), (0x0658BB04, 0x06CC5EB0), (0x065873A8, 0x06CB74E8),
+                  (0x066226B8, 0x06D7A460), (0x06B3475C, 0x06D7A3B8),
+                  (0x06B34768, 0x06D7A408), (0x06B343A0, 0x06D7A458)]
+        expected = b''.join(struct.pack('<II', *item) for item in probes)
+
+        def literals(n):
+            return set(img.ldr_values(img.ldr_literals(full(n))))
+
+        def limits(n):
+            return {v for _, _, v in Image.cmp_imms(full(n))}
+
+        if (expected not in rodata or BASE + raw.find(expected) not in literals(guard)
+                or len(expected) not in limits(guard) or load not in callees(guard)):
+            problems.append('fingerprint')
+        if [(i.mnem, i.op) for i in full(load) if i.mnem not in ('push', 'pop', 'mov', 'bx')] != [
+                ('ldr', 'r0, [r0]')]:
+            problems.append('foreign read')
+        if (not {0x06B52138, 0x06ED1F28} <= literals(table) or not {28, 448} <= limits(table)
+                or callees(dump).count(table) < 2 or load not in callees(table)):
+            problems.append('table bounds or resampling')
+        # LLVM derives ETH from USB+0x124 and the other two driver blocks
+        # from USB_STATS. Verify the slot stride, names and input pointers too.
+        constants = [int(i.op.split('#')[-1], 0) for i in full(stats)
+                     if i.mnem in ('movw', 'add') and '#' in i.op]
+        if (not {0x06CC5D8C, 0x06CB74E8, 0x06D7A3B8} <= literals(stats)
+                or not {0x6370, 0x7465, 0x776E, 0x95D9, 0xD319, 0x50, 0xA0} <= set(constants)
+                or constants.count(0x124) < 2 or 32 * 28 not in limits(stats)):
+            problems.append('netif identity, stride or counter base')
+        for entry in (dump, stats):
+            if callees(entry)[:1] != [guard] or entry not in callees(disp):
+                problems.append(('unguarded or unreachable', entry))
+        for name in rtu:
+            ins = full(name)
+            if Image.call_targets(ins) - a2n.keys():
+                problems.append((name, 'unknown call'))
+            for i in ins:
+                if i.mnem.startswith(('blx', 'cps')) or (i.mnem == 'bx' and i.op != 'lr'):
+                    problems.append((name, i.mnem))
+            for target in callees(name):
+                if target not in rtu and target != 'memcmp' and not target.startswith(('__aeabi_memcpy', '__aeabi_memclr')):
+                    problems.append((name, target))
+    source = (ROOT / 'crates/ec200a-hal/src/net/rtu.rs').read_text(encoding='utf-8')
+    code = re.sub(r'//.*', '', source)
+    if len(re.findall(r'\bunsafe\b', code)) != 1 or not re.search(
+            r'unsafe\s*\{\s*core::ptr::read_volatile\(address as \*const u32\)\s*\}', code):
+        problems.append('review foreign access')
+    if (any(s in raw.upper() for s in (b'AT*LWIPCTRL', b'FW BLOCK', b'FW ALLOW_ONLY', b'FW RESTORE'))
+            or any(s not in raw for s in (b'NETSTAT FW DUMP', b'FW END rows=16', b'WAN aggregate', b' raw='))):
+        problems.append('command surface')
+    ck.check(not problems, 'N16 RTU 仅显式只读，BETA0905 指纹、16×28 B 双采样及流量计数',
+             'problems=%s' % problems)
 
 
 # ===========================================================================

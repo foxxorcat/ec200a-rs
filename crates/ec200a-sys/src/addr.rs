@@ -61,6 +61,35 @@ pub const HANDOFF_R0_EXPECT: u32 = 0x06B5_1BBC;
 pub const RESOLVER_SLOT_ADDR: usize = 0x06BF_2F84;
 pub const RESOLVER_EXPECT: u32 = 0x06AC_B071;
 
+/// BETA0905 internal data only. See docs/rtu_fw_abi.md for the corresponding
+/// p2 literals, p5 driver statistics pointers and the limits of these counters.
+pub mod rtu {
+    pub const FIREWALL: usize = 0x06ED_1F28;
+    pub const CONTROL: usize = 0x06B5_2138;
+    pub const USB: usize = 0x06CC_5D8C;
+    pub const ETH: usize = 0x06CC_5EB0;
+    pub const WAN: usize = 0x06CB_74E8;
+    pub const STRIDE: usize = 0x124;
+    pub const USB_STATS: usize = 0x06D7_A3B8;
+    pub const ETH_STATS: usize = 0x06D7_A408;
+    pub const WAN_STATS: usize = 0x06D7_A458;
+    pub const LAN_INPUT: u32 = 0x95D9;
+    pub const WAN_INPUT: u32 = 0xD319;
+    pub const PROBES: [(usize, u32); 11] = [
+        (super::RESOLVER_SLOT_ADDR, super::RESOLVER_EXPECT),
+        (0x0664_447C, 0xF04F_0005),
+        (0x0664_44C8, CONTROL as u32),
+        (0x0664_44D0, FIREWALL as u32),
+        (0x0658_B588, USB as u32),
+        (0x0658_BB04, ETH as u32),
+        (0x0658_73A8, WAN as u32),
+        (0x0662_26B8, WAN_STATS as u32 + 8),
+        (0x06B3_475C, USB_STATS as u32),
+        (0x06B3_4768, ETH_STATS as u32),
+        (0x06B3_43A0, WAN_STATS as u32),
+    ];
+}
+
 // ---------------------------------------------------------------------------
 // OSLO firmware functions (Thumb entry = instruction address | 1; ARM = even)
 // ---------------------------------------------------------------------------

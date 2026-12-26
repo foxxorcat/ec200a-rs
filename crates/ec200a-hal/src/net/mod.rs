@@ -31,6 +31,7 @@ mod error;
 /// Single-owner, fixed-size PDP, registration, SIM and SMS event stream.
 pub mod events;
 mod lwip;
+pub mod rtu;
 /// SMSC, CPMS and explicit per-message operations in task context.
 pub mod sms;
 pub mod sync;

@@ -24,7 +24,7 @@
 //!   `HTTP/1.0 GET /` → first response line, 15 s timeout), `HTTPS [host]`
 //!   and HTTPS_ASYNC (TLS 1.2 verified), explicitly unverified HTTPS_INSECURE,
 //!   LISTEN (loopback), LISTEN LAN (single wildcard connection), CELL, NITZ,
-//!   PWR, USBNET, EVENTS, SMS, NV, DIAL and BOOT.
+//!   PWR, USBNET, EVENTS, SMS, NV, NETSTAT, FW DUMP, DIAL and BOOT.
 //! * [`net_bg_worker`] — persistent ThreadX thread executing blocking jobs
 //!   (DNS, TLS, loopback, dial and modem/AT diagnostics) through a
 //!   lock-free job slot (`IDLE → PENDING → BUSY → DONE → IDLE`); the shell
@@ -42,13 +42,17 @@ use core::net::{Ipv4Addr, SocketAddrV4};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
 
 use ec200a_hal::net::async_io::{self, AsyncTcpStream};
-use ec200a_hal::net::cellular::{IP_VERSION_IPV4, Identifier, Modem, NetworkStatus};
+use ec200a_hal::net::cellular::{
+    IP_VERSION_BOTH, IP_VERSION_IPV4, Identifier, Modem, NetworkStatus,
+};
 use ec200a_hal::net::embedded_io::Write as _;
 use ec200a_hal::net::embedded_io_async::Write as _;
 mod diagnostics;
+mod framing;
 mod https;
 mod lan;
 mod onchip;
+mod rtu;
 use ec200a_hal::net::{Error, sync};
 use ec200a_hal::os::{Semaphore, Task};
 use ec200a_hal::{download, port3};
@@ -56,14 +60,13 @@ use ec200a_hal::{peripherals::Peripherals, pm::Pm, rtc::Rtc};
 use ec200a_rt::embassy;
 use ec200a_sys::diag;
 use embassy_time::{Duration, Timer, with_timeout};
+use framing::{CMD_MAX, Framer};
 
 // ===========================================================================
 // Limits
 // ===========================================================================
 
 const QUEST_HOST_DEFAULT: &[u8] = b"example.com";
-// A complete UTF-8 SMS command fits. DNS names still pass is_host_ok (63 bytes).
-const CMD_MAX: usize = 256;
 const RESULT_MAX: usize = 576; // header + 512 hex digits for SMS READ
 const RESP_MAX: usize = 224;
 const REQ_MAX: usize = 160;
@@ -92,7 +95,8 @@ const JOB_PWR: u8 = 10;
 const JOB_USBNET: u8 = 11;
 const JOB_SMS: u8 = 12;
 const JOB_NV: u8 = 13;
-const COMMANDS: &str = "PING STATUS INFO CELL NITZ PWR USBNET [MODE 1|3|OPEN|CLOSE] DNS SYNC ASYNC HTTPS HTTPS_ASYNC HTTPS_INSECURE [host] LISTEN [LAN [port]] DIAL BOOT EVENTS SMS [READ|SEND|WATCH] NV [READ]";
+const JOB_STATUS: u8 = 14;
+const COMMANDS: &str = "PING STATUS INFO CELL NITZ PWR USBNET [MODE 1|3|OPEN|CLOSE] DNS SYNC ASYNC HTTPS HTTPS_ASYNC HTTPS_INSECURE [host] LISTEN [LAN [port]] DIAL BOOT EVENTS SMS [READ|SEND|WATCH] NV [READ] NETSTAT FW DUMP";
 
 // ===========================================================================
 // Line builder (no-alloc output on port 3)
@@ -436,8 +440,9 @@ pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
 
         match kind {
             JOB_INFO | JOB_HTTPS | JOB_HTTPS_ASYNC | JOB_HTTPS_INSECURE | JOB_LISTEN | JOB_CELL
-            | JOB_NITZ | JOB_PWR | JOB_USBNET | JOB_NV => {
+            | JOB_NITZ | JOB_PWR | JOB_USBNET | JOB_NV | JOB_STATUS => {
                 let info = match kind {
+                    JOB_STATUS => run_status(st, &modem),
                     JOB_INFO => run_info(&modem),
                     JOB_HTTPS => https::run_https(st, host, https::Mode::Verified),
                     JOB_HTTPS_ASYNC => https::run_https(st, host, https::Mode::Async),
@@ -595,46 +600,49 @@ fn pick_host(arg: &[u8]) -> Result<&[u8], ()> {
     if is_host_ok(host) { Ok(host) } else { Err(()) }
 }
 
-fn cmd_status(st: &'static NetState) {
+#[inline(never)]
+fn run_status(st: &NetState, modem: &Modem) -> Line {
     let mut line = Line::new().s("net status: ");
-    match Modem::new(1) {
-        Ok(modem) => {
-            match modem.sim_status() {
-                Ok(s) => line = line.s("sim=").u(s.code()),
-                Err(e) => line = line.s("sim_err=").i(e.code()),
-            }
-            match modem.network_status() {
-                Ok(n) => {
-                    line = line
-                        .s(" reg_a=")
-                        .u(n.reg_a() as u32)
-                        .s(" reg_b=")
-                        .u(n.reg_b() as u32)
-                        .s(" reg=")
-                        .u(n.is_registered() as u32);
-                }
-                Err(e) => line = line.s(" net_err=").i(e.code()),
-            }
-        }
-        Err(e) => line = line.s("modem_err=").i(e.code()),
+    match modem.sim_status() {
+        Ok(s) => line = line.s("sim=").u(s.code()),
+        Err(e) => line = line.s("sim_err=").i(e.code()),
     }
-    line = line
-        .s(" online=")
-        .u(st.online.load(Ordering::Acquire) as u32)
-        .s(" ip=")
-        .ip(ip_from_atom(st.ip.load(Ordering::Relaxed)))
-        .s(" dns1=")
-        .ip(ip_from_atom(st.dns1.load(Ordering::Relaxed)))
-        .s(" dns2=")
-        .ip(ip_from_atom(st.dns2.load(Ordering::Relaxed)))
-        .s(" dns_n=")
+    match modem.network_status() {
+        Ok(n) => {
+            line = line
+                .s(" reg_a=")
+                .u(n.reg_a() as u32)
+                .s(" reg_b=")
+                .u(n.reg_b() as u32)
+                .s(" reg=")
+                .u(n.is_registered() as u32);
+        }
+        Err(e) => line = line.s(" net_err=").i(e.code()),
+    }
+    // The DIAL result is historical. Sample the current PDP on net_bg and
+    // never show the previous lease as current after a disconnect.
+    line = match modem.query_data_call(IP_VERSION_BOTH) {
+        Ok(info) => {
+            let active = info.is_active();
+            st.online.store(active, Ordering::Release);
+            let address = |ip| if active { ip } else { Ipv4Addr::UNSPECIFIED };
+            line.s(" online=")
+                .u(active as u32)
+                .s(" ip=")
+                .ip(address(info.ipv4()))
+                .s(" dns1=")
+                .ip(address(info.dns1()))
+                .s(" dns2=")
+                .ip(address(info.dns2()))
+        }
+        Err(e) => line.s(" online=? pdp_err=").i(e.code()),
+    };
+    line.s(" dns_n=")
         .u(st.dns_cnt.load(Ordering::Relaxed))
         .s(" sync_n=")
         .u(st.sync_cnt.load(Ordering::Relaxed))
         .s(" async_n=")
         .u(st.async_cnt.load(Ordering::Relaxed))
-        .s("\r\n");
-    line.send();
 }
 
 async fn worker_line(st: &'static NetState, kind: u8, args: &[u8]) {
@@ -927,11 +935,6 @@ async fn heartbeat_task() {
     }
 }
 
-#[inline]
-fn is_bare_token(c: &[u8]) -> bool {
-    c == b"PING" || c == b"BOOT" || c == b"STATUS"
-}
-
 async fn dispatch_line(st: &'static NetState, line: &[u8]) {
     // Trim ASCII spaces/tabs/CR at both ends.
     let mut l = line;
@@ -968,12 +971,14 @@ async fn dispatch_line(st: &'static NetState, line: &[u8]) {
     };
     match cmd {
         b"PING" => Line::new().s("PONG\r\n").send(),
-        b"STATUS" => cmd_status(st),
+        b"STATUS" if arg.is_empty() => worker_line(st, JOB_STATUS, b"").await,
         b"INFO" if arg.is_empty() => worker_line(st, JOB_INFO, b"").await,
         b"CELL" if arg.is_empty() => worker_line(st, JOB_CELL, b"").await,
         b"NITZ" if arg.is_empty() => worker_line(st, JOB_NITZ, b"").await,
         b"PWR" if arg.is_empty() => worker_line(st, JOB_PWR, b"").await,
         b"EVENTS" if arg.is_empty() => diagnostics::events(st.registrations),
+        b"NETSTAT" if arg.is_empty() => rtu::netstat().await,
+        b"FW" if arg == b"DUMP" => rtu::dump().await,
         b"SMS" if matches!(arg, b"WATCH" | b"WATCH OFF") => diagnostics::watch(arg == b"WATCH"),
         b"SMS" => worker_line(st, JOB_SMS, arg).await,
         b"NV" if matches!(arg, b"" | b"READ") => worker_line(st, JOB_NV, arg).await,
@@ -1047,70 +1052,38 @@ async fn dispatch_line(st: &'static NetState, line: &[u8]) {
 #[embassy_executor::task]
 async fn shell_task() {
     let st = state();
-    let mut cmd = [0u8; CMD_MAX];
-    let mut n = 0usize;
-    let mut tmp = [0u8; 32];
-    let mut discard = false;
+    let mut framer = Framer::new();
     loop {
         Timer::after_millis(10).await;
-        let mut rounds = 0u32;
-        while rounds < 8 {
+        for _ in 0..8 {
             let avail = unsafe { port3::rx_len() };
             if avail <= 0 {
                 break;
             }
-            let want = if avail > 32 { 32usize } else { avail as usize };
+            let mut tmp = [0u8; 32];
+            let want = tmp.len().min(avail as usize);
             let got = unsafe { port3::read(&mut tmp[..want]) };
             if got <= 0 {
                 break;
             }
-            let mut i = 0usize;
-            while i < got as usize {
-                let b = tmp[i];
-                i += 1;
-                if discard {
-                    if b == b'\r' || b == b'\n' {
-                        discard = false;
-                    }
-                    continue;
-                }
-                if b == b'\r' || b == b'\n' {
-                    if n > 0 {
-                        let mut lbuf = [0u8; CMD_MAX];
-                        lbuf[..n].copy_from_slice(&cmd[..n]);
-                        let ll = n;
-                        n = 0;
-                        dispatch_line(st, &lbuf[..ll]).await;
-                    }
-                    continue;
-                }
-                // Never turn a malformed/truncated line into a valid USB
-                // mutation by silently splicing or executing its suffix.
-                if (b < 0x20 && b != b'\t') || b == 0x7f {
-                    n = 0;
-                    discard = true;
-                    continue;
-                }
-                if n < cmd.len() {
-                    cmd[n] = b;
-                    n += 1;
-                }
-                if is_bare_token(&cmd[..n]) {
-                    // A suffix of the same input burst must never become an
-                    // independent SMS SEND or NV command.
-                    discard = i < got as usize || unsafe { port3::rx_len() } > 0;
-                    let mut lbuf = [0u8; CMD_MAX];
-                    lbuf[..n].copy_from_slice(&cmd[..n]);
-                    let ll = n;
-                    n = 0;
-                    dispatch_line(st, &lbuf[..ll]).await;
-                } else if n == cmd.len() {
-                    n = 0;
-                    discard = true;
-                    Line::new().s("ERR command too long\r\n").send();
+            if got as usize > want {
+                framer.reject();
+                Line::new().s("ERR RX length\r\n").send();
+                break;
+            }
+            for &b in &tmp[..got as usize] {
+                match framer.feed(b) {
+                    Ok(Some(line)) => dispatch_line(st, line).await,
+                    Ok(None) => (),
+                    Err(()) => Line::new().s("ERR malformed or long command\r\n").send(),
                 }
             }
-            rounds += 1;
+            if unsafe { port3::rx_len() } == 0 {
+                if let Some(line) = framer.bare() {
+                    dispatch_line(st, line).await;
+                }
+                break;
+            }
         }
     }
 }

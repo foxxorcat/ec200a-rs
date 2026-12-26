@@ -221,7 +221,7 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 | `ql_datacall_get_apn` | `0x06AB608C` | `int ql_datacall_get_apn(int src, u32 idx, char *out, int sim_id)` | 0/-1；`src` 2=`AT+CGDCONT?` 读，3=缓存；`idx<2` | 反编译 `0x6AB608C`（varargs 是 `push {r0-r3}` 造成的伪影） **[核]** |
 | `ql_get_lwip_dns` | `0x06AB603C` | `int ql_get_lwip_dns(u32 sim_id, char *out64)` | 0/-1；`AT*NETDNS=%d` 应答拷入 `out`（字符串） | 反编译 `0x6AB603C` **[核]** |
 | `ql_set_lwip_dns` | `0x06AB6012` | `int ql_set_lwip_dns(u8 sim_id, u32 dns1, u32 dns2)` **[推]** | 0/-1；先调 `0x06602F1A(sim-1, dns1, dns2)`，再 `sub_6A89BA2(sim, dns1, dns2)` | 反编译 `0x6AB6012`：`if (MEMORY[0x6602F1A]((u8)(a1-1), a2, a3)) return -1; sub_6A89BA2(a1,a2,a3); return 0;`；APP 包装 `0x73902F4` 要求 `a2==0` 后传 `(sim, dns1, dns2)` **[推]** |
-| `ql_get_netif_data_speed` | `0x06AB613C` | `int ql_get_netif_data_speed(u32 *tx, u32 *rx)` **[推]** | 读 `0x6585BEC`/`0x6585BB0` 写入两指针 | 反编译 20 字节 **[推]** |
+| `ql_get_netif_data_speed` | `0x06AB613C` | `(u32 *rx, u32 *tx)`，上层返回值 [未] | [核] `0x06585BEC/0x06585BB0` 先写 RX、再写 TX，过期可清缓存 | 被动观测使用 [驱动计数器](rtu_fw_abi.md) |
 | `ql_get_soc_errno` | `0x06AD9C50` | `int ql_get_soc_errno(void)` | 返回 `*(u16*)0x6B521F0`（lwIP errno） | 反汇编 6 字节 **[核]** |
 
 补充说明（**[核]**）：
@@ -703,7 +703,9 @@ lwip_close(fd);
 
 * [核] [Events](../crates/ec200a-hal/src/net/events.rs) 在驻网前一次注册四个常驻槽。`ql_wan_start` 只注册 PDP 观察者，
   上电只发起一次 `ql_start_data_call`。失败后由用户手动 `DIAL` 停拨再激活，掉线事件不驱动重拨。
-  `STATUS` 的 IP、DNS、online 仍表示最近一次拨号结果，`EVENTS` 展示原始异步通知，二者可能不一致。
+  `STATUS` 由 `net_bg` 查 SIM、注册和 `query_data_call(IP_VERSION_BOTH)`。IPv4 状态字为 1 才输出分配地址与 DNS，
+  未激活时显示零地址。查询失败打印 `online=? pdp_err=`，不复用旧地址。心跳的 online 是最近成功采样、拨号结果或消费到的 CID 1 上下线通知，
+  可能因事件延迟、丢弃或未知状态滞后，不代表公网可达。`EVENTS` 保留原始异步通知。接口与驱动流量另见 [RTU 观测](rtu_fw_abi.md)。
 * [核] `net` 同步调用 `try_recv_event()`，加 `embassy` 后可以 `next_event().await`。应用只用一个消费任务，
   事件互斥区只拷贝一条记录和计数，Waker 的注册、替换、取消及唤醒遵循锁外调用约束。
   见 [回调所有权与数据布局](qpy_onchip_abi.md#44-三类回调的调度和所有权)。短信读发和 NV 命令由 `net_bg` 执行。

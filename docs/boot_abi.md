@@ -356,7 +356,7 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   `"DL magic set, reset to download"` 并切换出下载口。
 * 版本防呆：在 BETA0606 镜像上（同址 `[0x06BF2F84]=0x04000092`）不建任务、不复位，OSLO/AT 存活。
 * `tools/build.ps1` 五个应用的 `check.txt` 均通过，`bringup` 33/33，`embassy_demo` 42/42，
-  `os_demo` 36/36，`net_demo` 43/43，`periph_demo` 41/41。各自的 `verify.txt` 23/23 和
+  `os_demo` 36/36，`net_demo` 44/44，`periph_demo` 41/41。各自的 `verify.txt` 23/23 和
   `verify_orig_roundtrip.txt` 22/22 均通过。
 * `embassy_demo` **真机验证通过**（`96d69b2` 构建：raw 13,016 B / heap 1,296,880 B）：`Timer::after_secs(1)`
   1000 ms 节拍精准（`elapsed_ms` 落在 `1000n..1000n+5`）、每次心跳 `alloc::format!` 动态分配无泄漏、
@@ -380,11 +380,15 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   `heap_after` 在 1,578,080…1,578,816 B 范围内。见 [TLS 实测](tls_abi.md#52-实机验收和回归方法)。
   RNDIS 下 `LISTEN LAN` 接入 `peer=192.168.43.100:55572`，同期 `USBNET worktype=3 status=0`。
   [第四列](qpy_onchip_abi.md#2-usbnet端口与-pc-下游)反映 CID/PDP 绑定条件，不能单独判定本地入站链路。
+* [核] `8b0c1b6` 真机的 `EVENTS` 显示四类均注册成功，`rc=0,0,0,0 dropped=0`，已收到 `PDP cid=1 status=1` 和 LTE `rat=7` 注册事件。
+  `SMS` 就绪，`CPMS ME 5/180`。`SMS WATCH` 收到两次 `0x00001003 type=0 storage=1`，ME 零基索引依次为 5、6。GSM-7 与中文 UCS2 均提交成功，心跳持续。
+  `NV` 的 `A→B slot=B seq=2 crc32=0x818AE393` 回读一致。PC `192.168.43.100` 已通过 RNDIS 经模块访问 4G 公网。
+  [未] 短信最终送达、VoLTE 索引、SIM 热插拔和 NV 跨重启或掉电恢复仍需单独验证。
 * [核] 当前 `net_demo` 在驻网前安装四个常驻事件观察者，启动只尝试一次 PDP 激活，失败后等待手动 `DIAL`。
   接收回调只入队、锁外唤醒。上电不触发短信读发、NV 存取或 USB 共享开关。成功路径的串口顺序如下。
   `net demo: boot` → `net: sim status=<0..20>` →（每次尝试打印）`net: reg_a=<stat> reg_b=<stat> registered=<0/1>` →
   `net: registered` → `net: dial apn="..."` 或 `net: dial apn="" (empty -> network/default)` →
-  `net: dial ok ip=<v4> dns1=<v4> dns2=<v4>` → `net: shell ready (PING STATUS INFO … EVENTS SMS [READ|SEND|WATCH] NV [READ])`，
+  `net: dial ok ip=<v4> dns1=<v4> dns2=<v4>` → `net: shell ready (PING STATUS INFO … EVENTS SMS [READ|SEND|WATCH] NV [READ] NETSTAT FW DUMP)`，
   之后每秒 `net alive #<n> online=1 dns=<n> sync=<n> async=<n> reactor=<n>`。`net_reactor` 的
   ThreadX 优先级为 101（低于 `rust_main` 的 100），并在每轮 select 后睡眠 5 ms。命令：
   `PING`→`PONG`；`STATUS`→`net status: sim=.. reg_a=.. reg_b=.. reg=.. online=.. ip=.. dns1=.. dns2=.. dns_n=.. sync_n=.. async_n=..`；
@@ -393,6 +397,9 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   `ASYNC [host]`→`async <host> ip=<v4> ms=<n> resp="HTTP/1.0 200 OK"`（非阻塞 connect + async 槽/reactor，
   期间心跳不断）。`DIAL` 手动停拨再激活，`BOOT` 软进下载。
   `EVENTS` 查看计数与最近通知，`SMS WATCH` 只显示索引和存储。`SMS`、`SMS READ`、`SMS SEND`、`NV` 与 `NV READ` 由 32 KiB 栈的 `net_bg` 执行。
-  [未] 本批新命令尚待真机验证，详见 [分批验收](qpy_onchip_abi.md#73-建议排期)。
+  [核] 实机重插卡后旧心跳仍保留上次拨号的 `online=1`，但最新 CID 1 通知是 0，AT 查询也确认已离线。当前代码由事件消费任务按 CID 1 的 0/1 刷新心跳，
+  `STATUS` 在 `net_bg` 查实时 SIM、驻网和 #126 IPv4 状态。未激活时 IP 与 DNS 显示 0.0.0.0，查询失败显示 `online=? pdp_err=`。心跳只反映最后采样或通知，无公网探测及自动重拨。
+  [核] [RTU 观测](rtu_fw_abi.md) 由 shell 显式触发，`NETSTAT` 与 `FW DUMP` 只读。启动不采表、不改规则或 NAT。
+  [未] 更新后的状态显示、新命令输出及与受控流量的相关性待真机核对。
   所有 socket 都是非阻塞的，阻塞等待统一由 20 ms `lwip_select` 分片（持 `ec200a_hal::os::Mutex` 全局 lwIP 锁）实现，
   因此同一时刻同步线程与异步任务可以各持 fd 共存。

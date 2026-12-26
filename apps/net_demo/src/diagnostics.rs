@@ -27,6 +27,16 @@ pub(super) fn watch(enable: bool) {
 pub(super) async fn event_task(mut events: Events) {
     loop {
         let event = events.next_event().await;
+        // Only the consumer updates the heartbeat from events. The C callback
+        // still only enqueues and wakes. Unknown states and other CIDs do not
+        // describe the demo's CID 1. STATUS separately samples IPv4 on net_bg.
+        if let Event::Pdp {
+            cid: 1,
+            status: status @ (0 | 1),
+        } = event
+        {
+            super::state().online.store(status == 1, Ordering::Release);
+        }
         if matches!(event, Event::Sms { .. }) && WATCH.load(Ordering::Acquire) {
             print_event(event);
         }
