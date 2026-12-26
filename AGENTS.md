@@ -54,7 +54,7 @@ crates/ec200a-rt/           只依赖 ec200a-sys（严禁依赖 ec200a-hal）：
                             .bss 清零、版本防呆（0x06B51BBC / 0x06ACB071）、panic_handler、heap_region()、
                             critical-section（CPSR 保存/恢复）、可选 feature `embassy`（ThreadX 信号量唤醒的
                             raw Executor + 5 ms tick 时间驱动；信号量/时钟/睡眠由本 crate 直接调 ec200a-sys）、
-                            可选 feature `crash`（putz_uart0 trampoline + 0x07C7F200 fatal 黑匣子）
+                            可选 feature `crash`（post-format/ASSERT/异常 trampoline + 0x07C7F200 fatal 黑匣子）
 crates/ec200a-hal/          硬件/OS/网络抽象（只依赖 ec200a-sys；feature 默认全关，不拖累 bringup）：
                             port3 — USB port 3（TX 门控 0x06B32F54 + open/write/read）；
                             download — 软进下载（0x07C7F048=0x444B4E4F + cache flush + reset）；
@@ -92,7 +92,7 @@ apps/net_demo/              零分配 4G/lwIP 验证（ec200a_hal::net）：SIM 
                             （PING/STATUS/DNS/SYNC/ASYNC/DIAL/BOOT）；ASYNC 用 AsyncTcpStream
 apps/periph_demo/           零分配强类型/异步外设验证（Peripherals::take + reborrow；ec200a_hal 的
                             gpio/uart/spi/i2c/fs/pm）：port 3 shell（PING/GPIO/UART1/SPI0/I2C[ addr]/
-                            FS/FS_KEEP/FS_READ/PM/BOOT/CRASH/DBG_MAIN）+ 3 s 心跳；上电只开 REPL，不驱动任何外部引脚；
+                            FS/FS_KEEP/FS_READ/PM/BOOT/CRASH[ CLR|TEST]/DBG_MAIN）+ 3 s 心跳；上电只开 REPL，不驱动任何外部引脚；
                             GPIO/EXTI、UART1、SPI0、I2C 用异步接口并套超时；FS/PM 同步服务；
                             环回需 1 kΩ：GPIO28(脚1)→GPIO29(脚2)、UART1 63/66、SPI0 38/39；
                             I2C 41/42 需外部 1.8 V 上拉

@@ -806,6 +806,12 @@ async fn dispatch(p: &mut Peripherals, line: &[u8]) {
             if arg == b"CLR" {
                 crash::clear();
                 put_line(b"CRASH", b"cleared");
+            } else if arg == b"TEST" {
+                crash::write_test();
+                put_line(
+                    b"CRASH",
+                    b"TEST written and cache-cleaned; reset then CRASH",
+                );
             } else {
                 print_crash_record();
             }
@@ -819,7 +825,7 @@ async fn dispatch(p: &mut Peripherals, line: &[u8]) {
         }
         _ => put_line(
             b"periph",
-            b"commands: PING GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM BOOT",
+            b"commands: PING GPIO UART1 SPI0 SPI0_BLK I2C I2C_BLK FS FS_KEEP FS_READ PM BOOT CRASH DBG_MAIN",
         ),
     }
 }

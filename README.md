@@ -50,8 +50,9 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   `I2C [addr]`（异步扫描 `0x08..0x77` 或读指定地址 1 字节，打印 ACK/错误码）、
   `FS`（写测试文件 → 读回校验 → `write_atomic` 原子替换 → 清理）、`FS_KEEP`/`FS_READ`（跨重启保留）、
   `PM`（`autosleep_enable` + `SleepLock` 创建/释放 + `ql_usb_get_connect_state`）、`PING`、`BOOT`。
-  另有 `CRASH`/`CRASH CLR`（回放/清除 `0x07C7F200` 的 fatal 黑匣子）和 `DBG_MAIN`
-  （切换 OSLO fatal 输出到主 UART/AT 脚67）；启动横幅后自动回放上次记录。
+  另有 `CRASH`/`CRASH CLR`（回放/清除 `0x07C7F200` 的 fatal 黑匣子）、`CRASH TEST`
+  （写入并回放 TEST 记录，供复位保留自检）和 `DBG_MAIN`（切换 OSLO fatal 输出到主 UART/AT 脚67）；
+  启动横幅后自动回放上次记录。
   所有异步外设等待均带超时，心跳独立运行。环回需 1 kΩ 短接：脚 1↔2（GPIO28→29）、63↔66
   （UART1 TX/RX）、38↔39（SPI0 MOSI/MISO）；I2C 41/42 需外部 1.8 V 上拉。
   当前构建静态校验 36/36；真机结果待按命令逐项记录。
