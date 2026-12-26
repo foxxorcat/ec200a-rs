@@ -416,9 +416,10 @@ PC/LR/CFSR、复位原因或 OSLO 断言日志，不能把实际复位唯一归�
   PC=`+0x3C`（绝对 `0x06C05160`）、CPSR=`+0x40`、DFSR=`+0x44`（`0x06C05168`）、
   DFAR=`+0x48`（`0x06C0516C`）。最直接抓法是在 `0x0676E490`（fatal 格式化/复位前）halt
   并读这些地址；UART0 只能拿到格式串中的六个值 [核]。
-* 增强异常记录区 `0x079A6020`（magic `0x57E2`，记录体 764 B）不是普通路径必写；启动
-  phase2 可能回放到 `EEhandlerV3_Log.bin`/ACAT 后清区。统一帧和 `0x07C7F034` 复位标记也不能
-  依赖 pure_app 下次启动读取（BSS 清零/启动清零）。优先接 UART0，并在 fatal 前用 JTAG 抓帧。
+* 增强异常记录区 `0x079A6020`（magic `0x57E2`，记录体 764 B）可在普通 fatal 路径写入，
+  但启动 phase2 会校验、回放到 `EEhandlerV3_Log.bin`/ACAT（默认容量为 0 时不生成文件）后清区；
+  统一帧和 `0x07C7F034` 复位标记也不能依赖 pure_app 下次启动读取（BSS 清零/启动清零）。
+  优先接 UART0，并在 fatal 前用 JTAG 抓帧；自有 `0x07C7F200` 则不被上述 OSLO 清理覆盖。
   证据：`tools/scratch/crash_output_channel.md` [核]。
 
 ## 4. 冲突与禁区（RMII / UART0 / boot strap / 保留脚）

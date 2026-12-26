@@ -101,7 +101,19 @@ pub unsafe extern "C" fn crash_capture_str(s: *const u8) {
     let record = rec();
     unsafe {
         if !ACTIVE {
-            let next = record.generation.wrapping_add(1);
+            // A cold boot may contain arbitrary bytes in retained RAM.  Only
+            // a fully valid old record may contribute a generation number.
+            let next = {
+                let old = &*RECORD;
+                if old.magic == MAGIC
+                    && old.length as usize == size_of::<CrashRecord>()
+                    && old.checksum == checksum(old)
+                {
+                    old.generation.wrapping_add(1)
+                } else {
+                    1
+                }
+            };
             core::ptr::write_bytes(
                 record as *mut CrashRecord as *mut u8,
                 0,
