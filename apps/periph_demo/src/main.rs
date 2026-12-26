@@ -122,6 +122,36 @@ async fn log_ffi(tag: &[u8], function: usize) {
     Timer::after_millis(20).await;
 }
 
+async fn log_spi_args(rc: i32, rx: &[u8], tx: &[u8]) {
+    Line::new()
+        .s(b"[spi] rc=")
+        .i(rc)
+        .s(b" port=0 rx=")
+        .x(rx.as_ptr() as u32, 8)
+        .s(b" tx=")
+        .x(tx.as_ptr() as u32, 8)
+        .s(b" len=")
+        .u(tx.len() as u32)
+        .s(b"\r\n")
+        .send();
+    Timer::after_millis(20).await;
+}
+
+async fn log_i2c_args(rc: i32, addr: u8, rbuf: &[u8]) {
+    Line::new()
+        .s(b"[i2c] rc=")
+        .i(rc)
+        .s(b" slave=")
+        .x(addr as u32, 2)
+        .s(b" cmd=00000000 cmdlen=0 rbuf=")
+        .x(rbuf.as_ptr() as u32, 8)
+        .s(b" rdlen=")
+        .u(rbuf.len() as u32)
+        .s(b" delay=0\r\n")
+        .send();
+    Timer::after_millis(20).await;
+}
+
 // ---------------------------------------------------------------------------
 // Singleton owner (only command_task touches it after rust_main initializes it)
 // ---------------------------------------------------------------------------
@@ -301,6 +331,7 @@ async fn cmd_spi0(p: &mut Peripherals) {
         i += 1;
     }
     let mut rx = [0u8; 16];
+    log_spi_args(spi.init_rc(), &rx, &tx).await;
     log_ffi(b"[spi] xfer", ffi::ql_spi_write_read as *const () as usize).await;
     spi_stage(2, b"xfer").await;
     match with_timeout(Duration::from_millis(800), spi.transfer(&mut rx, &tx)).await {
@@ -346,6 +377,7 @@ async fn cmd_spi0_blk(p: &mut Peripherals) {
         i += 1;
     }
     let mut rx = [0u8; 16];
+    log_spi_args(spi.init_rc(), &rx, &tx).await;
     log_ffi(
         b"[spi] xfer_blk",
         ffi::ql_spi_write_read as *const () as usize,
@@ -427,6 +459,7 @@ async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
             }
         };
         let mut b = [0u8; 1];
+        log_i2c_args(i2c.init_rc(), addr, &b).await;
         match with_timeout(Duration::from_millis(100), i2c.read(addr, &mut b)).await {
             Ok(Ok(())) => Line::new()
                 .s(b"read addr=")
@@ -442,6 +475,8 @@ async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
     }
     let mut found = 0u32;
     let mut addr = 0x08u8;
+    let probe = [0u8; 1];
+    log_i2c_args(i2c.init_rc(), addr, &probe).await;
     while addr <= 0x77 {
         let mut b = [0u8; 1];
         match with_timeout(Duration::from_millis(20), i2c.read(addr, &mut b)).await {
@@ -501,6 +536,7 @@ async fn cmd_i2c_blk(p: &mut Peripherals, arg: &[u8]) {
             }
         };
         let mut b = [0u8; 1];
+        log_i2c_args(i2c.init_rc(), addr, &b).await;
         match i2c.read(addr, &mut b) {
             Ok(()) => Line::new()
                 .s(b"blk read addr=")

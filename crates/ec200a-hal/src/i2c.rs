@@ -21,6 +21,7 @@ pub enum I2cMode {
 
 /// The single bonded-out I2C master, parameterized by mode and lifetime.
 pub struct I2c0<'d, M> {
+    init_rc: i32,
     _mode: PhantomData<M>,
     _lifetime: PhantomData<&'d mut ()>,
 }
@@ -30,6 +31,11 @@ impl<'d, M> I2c0<'d, M> {
     pub fn port(&self) -> u32 {
         0
     }
+
+    /// Raw return value from the most recent `ql_i2c_init` call.
+    pub fn init_rc(&self) -> i32 {
+        self.init_rc
+    }
 }
 
 impl<'d> I2c0<'d, Blocking> {
@@ -38,8 +44,10 @@ impl<'d> I2c0<'d, Blocking> {
         _sda: Peri<'d, T::Sda>,
         mode: I2cMode,
     ) -> Result<Self, Error> {
-        Error::check(unsafe { ffi::ql_i2c_init(T::PORT, mode as u32) })?;
+        let init_rc = unsafe { ffi::ql_i2c_init(T::PORT, mode as u32) };
+        Error::check(init_rc)?;
         Ok(Self {
+            init_rc,
             _mode: PhantomData,
             _lifetime: PhantomData,
         })
@@ -99,8 +107,10 @@ impl<'d> I2c0<'d, Async> {
         _sda: Peri<'d, T::Sda>,
         mode: I2cMode,
     ) -> Result<Self, Error> {
-        Error::check(unsafe { ffi::ql_i2c_init(T::PORT, mode as u32) })?;
+        let init_rc = unsafe { ffi::ql_i2c_init(T::PORT, mode as u32) };
+        Error::check(init_rc)?;
         Ok(Self {
+            init_rc,
             _mode: PhantomData,
             _lifetime: PhantomData,
         })

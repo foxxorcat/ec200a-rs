@@ -388,6 +388,34 @@ data；HAL 对空 write 返回 `-22`，不进入 OSLO。`rbuf==NULL && rdlen>0` 
 这些证据排除了“合法 port 的公开地址/绑定错误或缺少额外初始化”这一简单解释；尚未取得
 PC/LR/CFSR、复位原因或 OSLO 断言日志，不能把实际复位唯一归因于某个 FFI 入口。
 
+### 3.6 xfer/read 调用图、原版实参与 fatal 抓现场
+
+* **公共被调交集为空**：展开 `ql_spi_write_read`（`0x06AD9F66`）与
+  `ql_i2c_read_ext_delay`（`0x06AD9A70`）后，SPI DMA/polling helper 与 I2C helper 没有共同的
+  ASSERT、PM-clock、DMA-cache、OSA flag/semaphore 或全局句柄函数（剔除 init 已调用项仍如此）。
+  SPI-only 候选是 `0x0680AE54([0x06BF463C],-1)` acquire 非零 → `quec_spi.c:380`，release 非零
+  → line517，最终到 `0x0680958C`；I2C wait 则是忙等/log→重新 init→返回错误，无 assert。
+  证据：`tools/scratch/xfer_callgraph_intersection.md` [核]。
+* **原版 app 实参**：SPI 链 `0x0735D1A8→0x073922E0→0x0739232E→0x06AD9F66`，临时 RX
+  由 `0x0739231A` 调 calloc，成功后回拷用户 RX；OSLO 收 `(ql port,临时RX,用户TX,len)`。
+  当前 Rust 等长 `(0,rx,tx,16)` 的可写缓冲与 ABI 等价，不能因未 calloc 推断非法。
+  I2C 原版 `0x0735D384` 直传 cmd/rbuf，cmdlen 取对象长度且 `<=2`，经 `0x0738E5FC` 到
+  `0x06AD9A70`；Rust 的 `(cmd=NULL,cmdlen=0,rbuf,1,0)` 与原版零 cmdlen 在 OSLO 内同样跳过命令阶段。
+  init 与 xfer 之间没有额外 sleep/PM/pinmux 调用。证据：`tools/scratch/app_xfer_callchains.md` [核]。
+* `log_spi_args` / `log_i2c_args` 现在打印原始 init rc 和全部实参（含缓冲地址、len、delay），
+  每条后延时 20 ms；`rust_main=100`、`periph_async=101`，worker 不会抢占主执行器。
+* **fatal 输出通道**：默认普通 ASSERT/异常由 `0x0683DA2E` 写 debug UART0 `0xD4017000`（模块
+  TX 脚12/RX脚11），不是 USB port3；若 `[0x06B21780]=0xDEAFBEED`，日志通道改为主 UART/AT
+  `0xD4036000`（TX 脚67/RX脚68）。`EE@Exception` 只打印 PC/LR/SP/R0-R2，不打印 DFSR/DFAR [核]。
+* **异常帧**：统一帧 `0x06C05124`：R0=`+0x00`、R1..SP=`+0x04..+0x34`、LR=`+0x38`、
+  PC=`+0x3C`（绝对 `0x06C05160`）、CPSR=`+0x40`、DFSR=`+0x44`（`0x06C05168`）、
+  DFAR=`+0x48`（`0x06C0516C`）。最直接抓法是在 `0x0676E490`（fatal 格式化/复位前）halt
+  并读这些地址；UART0 只能拿到格式串中的六个值 [核]。
+* 增强异常记录区 `0x079A6020`（magic `0x57E2`，记录体 764 B）不是普通路径必写；启动
+  phase2 可能回放到 `EEhandlerV3_Log.bin`/ACAT 后清区。统一帧和 `0x07C7F034` 复位标记也不能
+  依赖 pure_app 下次启动读取（BSS 清零/启动清零）。优先接 UART0，并在 fatal 前用 JTAG 抓帧。
+  证据：`tools/scratch/crash_output_channel.md` [核]。
+
 ## 4. 冲突与禁区（RMII / UART0 / boot strap / 保留脚）
 
 ### 4.1 按功能分组的模块脚

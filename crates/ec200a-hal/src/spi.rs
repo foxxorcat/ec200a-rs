@@ -15,6 +15,7 @@ use crate::peripherals::{Peri, SpiToken};
 /// SPI master handle.  `M` is [`Blocking`] or [`Async`].
 pub struct Spi<'d, M> {
     port: u32,
+    init_rc: i32,
     _mode: PhantomData<M>,
     _lifetime: PhantomData<&'d mut ()>,
 }
@@ -24,13 +25,18 @@ impl<'d, M> Spi<'d, M> {
     pub fn port(&self) -> u32 {
         self.port
     }
+
+    /// Raw return value from the most recent `ql_spi_init` call.
+    pub fn init_rc(&self) -> i32 {
+        self.init_rc
+    }
 }
 
-fn init<T: SpiToken>(mode: u8, clk: u8) -> Result<(), Error> {
+fn init<T: SpiToken>(mode: u8, clk: u8) -> i32 {
     if mode > 3 || clk > 6 {
-        return Err(Error(-22));
+        return -22;
     }
-    Error::check(unsafe { ffi::ql_spi_init(T::PORT, mode as u32, clk as u32 + 7) })
+    unsafe { ffi::ql_spi_init(T::PORT, mode as u32, clk as u32 + 7) }
 }
 
 impl<'d> Spi<'d, Blocking> {
@@ -44,9 +50,11 @@ impl<'d> Spi<'d, Blocking> {
         mode: u8,
         clk: u8,
     ) -> Result<Self, Error> {
-        init::<T>(mode, clk)?;
+        let init_rc = init::<T>(mode, clk);
+        Error::check(init_rc)?;
         Ok(Self {
             port: T::PORT,
+            init_rc,
             _mode: PhantomData,
             _lifetime: PhantomData,
         })
@@ -93,9 +101,11 @@ impl<'d> Spi<'d, Async> {
         mode: u8,
         clk: u8,
     ) -> Result<Self, Error> {
-        init::<T>(mode, clk)?;
+        let init_rc = init::<T>(mode, clk);
+        Error::check(init_rc)?;
         Ok(Self {
             port: T::PORT,
+            init_rc,
             _mode: PhantomData,
             _lifetime: PhantomData,
         })
