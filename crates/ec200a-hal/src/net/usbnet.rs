@@ -43,7 +43,8 @@ impl UsbNet {
         set(c"AT+QNETDEVCTL=0,1,1\r\n")
     }
 
-    /// Fourth response field (0 down, 1 up), not a DHCP/reachability test.
+    /// QNETDEVCTL? row 0, field 3 after attr,cid,urc. OSLO tests the bound
+    /// CID/PDP state. A local RNDIS client can reach the module with status 0.
     pub fn get_status(&self) -> Result<bool, Error> {
         match query(c"AT+QNETDEVCTL?\r\n", 3)? {
             0 => Ok(false),

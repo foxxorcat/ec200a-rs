@@ -121,7 +121,8 @@ pub(super) fn usbnet(args: &[u8]) -> Line {
     let (result, message) = match args {
         b"" => {
             let line = reading(line.s(" worktype="), usb.get_worktype());
-            return reading(line.s(" status="), usb.get_status().map(u8::from));
+            return reading(line.s(" status="), usb.get_status().map(u8::from))
+                .s(" (CID/PDP binding, independent of USB link)");
         }
         b"MODE 1" => (
             usb.set_worktype(WorkType::Ecm),

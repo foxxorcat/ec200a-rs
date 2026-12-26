@@ -28,7 +28,11 @@
 //!   [`cellular::Modem::start_data_call`] performs the explicit activation.
 pub mod cellular;
 mod error;
+/// Single-owner, fixed-size PDP, registration, SIM and SMS event stream.
+pub mod events;
 mod lwip;
+/// SMSC, CPMS and explicit per-message operations in task context.
+pub mod sms;
 pub mod sync;
 #[cfg(feature = "tls")]
 pub mod tls;

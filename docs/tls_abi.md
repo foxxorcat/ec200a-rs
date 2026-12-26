@@ -87,7 +87,7 @@
 | 原五张加 SSL.com TLS RSA Root CA 2022 | 找不到本地签发者 | HTTP 200 |
 | 当前 19 张 | HTTP 200 | HTTP 200 |
 
-[核] 同一主机以新包验证 `www.cloudflare.com`、`www.baidu.com`、`www.qq.com`、`www.aliyun.com`，均返回 HTTP 200。[推] 缺这两张 SSL.com 根能解释原现象。[未] 模组实际收到的链、固件对新增根的解析、密码套件与链构建仍需实机验证。CDN 链可能因时间、位置和 ClientHello 改变。
+[核] 同一主机以新包验证 `www.cloudflare.com`、`www.baidu.com`、`www.qq.com`、`www.aliyun.com`，均返回 HTTP 200。模组实测结果见下节。[推] 缺这两张 SSL.com 根能解释原现象。[未] 失败样本没有保留证书链和验证位，无法追认具体根或套件。CDN 链可能因时间、位置和 ClientHello 改变。
 
 [核] 导出 #374 的 Thumb 指针为 `0x06A7A047`，原型 `uint32_t mbedtls_ssl_get_verify_result(const mbedtls_ssl_context *ssl)`。偶入口先读 `ssl+0x34`，为空再读协商中的 `ssl+0x38`，取会话 `+0x64`。`0x06A78D68…80` 将协商会话的该字段地址交给验证函数。同步和异步共用 `Session::step`，在握手直接返回 `-0x2700` 或要求认证且握手成功时，先读取结果再决定能否继续。失败时 `Error::TlsVerify(mask).code()` 保持 −9984，完整掩码在释放前保存。
 
@@ -99,7 +99,15 @@
 | `0x00004000 / 0x00008000 / 0x00010000` | BAD_MD / BAD_PK / BAD_KEY，检查签名算法、密钥类型和参数策略 |
 | `0xFFFFFFFF` | 无可用校验结果，不逐位解释。握手已失败时即使位掩码为零也拒绝连接 |
 
-### 5.2 实机复测
+### 5.2 实机验收和回归方法
+
+[核] `1fbd56b` 真机使用 19 张根证书的默认验证路径，连续执行以下六次请求，全部返回 `TLS1.2 verified` 和 HTTP 200 OK。六次 `heap_after` 位于 1,578,080…1,578,816 B，跨度 736 B，未见每次连接残留 33.4 KiB 记录缓冲的趋势。这组样本未覆盖长时间运行或反复超时。
+
+| 命令 | 成功次数 |
+|---|---:|
+| `HTTPS example.com` | 3/3 |
+| `HTTPS_ASYNC example.com` | 2/2 |
+| `HTTPS www.baidu.com` | 1/1 |
 
 1. 输入 `NITZ` 核对当前 RTC，再交替执行 `HTTPS example.com:443` 和 `HTTPS_ASYNC example.com`。两者也可省略主机名。只允许端口 443，SNI 与 HTTP Host 使用剥离端口后的同一域名。TCP 预算 8 s，握手预算 15 s。同步首行及异步收发各自共享 15 s 预算。预期显示 `TLS1.2 verified` 和 HTTP 状态行。
 2. 两个客户端都在 32 KiB 的 `net_bg` 内运行，主执行器继续运行心跳。异步客户端真实使用 `AsyncTcpStream`、`AsyncTlsStream`、共享 `net_reactor` 及 `embedded_io_async`。专用的静态信号量交给 `block_on_static` 等待，防止取消后迟到的 Waker 访问失效的栈。观察 `net alive` 与 `reactor=` 计数及超时后下一次连接。

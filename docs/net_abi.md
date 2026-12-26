@@ -63,7 +63,7 @@
 5. 原 APP 的拨号实现链（可直接照抄调用顺序）：`dial` 模块表 `0x73D3EF4` → `dial.start` `0x736093C` →
    `app_datacall_start` `0x738FF88` → `ql_get_data_call_info`（查状态）→ `ql_set_data_call_asyn_mode` →
    `ql_stop_data_call` → `ql_wan_start(回调)` → `ql_start_data_call(6 参)`。**[核]**
-6. **第一参是 1 基 slot 索引 `sim_id`（1..8）**，不是 profile/cid（`ip_version` 才分 v4/v6）。`ql_start_data_call`
+6. **第一参是 1 基数据槽索引（1..8）**。HAL 的 `sim_id` 沿用原有命名，第二参 `ip_version` 选择 IP 协议。`ql_start_data_call`
    校验 `1..8`；`ql_get_data_call_info`/`ql_set_auto_connect` 还接受 `0xFF`（但 `ql_get_data_call_info` 传 255
    会越界，别传）；`ql_stop_data_call` 只接受 `1..8`。三者与 `ql_set_auto_connect` 共用同一张 8 槽 × 436 B 表
    `0x6F11B74`。默认用 `1`。详见 §2.2/§5.3。
@@ -116,9 +116,8 @@
 * 回调注册：`sub_738FF58` `0x738FF58`（由 `0x7360570` 调用）在 `[0x746EDE9]==0` 时执行
   `ql_wan_start(sub_738FF10)`，并把上层回调存到 `[0x746EDEC]`。`sub_738FF10` `0x738FF10` 是 OSLO 回调的
   APP 适配层：日志 `"call_cb: profile%d status=%d"`，`*(u8*)(216*profile + 0x746E725) = (status==1)`，
-  再转给 `[0x746EDEC]`。→ **`ql_wan_start(cb)` 的 `cb(profile, status)`：`profile` 为 0 基 SIM 索引，
-  `status==1` 表示 PDP 已连接**（`profile` 0 基由 `216*profile+0x746E725` 与 per-SIM 数组基址 `0x746E650`、
-  步长 216、`+0xD5` 偏移推出；OSLO 侧调用点未逐条核对，**[推]**）。
+  再转给 `[0x746EDEC]`。[核] `0x06AB3C30` 保存 R0 到 R5，在 `0x06AB3C44` 以 `(R5-1)*436` 查槽，
+  `0x06AB3C8C` 分支将 R5 原值放回 R0 再尾调 #127。此路径返回 1 基数据槽号，Rust 保留原 CID 和状态。
 * 原 APP 的 `dial` 模块 C 入口 **没有任何启动期调用者**（`dial.start` `0x736093C` 的 BL 调用者扫描为 0，
   只被模块表以函数指针引用）；`app_datacall_start` 只被 `dial.start` 调用（BL 扫描：唯一调用点 `0x7360A72`）。
 
@@ -195,9 +194,10 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 | `ql_nw_set_apn` | `0x06AB3898` | `int ql_nw_set_apn(const char *apn, u32 idx)` | 0=成功，1=失败 | 反编译 `0x6AB3898` **[核]** |
 | `ql_nw_get_signal_strength` | `0x06AB2150` | `int ql_nw_get_signal_strength(i32 *out9)` | 0 成功，1 失败 | **[核]** 36 B，4 B 对齐，见 [九字信号快照](cellular_abi.md) |
 | `ql_nw_get_csq` | `0x06AB1E36` | `int ql_nw_get_csq(u32 *out)` | 0 成功，1 失败 | **[核]** 同步 AT，返回首个数值，99 表示未知 |
-| `ql_nw_get_operator_name` | `0x06AB1F40` | **[未]** | — | 仅登记 |
+| `ql_nw_get_operator_name` | `0x06AB1F40` | `int (Operator *out)` | 四字段全空时失败 | [核] 74 B，长名、短名、MCC、MNC 各 33、33、4、4 B |
 | `ql_nw_get_config` / `ql_nw_set_config` | `0x06AB1DC0` / `0x06AB1EC6` | **[未]** | — | 仅登记 |
-| `ql_nw_add_event_handler` | `0x06AB352C` | **[未]**（APP 调用点 `0x7390608`） | — | 仅登记（注册网络事件回调，内部会调 `ql_nw_get_reg_status`） |
+| `ql_nw_add_event_handler` | `0x06AB352C` | `int (void (*cb)(u32,const void*,u32,void*),void *ctx)` | 0 | [核] 仅存 cb 和 ctx，注册事件 1/2 各借用 24 B 载荷 |
+| `ql_sim_add_event_handler` | `0x06A56BB8` | `int (void (*cb)(u32,void*),void *ctx)` | 0 | [核] flag 1 插入、2 移除，详见 [回调 ABI](qpy_onchip_abi.md#44-三类回调的调度和所有权) |
 | `ql_sim_get_imsi` / `ql_sim_get_iccid` | `0x06A562C6` / `0x06A56312` | 均为 `int (u8 *out, u32 capacity)` | 0 成功，1 失败 | **[核]** 要求 `ql_sim_get_card_status` 输出 1，容量不足可截断，见 [蜂窝诊断](cellular_abi.md) |
 | `ql_dev_get_imei` | `0x06AC9EA4` | `int ql_dev_get_imei(u8 *out, u32 capacity)` | 0 成功，1 失败 | **[核]** 按实际长度复制，不保证尾零 |
 
@@ -206,8 +206,7 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 > 两组基址各 `+48*v7`；`v7 = (*(u8*)0x6B378D5 == 0)`（0/1 两套状态），新鲜度 = `now_sec - [0x6BDF2B8] <= 20`
 > （`now_sec` 由 `0x66695BC` 取；块 1 另看 `[0x6BDF2B0]`、块 2 看 `[0x6BDF2A8]`）。字段语义见 §3.2。
 >
-> 另：`ql_nw_add_event_handler`（`0x06AB352C`）紧邻 `ql_nw_wait_register`（`0x06AB3536`，两者同一函数块），
-> 注册网络事件回调；`ql_nw_wait_register` 的 OSLO 内部调用方是 `datacall` 连接任务（见 §3.2）。
+> [核] `ql_nw_add_event_handler` 的 `bx lr` 在 `0x06AB3534`，相邻的 `ql_nw_wait_register` 从 `0x06AB3536` 独立开始。
 
 ### 2.2 数据拨号 / PDP / APN（p4）
 
@@ -218,7 +217,7 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 | **`ql_get_data_call_info`** | `0x06AB587E` | `int ql_get_data_call_info(u8 sim_id, u8 ip_version, void *info84)` | 0=成功，-1=失败（`sim` 非 1..8 且非 255、`ip_version>2`、`info==NULL`）；`memset(info,0,84)` 后填 §3.3；**`info[0]=a1` 回显** | 反编译 `0x6AB587E`：`(a1-1)<8 \|\| a1==255`；**注意 255 通过范围检查后会按 `436*(255-1)` 越界索引**（别传 255）；APP 调用 `0x7390134`→`0x738FFA0`（`sim, 2, &info`）**[核]** |
 | `ql_set_auto_connect` | `0x06AB5FBC` | `int ql_set_auto_connect(u8 sim_id, u8 enable)` | 0=成功，-1=失败；`sim_id` 1..8 或 `0xFF`（全部） | 反编译 `0x6AB5FBC`：`(a1-1)<8 \|\| a1==255`；255 → `for v3 in 0..7: *(u8*)(0x6F11B74+436*v3)=a2`；否则 `*(u8*)(0x6F11B74+436*(a1-1))=a2`。**与 start/stop/info 同一张 8 槽表、同一 1 基语义** **[核]** |
 | `ql_set_data_call_asyn_mode` | `0x06AB6008` | `int ql_set_data_call_asyn_mode(u8 mode, u32 arg)` | 0（恒成功）；`mode=1` 异步、`0` 同步；`arg` 存 `0x6BDF394`（APP 恒传 0，语义 **[未]**） | 反汇编 `0x6AB6008`：`[0x6BDF38C]=mode; [0x6BDF394]=arg; return 0` **[核]** |
-| `ql_wan_start` | `0x06AB5874` | `int ql_wan_start(void (*cb)(int profile, int status))` | 0；`cb(profile_0based, status)`，`status==1`=已连接；存 `0x6BDF390` | 反汇编 10 字节 + APP 回调 `sub_738FF10` `0x738FF10` **[核]**（profile 0 基为 **[推]**） |
+| `ql_wan_start` | `0x06AB5874` | `int (void (*cb)(u32 cid,int status))` | 0，写 `0x06BDF390` | [核] 只注册，典型 1 上线、0 离线或失败。外层事件锁可能仍持有 |
 | `ql_datacall_get_apn` | `0x06AB608C` | `int ql_datacall_get_apn(int src, u32 idx, char *out, int sim_id)` | 0/-1；`src` 2=`AT+CGDCONT?` 读，3=缓存；`idx<2` | 反编译 `0x6AB608C`（varargs 是 `push {r0-r3}` 造成的伪影） **[核]** |
 | `ql_get_lwip_dns` | `0x06AB603C` | `int ql_get_lwip_dns(u32 sim_id, char *out64)` | 0/-1；`AT*NETDNS=%d` 应答拷入 `out`（字符串） | 反编译 `0x6AB603C` **[核]** |
 | `ql_set_lwip_dns` | `0x06AB6012` | `int ql_set_lwip_dns(u8 sim_id, u32 dns1, u32 dns2)` **[推]** | 0/-1；先调 `0x06602F1A(sim-1, dns1, dns2)`，再 `sub_6A89BA2(sim, dns1, dns2)` | 反编译 `0x6AB6012`：`if (MEMORY[0x6602F1A]((u8)(a1-1), a2, a3)) return -1; sub_6A89BA2(a1,a2,a3); return 0;`；APP 包装 `0x73902F4` 要求 `a2==0` 后传 `(sim, dns1, dns2)` **[推]** |
@@ -518,9 +517,9 @@ if (apn[0] == 0) {
     }
 }
 
-// 3) （可选）注册 PDP 状态回调；同步模式可不注册；异步模式必须注册
-void wan_cb(int profile0, int status) {        // profile0: 0 基 SIM 索引；status==1 → 已连接
-    if (status == 1) pdp_up = true;
+// 3) 注册长期有效的观察者。只入队，离开临界区后唤醒消费者。
+void wan_cb(unsigned cid, int status) {
+    enqueue_pdp_and_wake(cid, status);
 }
 ql_wan_start(wan_cb);                          // 返回 0
 
@@ -528,7 +527,7 @@ ql_wan_start(wan_cb);                          // 返回 0
 int r = ql_start_data_call(1, 0, apn, "", "", 0);
 //    sim_id=1, ip_version=0(IPv4), auth_type=0(none, 0..3)
 //    r==0 → PDP 已激活（内部已等驻网 + 连接完成）
-//    r==-1 → 失败（已有激活 PDP 时先 ql_stop_data_call(1, 0) 再重试）
+//    r==-1 → 失败。net_demo 等待用户手动 DIAL。
 //    异步模式：ql_set_data_call_asyn_mode(1, 0); 再 ql_start_data_call(...) 立即返回 0，
 //              之后由 wan_cb(status==1) 或轮询 ql_get_data_call_info 判断完成。
 
@@ -686,7 +685,8 @@ lwip_close(fd);
   30 s 预算覆盖接入与收发，超时丢弃 future，清理 reactor 槽和 fd。OSLO 内部关闭时延另计。
 * **[核]** [UsbNet](../crates/ec200a-hal/src/net/usbnet.rs) 用 #119/#122 执行固定的 CRLF 命令，后台任务完成整个查询。
   `USBNET` 只读 `QCFG` 第 1 列和 `QNETDEVCTL` 第 3 列（零基）。`worktype=1` 为 ECM，3 为 RNDIS，
-  其他数字仅显示。`status=1` 不能证明 PC 已取得 IP。`MODE 1`、`MODE 3` 写持久配置，等待人工重启。
+  其他数字仅显示。`status` 是 OSLO 的 CID/PDP 绑定判定，与 USB 枚举、DHCP 租约及本地 TCP 可达性分别验收。
+  `MODE 1`、`MODE 3` 写持久配置，等待人工重启。
   `OPEN` / `CLOSE` 操作 CID 1 并可能清除旧自动拨号设置，失败或超时先查询，不自动重试。没有开机写入、切换或自动共享。
   切换前必须确认持久原值和独立恢复途径，详见 [USB 回退清单](qpy_onchip_abi.md#72-usb-防失联与回退清单)。
 * **[推]** 优先沿用已枚举的网卡。先核对 AT 口、port3 的 `PING`、PC 网卡地址及网关，输入 `USBNET`。
@@ -694,8 +694,19 @@ lwip_close(fd);
   `curl.exe --noproxy "*" --interface <PC的USB网卡IPv4> --max-time 5 http://<模块USB侧IPv4>:18101/`。
   目标不要填 `0.0.0.0` 或默认假设是 PDP 地址。核对 `EC200A peer=` 与串口记录。第二次请求需重新发命令。
   另测无客户端超时、超时后重新监听和非默认端口。入站成功只验证对本机服务的访问，4G 转发与过滤另验。
-* **[未]** 真机 LAN 入站可达性、并发容量待验。建议用同网段主机核对对端 IP 和源端口，依次验证空队列、
+* **[核]** `1fbd56b` 在 RNDIS 下实测 `worktype=3 status=0`，同时 `LISTEN LAN` 接入 `peer=192.168.43.100:55572`。
+  [第四列的判定条件](qpy_onchip_abi.md#2-usbnet端口与-pc-下游)不涉及本机监听。不要因读到 0 自动 OPEN。
+* **[未]** 并发容量待验。建议用同网段主机核对对端 IP 和源端口，依次验证空队列、
   有限超时、取消后重等、满槽后释放一个连接再接入、fd 重用和双向收发，观察心跳与 reactor 计数。
+
+### 4.6 蜂窝事件和后台命令
+
+* [核] [Events](../crates/ec200a-hal/src/net/events.rs) 在驻网前一次注册四个常驻槽。`ql_wan_start` 只注册 PDP 观察者，
+  上电只发起一次 `ql_start_data_call`。失败后由用户手动 `DIAL` 停拨再激活，掉线事件不驱动重拨。
+  `STATUS` 的 IP、DNS、online 仍表示最近一次拨号结果，`EVENTS` 展示原始异步通知，二者可能不一致。
+* [核] `net` 同步调用 `try_recv_event()`，加 `embassy` 后可以 `next_event().await`。应用只用一个消费任务，
+  事件互斥区只拷贝一条记录和计数，Waker 的注册、替换、取消及唤醒遵循锁外调用约束。
+  见 [回调所有权与数据布局](qpy_onchip_abi.md#44-三类回调的调度和所有权)。短信读发和 NV 命令由 `net_bg` 执行。
 
 ---
 
@@ -710,8 +721,8 @@ lwip_close(fd);
 * **建议**：所有 `lwip_*` 调用放在**同一个任务**里（或自己加互斥）；不要在中断里调用；`ql_*` 网络 API 内部
   有 OSLO 自己的 mutex（`datacall_mutex`、`nw_mutex`），但**阻塞型 `ql_start_data_call` 可能阻塞数十秒**，
   不要放在高频/看门狗敏感路径；若需并发，用 `ql_rtos_task_create` 起独立线程（参考 `ec200a_hal::os`）。
-* 回调 `ql_wan_start(cb)` 在 OSLO 线程上下文执行；APP 回调里只做置标志/发信号量（原 APP 存 `[0x746EDEC]`
-  再转发给上层，不做重活）**[核]**。
+* [核] `ql_wan_start(cb)` 的回调可能在外层 OSLO 互斥量仍被持有时同步执行。只能搬运定长事件并在临界区外唤醒。
+  在消费者任务中处理后续业务，回调里禁止重入拨号、查询、AT 或日志路径。
 
 ### 5.2 `ql_*` 阻塞/返回语义
 
@@ -733,7 +744,7 @@ lwip_close(fd);
   * `ql_start_data_call`：`(a1-1)<8` 硬校验；`ql_stop_data_call`：`(a1-1)<8`（无 255）；
   * `ql_get_data_call_info`：`(a1-1)<8 || a1==255`，但 **255 会按 `436*(255-1)` 越界**，`info[0]=a1` 回显；
   * `ql_set_auto_connect`：`(a1-1)<8 || a1==255`；255 = 8 个槽全写。
-  **不是 profile/cid**：`ip_version` 才是 v4/v6 选择；APN 的 `idx`（0/1）只在 `ql_nw_get_apn/set_apn` 里。
+  数据槽与物理卡号分开处理。`ip_version` 选择协议族，`idx` 仅用于 APN 读写。
   默认 `sim_id=1`。`net.getState(simId)` 的 `simId` 是另一套（0..1，仅校验，见 §3.2）。
 * `ip_version`：0=IPv4、1=IPv6、2=两者。默认 0。
 * `auth_type`：0..3（0=none；1/2/3 为 PAP/CHAP/…，具体映射 **[未]**）。
@@ -743,7 +754,7 @@ lwip_close(fd);
   模块函数（`0x7360B9D`），本轮未展开。
 * APN/user/pass：字符串最长 **128 字节**（`strncpy` 截断）；`apn` 以 `"ims"`/`"ims."` 开头会被
   `quec_check_datacall_param` 拒绝（`this apn[%d] is ims, please change apn!`）。**[核]**
-* 回调 `ql_wan_start(cb)`：`cb(int profile, int status)`；`profile` 0 基；`status==1`=已连接。**[推]**
+* [核] `ql_wan_start(cb)` 观察 `cb(u32 cid,int status)`。#129 槽会优先于 #127，应用不启用该路径。
 
 ### 5.4 未决/风险
 
@@ -759,7 +770,7 @@ lwip_close(fd);
    `0x65FE988`，未逐行追踪）；APP 不用它，推荐用 `lwip_getTcpState(fd)==4` 判连接成功。**[未]**
 7. 非阻塞 connect 失败时 netconn 层发的是哪个错误事件（`0x65FB53C` 的 6/7/8 之一？）以及连接开始时
    `sendevent` 由谁清零；事件回调对 6/7/8 的处理（`errevent=1`、`sock+16`=103/104/107）已核，触发路径未追。**[未]**
-8. `ql_nw_get_operator_name` 和 `ql_nw_add_event_handler` 的签名与结构体。**[未]**
+8. [未] 运营商名称字段的实际字符集，以及多来源事件通知的并发顺序。
 9. `mbedtls_net_connect` 内部流程及其与默认网卡的关系。**[未]**
 10. `ql_nw_set_apn` 的 `idx`（0/1 两个 APN 槽）与 `AT*CGDFLT` 写回的副作用；`ql_nw_get_apn` 读 `AT*CGDFLT?`
     的哪个字段。**[未]**

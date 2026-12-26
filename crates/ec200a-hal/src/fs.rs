@@ -12,6 +12,8 @@
 
 use ec200a_sys::ffi;
 
+pub mod nv;
+
 pub use crate::periph::Error;
 
 /// Maximum path length accepted by the wrappers (including the NUL).

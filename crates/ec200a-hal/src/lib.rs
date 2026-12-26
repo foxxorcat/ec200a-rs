@@ -55,7 +55,7 @@ pub mod rtc;
 pub mod spi;
 #[cfg(feature = "periph")]
 pub mod uart;
-#[cfg(all(feature = "periph", feature = "embassy"))]
+#[cfg(all(any(feature = "net", feature = "periph"), feature = "embassy"))]
 pub(crate) mod waker;
 #[cfg(feature = "periph")]
 pub mod wdt;

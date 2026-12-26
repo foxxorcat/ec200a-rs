@@ -49,6 +49,25 @@ oslo_binding!(ql_nw_get_nitz_time_info, QL_NW_GET_NITZ_TIME_INFO);
 oslo_binding!(ql_nw_get_operator_name, QL_NW_GET_OPERATOR_NAME);
 oslo_binding!(ql_nw_get_cell_info, QL_NW_GET_CELL_INFO);
 oslo_binding!(ql_nw_get_csq, QL_NW_GET_CSQ);
+oslo_binding!(ql_wan_start, QL_WAN_START);
+oslo_binding!(ql_sim_add_event_handler, QL_SIM_ADD_EVENT_HANDLER);
+oslo_binding!(ql_nw_add_event_handler, QL_NW_ADD_EVENT_HANDLER);
+oslo_binding!(ql_set_sms_msg_mode, QL_SET_SMS_MSG_MODE);
+oslo_binding!(ql_sms_send_pdu_msg, QL_SMS_SEND_PDU_MSG);
+oslo_binding!(ql_sms_delete_msg, QL_SMS_DELETE_MSG);
+oslo_binding!(ql_get_sms_center_address, QL_GET_SMS_CENTER_ADDRESS);
+oslo_binding!(ql_search_sms_pdu_message, QL_SEARCH_SMS_PDU_MESSAGE);
+oslo_binding!(ql_sms_add_event_handler, QL_SMS_ADD_EVENT_HANDLER);
+oslo_binding!(ql_get_sms_msg_mode, QL_GET_SMS_MSG_MODE);
+oslo_binding!(
+    ql_get_sms_save_location_and_nums,
+    QL_GET_SMS_SAVE_LOCATION_AND_NUMS
+);
+oslo_binding!(ql_sms_get_msg_status, QL_SMS_GET_MSG_STATUS);
+oslo_binding!(quectel_nv_fat_file_is_exist, QUECTEL_NV_FAT_FILE_IS_EXIST);
+oslo_binding!(quectel_nv_fat_read_file, QUECTEL_NV_FAT_READ_FILE);
+oslo_binding!(quectel_nv_fat_write_file, QUECTEL_NV_FAT_WRITE_FILE);
+oslo_binding!(quectel_nv_fat_delete_file, QUECTEL_NV_FAT_DELETE_FILE);
 oslo_binding!(lwip_accept, LWIP_ACCEPT);
 oslo_binding!(lwip_listen, LWIP_LISTEN);
 oslo_binding!(ql_adc_init, QL_ADC_INIT);
@@ -83,6 +102,33 @@ oslo_binding!(mbedtls_ctr_drbg_random, MBEDTLS_CTR_DRBG_RANDOM);
 oslo_binding!(mbedtls_ssl_conf_max_version, MBEDTLS_SSL_CONF_MAX_VERSION);
 oslo_binding!(mbedtls_ssl_conf_min_version, MBEDTLS_SSL_CONF_MIN_VERSION);
 oslo_binding!(mbedtls_x509_crt_parse_der, MBEDTLS_X509_CRT_PARSE_DER);
+
+/// NW and SMS have distinct single callbacks with the same borrowed payload ABI.
+pub type EventCallback = unsafe extern "C" fn(u32, *const u8, u32, *mut u8);
+
+// BETA0905, docs/qpy_onchip_abi.md §§3–6. Register static callbacks only.
+unsafe extern "C" {
+    pub fn ql_wan_start(cb: unsafe extern "C" fn(u32, i32)) -> i32;
+    pub fn ql_sim_add_event_handler(cb: unsafe extern "C" fn(u32, *mut u8), ctx: *mut u8) -> i32;
+    pub fn ql_nw_add_event_handler(cb: EventCallback, ctx: *mut u8) -> i32;
+    pub fn ql_sms_add_event_handler(cb: EventCallback, ctx: *mut u8) -> i32;
+    pub fn ql_sms_get_msg_status() -> i32;
+    pub fn ql_get_sms_center_address(out: *mut [u8; 258]) -> i32;
+    pub fn ql_get_sms_save_location_and_nums(
+        rd: *mut [u32; 3],
+        wr: *mut [u32; 3],
+        rx: *mut [u32; 3],
+    ) -> i32;
+    pub fn ql_get_sms_msg_mode(mode: *mut u32) -> i32;
+    pub fn ql_set_sms_msg_mode(mode: u32) -> i32;
+    pub fn ql_search_sms_pdu_message(index: i32, out: *mut [u8; 513]) -> i32;
+    pub fn ql_sms_send_pdu_msg(number: *const u8, body: *const u8, encoding: u32) -> i32;
+    pub fn ql_sms_delete_msg(index: i32) -> i32;
+    pub fn quectel_nv_fat_file_is_exist(path: *const u8) -> i32;
+    pub fn quectel_nv_fat_read_file(path: *const u8, out: *mut u8, capacity: u32) -> i32;
+    pub fn quectel_nv_fat_write_file(path: *const u8, data: *const u8, len: u32) -> i32;
+    pub fn quectel_nv_fat_delete_file(path: *const u8) -> i32;
+}
 
 // See docs/{cellular_abi,pinout_periph,net_abi}.md. Only use in tasks with
 // IRQ enabled. Signal output is nine aligned i32 words. ADC read returns 1

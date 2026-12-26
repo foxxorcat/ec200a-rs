@@ -530,7 +530,7 @@
 | 124 | H | `ql_stop_data_call` | `0x06AB5E5F` | `0x06AB5E5E` | 停止数据呼叫 |
 | 125 | H | `ql_set_auto_connect` | `0x06AB5FBD` | `0x06AB5FBC` | 配置自动连接 |
 | 126 | H | `ql_get_data_call_info` | `0x06AB587F` | `0x06AB587E` | 读数据呼叫信息 |
-| 127 | E | `ql_wan_start` | `0x06AB5875` | `0x06AB5874` | 启动 WAN |
+| 127 | E | `ql_wan_start` | `0x06AB5875` | `0x06AB5874` | 登记 PDP 状态回调，不触发拨号 |
 | 129 | E | `ql_set_data_call_asyn_mode` | `0x06AB6009` | `0x06AB6008` | 数据呼叫异步模式 |
 | 130 | E | `ql_set_lwip_dns` | `0x06AB6013` | `0x06AB6012` | 设置 DNS |
 | 131 | H | `ql_get_lwip_dns` | `0x06AB603D` | `0x06AB603C` | 读取 DNS |
@@ -634,7 +634,7 @@
 | 215 | E | `ql_set_sms_msg_mode` | `0x06AB7AE9` | `0x06AB7AE8` | 设置消息模式 |
 | 216 | E | `ql_set_sms_code_mode` | `0x06AB7BB3` | `0x06AB7BB2` | 设置编码 |
 | 217 | E | `ql_sms_send_text_msg` | `0x06AB7C8D` | `0x06AB7C8C` | 发送文本短信 |
-| 218 | E | `ql_sms_send_pdu_msg` | `0x06AB82C3` | `0x06AB82C2` | 发送 PDU 消息 |
+| 218 | E | `ql_sms_send_pdu_msg` | `0x06AB82C3` | `0x06AB82C2` | 将文本编码成 GSM-7 或 UCS2 PDU 后发送 |
 | 219 | E | `ql_sms_delete_msg` | `0x06AB86AB` | `0x06AB86AA` | 删除短信 |
 | 220 | E | `ql_get_sms_center_address` | `0x06AB8215` | `0x06AB8214` | 查短信中心 |
 | 221 | E | `ql_set_sms_center_address` | `0x06AB8751` | `0x06AB8750` | 设短信中心 |
@@ -651,7 +651,7 @@
 | 232 | E | `ql_get_sms_msg_mode` | `0x06AB7B33` | `0x06AB7B32` | 读消息模式 |
 | 233 | E | `ql_get_sms_code_mode` | `0x06AB7C05` | `0x06AB7C04` | 读编码 |
 | 234 | E | `ql_get_sms_save_location_and_nums` | `0x06AB8907` | `0x06AB8906` | 存储位置与数量 |
-| 235 | E | `ql_sms_get_msg_status` | `0x06AB9083` | `0x06AB9082` | 读消息状态 |
+| 235 | E | `ql_sms_get_msg_status` | `0x06AB9083` | `0x06AB9082` | 读 SMS 本地初始化状态，0 就绪 |
 
 ### 9.15 lwIP socket 与解析（22 项，待接入 9 项）
 

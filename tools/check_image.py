@@ -193,6 +193,22 @@ FFI = {
     'ql_nw_get_operator_name': 0x06AB1F41,
     'ql_nw_get_cell_info': 0x06AB217F,
     'ql_nw_get_csq': 0x06AB1E37,
+    'ql_wan_start': 0x06AB5875,
+    'ql_sim_add_event_handler': 0x06A56BB9,
+    'ql_nw_add_event_handler': 0x06AB352D,
+    'ql_set_sms_msg_mode': 0x06AB7AE9,
+    'ql_sms_send_pdu_msg': 0x06AB82C3,
+    'ql_sms_delete_msg': 0x06AB86AB,
+    'ql_get_sms_center_address': 0x06AB8215,
+    'ql_search_sms_pdu_message': 0x06AB8E5D,
+    'ql_sms_add_event_handler': 0x06AB99EF,
+    'ql_get_sms_msg_mode': 0x06AB7B33,
+    'ql_get_sms_save_location_and_nums': 0x06AB8907,
+    'ql_sms_get_msg_status': 0x06AB9083,
+    'quectel_nv_fat_file_is_exist': 0x06A62079,
+    'quectel_nv_fat_read_file': 0x06A622E3,
+    'quectel_nv_fat_write_file': 0x06A6208B,
+    'quectel_nv_fat_delete_file': 0x06A628CF,
     'lwip_accept': 0x065FB663,
     'lwip_listen': 0x065FC4C7,
     'ql_adc_init': 0x06AD9D21,
@@ -901,8 +917,8 @@ def check_irq_calls(img, ck):
         name = names.get(a, '')
         if 'ql_rtos_get_systicks' in name:
             continue
-        if (name.startswith(('ql_', 'lwip_', 'mbedtls_', 'netif_', '__pender'))
-                or any(('Thunk_' + p) in name for p in ('ql_', 'lwip_', 'mbedtls_', 'netif_'))):
+        prefixes = ('ql_', 'lwip_', 'mbedtls_', 'netif_', 'quectel_nv_fat_', '__pender')
+        if name.startswith(prefixes) or any(('Thunk_' + p) in name for p in prefixes):
             bad.append('%#x %s' % (a, name))
             continue
         i = code.get(a)
@@ -1719,8 +1735,11 @@ def checks_net_demo(img, ck):
     rm_vals = [v for (_, _, _, _, v) in img.ldr_literals(rm)]
     need_rm = ['ql_uart_open', 'ec200a_hal3net4init', 'Modem10sim_status', 'Modem14network_status',
                'ql_nw_wait_register', 'Modem16read_default_apn', 'Modem15start_data_call',
-               'Modem14stop_data_call', 'Task5spawn', 'embassy3run']
+               'Task5spawn', 'embassy3run']
     miss_rm = [k for k in need_rm if not has(rm_calls, k)]
+    if has(rm_calls, 'stop_data_call') or sum('Modem15start_data_call' in a2n.get(t, '')
+                                             for _, _, t in Image.calls(rm)) != 1:
+        miss_rm.append('one initial PDP activation without stop')
 
     def saddr(sub):
         o = raw.find(sub)
@@ -1759,8 +1778,8 @@ def checks_net_demo(img, ck):
 
     # N4: background ThreadX worker: resolve + blocking sync TCP GET + dial retry
     bg = full('net_bg_worker')
-    bg_calls = with_helpers(bg, '9TcpStream7connect')
-    need_bg = ['Modem16read_default_apn', 'Modem14stop_data_call', 'Modem15start_data_call',
+    bg_calls = with_helpers(bg, '9TcpStream7connect', 'Modem14stop_data_call')
+    need_bg = ['Modem16read_default_apn', 'ql_stop_data_call', 'Modem15start_data_call',
                'sync10resolve_v4', 'lwip6socket', 'lwip15set_nonblocking', 'lwip13connect_start',
                'lwip13connect_check', 'lwip13send_nonblock', 'lwip13recv_nonblock',
                'lwip16wait_ready_since', 'lwip8close_fd', 'ql_rtos_task_sleep_ms']
@@ -1811,6 +1830,8 @@ def checks_net_demo(img, ck):
                b'reg_a=', b'reg_b=', b'dns ', b' -> ', b'sync ', b'async ', b'resp="', b'PONG\r\n',
                b'ERR commands: ', b'PING STATUS INFO CELL NITZ PWR USBNET [MODE 1|3|OPEN|CLOSE] ',
                b'DNS SYNC ASYNC HTTPS HTTPS_ASYNC HTTPS_INSECURE [host] LISTEN [LAN [port]] DIAL BOOT',
+               b'EVENTS SMS [READ|SEND|WATCH] NV [READ]', b'EVENTS registered=', b'SMS WATCH ON',
+               b'SMS READ index=', b'SMS SEND ', b' CPMS', b' crc32=0x', b'rust_ab_test:2',
                b'LISTEN LAN 0.0.0.0:', b'EC200A peer=', b'HTTP/1.0 200 OK', b'Content-Length: ',
                b'CELL', b' neighbors=', b' RTC=', b'PWR VBAT=', b' worktype=', b' status=',
                b'INFO IMEI=', b' ICCID=', b' IMSI=', b' CSQ=', b' RSRP(dBm)=', b' RSRQ(dB)=', b' SINR(raw)=',
@@ -1828,7 +1849,7 @@ def checks_net_demo(img, ck):
         ('Modem10sim_status', 'ql_sim_get_card_status'),
         ('Modem14network_status', 'ql_nw_get_reg_status'),
         ('Modem16read_default_apn', 'ql_nw_get_apn'),
-        ('Modem14stop_data_call', 'ql_stop_data_call'),
+        # LTO can inline the only stop call into manual DIAL, checked in N4.
         ('Modem15start_data_call', 'ql_start_data_call'),
         ('Modem15query_data_call', 'ql_get_data_call_info'),
         ('lwip6socket', 'lwip_socket'),
@@ -2043,6 +2064,95 @@ def checks_net_demo(img, ck):
     missing.extend(c for c in commands if c + b'\r\n\0' not in raw)
     ck.check(not missing and not boot, 'N13 蜂窝、电源与 RTC 只读查询，USBNET 指令与启动边界',
              'missing=%s boot=%s' % (missing, boot))
+
+    # Registration is single-slot. Check the actual callback literal loaded
+    # into r0 for each call. Check every outgoing branch in the small callback
+    # bodies, including tail calls. There is only one allowed indirect edge:
+    # Waker::wake via the vtable after the slot lock has restored CPSR.
+    callbacks = {'ec200a_pdp_event': 'ql_wan_start',
+                 'ec200a_nw_event': 'ql_nw_add_event_handler',
+                 'ec200a_sim_event': 'ql_sim_add_event_handler',
+                 'ec200a_sms_event': 'ql_sms_add_event_handler'}
+    errors = []
+    for cb, registration in callbacks.items():
+        sites = [k for k, _, t in Image.calls(rm) if registration == a2n.get(t)]
+        if (len(sites) != 1 or cb not in syms or not any(
+                r == 'r0' and v == img.addr(cb) for _, _, r, _, v in
+                img.ldr_literals(rm[max(0, sites[0]-5):sites[0]]))):
+            errors.append(registration)
+
+    enqueue = find1('6events7enqueue')
+    wake = find1('9WakerSlot4wake')
+    take = img.find_code('CriticalSectionRawMutex', 'Waker', '4take')
+    branch = re.compile(r'^b(?:lx|x|l)?(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)?$')
+    for name, allowed_target in [*((cb, enqueue) for cb in callbacks),
+                                 (enqueue, wake), (wake, take), (take, None)]:
+        if not name or name not in syms:
+            errors.append('missing callback/helper')
+            continue
+        start = img.addr(name)
+        end = start + img.size(name)
+        edges, indirect, masks = [], [], []
+        for i in full(name):
+            if i.mnem == 'cpsid' or (i.mnem == 'msr' and i.op.startswith('cpsr_c')):
+                masks.append(i.mnem)
+            if i.mnem.startswith(('ldr', 'mov', 'add')) and i.op.startswith('pc,'):
+                errors.append('computed PC at %#x' % i.addr)
+            if not branch.match(i.mnem):
+                continue
+            if i.op.startswith('#'):
+                addr = int(i.op[1:], 0) & ~1
+                if not start <= addr < end or i.mnem in ('bl', 'blx'):
+                    edges.append(a2n.get(addr, hex(addr)))
+                    if name == enqueue and masks != ['cpsid', 'msr']:
+                        errors.append('wake before IRQ restore')
+            elif i.op != 'lr' or not i.mnem.startswith('bx'):
+                indirect.append(i.addr)
+                if name == wake and edges != [take]:
+                    errors.append('indirect wake before slot take')
+        expected = [allowed_target] if allowed_target else []
+        if (edges != expected or len(indirect) != int(name == wake)
+                or masks != (['cpsid', 'msr'] if name in (enqueue, take) else [])):
+            errors.append((name, edges, indirect, masks))
+    poll = img.find('event_task_task', '4poll')
+    if not poll or not has(cnames(full(poll)), 'try_recv_event') or img.addr(poll) not in rm_vals:
+        errors.append('event consumer')
+    ck.check(not errors, 'N14 四个静态回调仅入队 → 恢复 IRQ → WakerSlot::wake，任务异步消费',
+             'errors=%s' % errors)
+
+    # SMS and NV side effects belong exclusively to explicit worker jobs.
+    # Require both directions of the edges, including any direct tail calls.
+    sms = find1('11diagnostics7sms_job')
+    nv = find1('11diagnostics6nv_job')
+    required = {'ql_sms_get_msg_status', 'ql_get_sms_center_address',
+                'ql_get_sms_save_location_and_nums', 'ql_search_sms_pdu_message',
+                'ql_get_sms_msg_mode', 'ql_set_sms_msg_mode', 'ql_sms_send_pdu_msg'}
+    missing = required - (cnames(full(sms)) if sms else set())
+    if not nv or not all(has(cnames(full(nv)), k) for k in ('7NvStore4save', '7NvStore4load')):
+        missing.add('NV A/B save and reload')
+    for job in (sms, nv):
+        if not job or short(job) not in bg_calls:
+            missing.add('worker job')
+    for stub in ('quectel_nv_fat_read_file', 'quectel_nv_fat_write_file', 'quectel_nv_fat_file_is_exist'):
+        if stub not in syms:
+            missing.add(stub)
+    owners = {**{k: ('11diagnostics7sms_job',) for k in required},
+              '11diagnostics7sms_job': ('net_bg_worker',), '11diagnostics6nv_job': ('net_bg_worker',),
+              '7NvStore4save': ('11diagnostics6nv_job',),
+              'quectel_nv_fat_write_file': ('7NvStore4save',),
+              'quectel_nv_fat_read_file': ('7NvStore4read',),
+              'ql_stop_data_call': ('net_bg_worker', 'Modem14stop_data_call'),
+              'Modem14stop_data_call': ('net_bg_worker',)}
+    unexpected = [k for k in ('ql_sms_delete_msg', 'quectel_nv_fat_delete_file') if k in syms]
+    for caller, (_, size, ty) in syms.items():
+        if ty not in 'tT' or not size or 'Thunk' in caller:
+            continue
+        for callee in cnames(full(caller)):
+            for sub, allowed in owners.items():
+                if sub in callee and not any(owner in caller for owner in allowed):
+                    unexpected.append((caller, sub))
+    ck.check(not missing and not unexpected, 'N15 短信、NV 写入与停拨限后台命令，无删除入口',
+             'missing=%s unexpected=%s' % (sorted(missing), unexpected))
 
 
 # ===========================================================================

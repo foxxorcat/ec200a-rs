@@ -106,14 +106,14 @@ OSLO 镜像最高地址 ≈ `0x06BF9854`。本仓库用到的固定地址（`cra
   |---|---|---|---|---|
   | `bringup` | 2,940 B（`0xB7C`） | `0x8` B @ `0x07330B7C` | `0x07330B88` | `0x13F478` = 1,307,768 B |
   | `embassy_demo` | 12,956 B（`0x329C`） | `0x310` B @ `0x073332A0` | `0x073335B0` | `0x13CA50` = 1,296,976 B |
-  | `os_demo` | 7,844 B（`0x1EA4`） | `0x308` B @ `0x07331EA8` | `0x073321B0` | `0x13DE50` = 1,302,096 B |
-  | `net_demo` | 29,708 B（`0x740C`） | `0x758` B @ `0x07337410` | `0x07337B68` | `0x138498` = 1,279,128 B |
-  | `periph_demo` | 43,248 B（`0xA8F0`） | `0xC10` B @ `0x0733A8F0` | `0x0733B500` | `0x134B00` = 1,264,384 B |
+  | `os_demo` | 7,848 B（`0x1EA8`） | `0x308` B @ `0x07331EA8` | `0x073321B0` | `0x13DE50` = 1,302,096 B |
+  | `net_demo` | 95,720 B（`0x175E8`） | `0x1110` B @ `0x073475E8` | `0x073486F8` | `0x127908` = 1,210,632 B |
+  | `periph_demo` | 46,144 B（`0xB440`） | `0xC10` B @ `0x0733B440` | `0x0733C050` | `0x133FB0` = 1,261,488 B |
 
 * `ql_rtos_task_create` 为五个应用的主任务各分配 16 KiB 栈（`0x4000`）。
   `periph_demo` 的 `periph_async` 线程另用 12 KiB（`0x3000`）。
   `os_demo` 的后台 ThreadX 线程另用 8 KiB = `0x2000`；`net_demo` 另有两个常驻 ThreadX 线程 —— 同步 worker
-  `net_bg`（12 KiB = `0x3000`）与 async reactor `net_reactor`（12 KiB = `0x3000`），也不占 APP heap。
+  `net_bg`（32 KiB = `0x8000`）与 async reactor `net_reactor`（12 KiB = `0x3000`），也不占 APP heap。
   原 `quecpython_task` 为 `0x10000`。
 * 保留 RAM（`0x07C00000..0x07C7FFFF`，MPU region 5：Normal Non-cacheable shareable，跨热复位保留）：
 

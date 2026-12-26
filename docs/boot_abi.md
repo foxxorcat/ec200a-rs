@@ -356,7 +356,7 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   `"DL magic set, reset to download"` 并切换出下载口。
 * 版本防呆：在 BETA0606 镜像上（同址 `[0x06BF2F84]=0x04000092`）不建任务、不复位，OSLO/AT 存活。
 * `tools/build.ps1` 五个应用的 `check.txt` 均通过，`bringup` 33/33，`embassy_demo` 42/42，
-  `os_demo` 36/36，`net_demo` 36/36，`periph_demo` 40/40。各自的 `verify.txt` 23/23 和
+  `os_demo` 36/36，`net_demo` 43/43，`periph_demo` 41/41。各自的 `verify.txt` 23/23 和
   `verify_orig_roundtrip.txt` 22/22 均通过。
 * `embassy_demo` **真机验证通过**（`96d69b2` 构建：raw 13,016 B / heap 1,296,880 B）：`Timer::after_secs(1)`
   1000 ms 节拍精准（`elapsed_ms` 落在 `1000n..1000n+5`）、每次心跳 `alloc::format!` 动态分配无泄漏、
@@ -364,7 +364,7 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   `BOOT`→下载。
   当前构建 raw 12,956 B / heap 1,296,976 B，`MEM` 预期 `start=0x073335B0 end=0x07470000 total=1296976`，待上机复核。
 * `os_demo` **真机验证通过**（用户实测并发统计与后台 `block_on(Timer)` 正常）。
-  当前构建 raw 7,844 B、heap 1,302,096 B。预期 port 3 每秒
+  当前构建 raw 7,848 B、heap 1,302,096 B。预期 port 3 每秒
   `os stats: mutex_val=<n> queue_rx=<n> block_on_cnt=<n> queue_tx=<n> main_adds=<n> bg_adds=<n> pending=<n> last_rx=<n>`，
   其中 `mutex_val` ≈15/s（主线程 10/s + 后台线程 5/s）、`block_on_cnt` ≈5/s（`block_on(Timer::after_millis(200))`）、
   `block_on(Timer)` 每次后台阻塞 200 ms（主线程与后台线程互相争抢 `Mutex<u32>` 的锁）；`PING`→`PONG`、`STATS`→立即打印、
@@ -373,16 +373,26 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
 * `net_demo` **真机验证**：4G 驻网与显式 PDP 拨号成功（分配 `ip=198.51.100.11`）；`DNS example.com`
   645 ms、`SYNC example.com` 1350 ms、`ASYNC example.com` 640 ms 均返回 HTTP 200 OK。
   在 `0a23218` 构建上，`ASYNC` 的 `[async] 7:recv` 期间 `net alive` 心跳持续输出、`reactor` 计数稳定递增，
-  证明 async socket 等待不再阻塞 Embassy 主执行器。上机序列：
+  证明 async socket 等待不再阻塞 Embassy 主执行器。
+* [核] `1fbd56b` 真机的 `CELL` 报 CHINA MOBILE LTE、EARFCN 40936、strength −112，`PWR` 报 VBAT 3862 mV、power_on 2。
+  `NITZ` 为 UTC 10:34:34、+8，RTC 为 18:35:44。两次读数折算后差 70 秒。
+  `HTTPS example.com` 三次、`HTTPS_ASYNC example.com` 两次和 `HTTPS www.baidu.com` 一次均通过 TLS 1.2 验证并返回 HTTP 200，
+  `heap_after` 在 1,578,080…1,578,816 B 范围内。见 [TLS 实测](tls_abi.md#52-实机验收和回归方法)。
+  RNDIS 下 `LISTEN LAN` 接入 `peer=192.168.43.100:55572`，同期 `USBNET worktype=3 status=0`。
+  [第四列](qpy_onchip_abi.md#2-usbnet端口与-pc-下游)反映 CID/PDP 绑定条件，不能单独判定本地入站链路。
+* [核] 当前 `net_demo` 在驻网前安装四个常驻事件观察者，启动只尝试一次 PDP 激活，失败后等待手动 `DIAL`。
+  接收回调只入队、锁外唤醒。上电不触发短信读发、NV 存取或 USB 共享开关。成功路径的串口顺序如下。
   `net demo: boot` → `net: sim status=<0..20>` →（每次尝试打印）`net: reg_a=<stat> reg_b=<stat> registered=<0/1>` →
   `net: registered` → `net: dial apn="..."` 或 `net: dial apn="" (empty -> network/default)` →
-  `net: dial ok ip=<v4> dns1=<v4> dns2=<v4>` → `net: shell ready (PING STATUS DNS [host] SYNC [host] ASYNC [host] DIAL BOOT)`，
+  `net: dial ok ip=<v4> dns1=<v4> dns2=<v4>` → `net: shell ready (PING STATUS INFO … EVENTS SMS [READ|SEND|WATCH] NV [READ])`，
   之后每秒 `net alive #<n> online=1 dns=<n> sync=<n> async=<n> reactor=<n>`。`net_reactor` 的
   ThreadX 优先级为 101（低于 `rust_main` 的 100），并在每轮 select 后睡眠 5 ms。命令：
   `PING`→`PONG`；`STATUS`→`net status: sim=.. reg_a=.. reg_b=.. reg=.. online=.. ip=.. dns1=.. dns2=.. dns_n=.. sync_n=.. async_n=..`；
   `DNS [host]`→`dns <host> -> <v4> ms=<n>`（默认 `example.com`，解析在后台 ThreadX 线程 `net_bg`）；
   `SYNC [host]`→`sync <host> ip=<v4> ms=<n> resp="HTTP/1.0 200 OK"`（阻塞 socket + `lwip_select` 分片）；
   `ASYNC [host]`→`async <host> ip=<v4> ms=<n> resp="HTTP/1.0 200 OK"`（非阻塞 connect + async 槽/reactor，
-  期间心跳不断）；`DIAL`→`dial ok ip=.. dns1=.. dns2=..`（worker 重试 PDP）；`BOOT`→软进下载。
+  期间心跳不断）。`DIAL` 手动停拨再激活，`BOOT` 软进下载。
+  `EVENTS` 查看计数与最近通知，`SMS WATCH` 只显示索引和存储。`SMS`、`SMS READ`、`SMS SEND`、`NV` 与 `NV READ` 由 32 KiB 栈的 `net_bg` 执行。
+  [未] 本批新命令尚待真机验证，详见 [分批验收](qpy_onchip_abi.md#73-建议排期)。
   所有 socket 都是非阻塞的，阻塞等待统一由 20 ms `lwip_select` 分片（持 `ec200a_hal::os::Mutex` 全局 lwIP 锁）实现，
   因此同一时刻同步线程与异步任务可以各持 fd 共存。

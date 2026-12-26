@@ -25,7 +25,8 @@ default = []
 # embedded-hal v1.0 traits + embedded-io byte streams; still zero-alloc.
 periph = ["dep:embedded-hal", "dep:embedded-io"]
 # 4G cellular management + lwIP sockets (`ec200a_hal::net`), sync API.
-net = ["dep:embedded-io"]
+# The fixed event ring also needs CriticalSectionRawMutex for sync consumers.
+net = ["dep:embedded-io", "dep:embassy-sync"]
 # OSLO TLS 1.2 client. No Rust allocator, OSLO owns its record buffers.
 tls = ["net"]
 # embassy async sockets (`ec200a_hal::net::async_io` when `net` is also on).
