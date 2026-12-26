@@ -20,6 +20,7 @@ Generic (any app):
     anywhere else in the image)
   * `write_all`: calls only `ql_uart_write`
   * panic handler: `bkpt #0` + self-loop present in a panic routine, no OSLO calls
+  * IRQ1: reject OS scheduling calls and indirect callbacks with IRQ masked
   * optional `--expect-bin`: LZMA-alone app.bin header/decompress == raw
 
 App-specific (`--app bringup` | `embassy_demo`):
@@ -826,6 +827,61 @@ def _rt_arm_consts(img, insns, target):
     return loads, stores
 
 
+def check_irq_calls(img, ck):
+    """Follow ARM paths from cpsid i up to CPSR restoration, including callees.
+
+    ThreadX may preempt on a semaphore *release*. Even a register-indirect
+    Waker call in this window is unsafe (utilities.c:2167). The tick accessor
+    only samples the OS counter. Thumb FFI stubs are checked at their targets.
+    """
+    code = {i.addr: i for _, body in img.text_disasm() for i in body}
+    names = {a: name for name, (a, _, kind) in img.syms.items() if kind in 'tT'}
+    starts = [a for a, i in code.items() if i.mnem == 'cpsid' and 'i' in i.op]
+    pending = [a + 4 for a in starts]
+    seen, bad = set(), []
+    branch = re.compile(r'^b(lx|x|l)?(eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)?$')
+    while pending:
+        a = pending.pop()
+        if a in seen:
+            continue
+        seen.add(a)
+        name = names.get(a, '')
+        if 'ql_rtos_get_systicks' in name:
+            continue
+        if name.startswith(('ql_', 'lwip_', '__pender')) or 'Thunk_ql_' in name or 'Thunk_lwip_' in name:
+            bad.append('%#x %s' % (a, name))
+            continue
+        i = code.get(a)
+        if i is None:
+            continue  # assembler stubs without symbol size
+        m, op = i.mnem, i.op
+        if (m == 'msr' and op.startswith('cpsr_') and 'c' in op.split(',')[0][5:]) or (m == 'cpsie' and 'i' in op):
+            continue
+        if m in ('pop', 'ldm', 'ldmia') and 'pc' in op:
+            continue
+        jump = branch.match(m)
+        if jump:
+            kind, cond = jump.groups()
+            if op.startswith('#'):
+                target = int(op[1:], 0) & ~1
+                pending.append(target)
+                # Follow panic itself, but it never returns to the next
+                # basic block (which can belong to a different IRQ state).
+                if not cond and re.search(r'panicking\d+panic(?:_|$)', names.get(target, '')):
+                    continue
+            elif op != 'lr' or kind != 'x':
+                bad.append('%#x %s %s' % (a, m, op))
+            if not cond and kind not in ('l', 'lx'):
+                continue
+        # A non-returning call can end exactly at the next function (e.g.
+        # panic_bounds_check). Only an explicit edge may enter that function.
+        if a + 4 not in names:
+            pending.append(a + 4)
+    ck.check(not bad and (bool(starts) or '__pender' not in img.syms),
+             'IRQ1 关 IRQ 路径无可调度 OS 调用、pender 或间接唤醒',
+             'cpsid=%d bad=%s' % (len(starts), bad[:10]))
+
+
 def checks_rt_wake(img, ck, label):
     """Cross-thread timer wake-up protocol (ARMED_WAIT), shared by B15 / O9:
     * schedule_wake loads ARMED_WAIT, 64-bit compares `at < armed` and calls
@@ -869,7 +925,7 @@ def checks_rt_wake(img, ck, label):
     if sw_cmp is not None:
         for j in range(sw_cmp + 1, min(len(sw_ins), sw_cmp + 12)):
             i = sw_ins[j]
-            if not (i.mnem.startswith('bl') and i.op.startswith('#')):
+            if not ((i.mnem.startswith('bl') or i.mnem == 'b') and i.op.startswith('#')):
                 continue
             if not is_release_target(int(i.op[1:], 16)):
                 continue
@@ -877,8 +933,8 @@ def checks_rt_wake(img, ck, label):
             if suffix in ('lo', 'cc'):          # conditional call: at < armed
                 sw_wake, sw_wake_kind = j, i.mnem
                 break
-            if i.mnem in ('bl', 'blx'):
-                # unconditional call: must be guarded by a preceding
+            if i.mnem in ('b', 'bl', 'blx'):
+                # Unconditional call or tail call must be guarded by a preceding
                 # conditional branch on the compare (lower/cc into the call,
                 # or hs/cs skipping over it).
                 for q in range(max(sw_cmp + 1, j - 6), j):
@@ -906,7 +962,7 @@ def checks_rt_wake(img, ck, label):
                          if t == sem_wait and idx > run_store), None)
     if run_store is not None and wait_idx is not None:
         re_targets = {a for a in (img.find_addr('ec200a_rt', 'embassy', 'next_deadline'),
-                                  img.find_addr('embassy_time_queue_utils', 'next_expiration')) if a is not None}
+                                  img.find_addr('ec200a_rt', 'embassy', 'next_expiration')) if a is not None}
         for (idx, _i, t) in calls_all(run_ins):
             if run_store < idx < wait_idx and t in re_targets:
                 run_recheck = idx
@@ -1022,7 +1078,7 @@ def checks_embassy_demo(img, ck):
     need = {
         'sem_wait': img.addr('ql_rtos_semaphore_wait'),
         'now': img.addr('_embassy_time_now'),
-        'next_exp': img.find_addr('embassy_time_queue_utils', 'next_expiration'),
+        'next_exp': img.find_addr('ec200a_rt', 'embassy', 'next_expiration'),
         'now_locked': img.find_addr('ec200a_rt', 'embassy', 'now_locked'),
     }
     # The ARMED_WAIT store + re-check makes `run` read the deadline twice; the
@@ -1475,6 +1531,18 @@ def checks_periph_demo(img, ck):
              'P10 BOOT → enter_download（0x07C7F048 magic + cache flush + reset）',
              'enter_download=%s' % (hex(dl) if dl else None))
 
+    # Even release() can cause an immediate switch to the executor. Keep
+    # the worker IRQ-enabled and reject the old lock-held wake implementation.
+    worker = img.disasm('offload_worker_entry')
+    wake = img.find_addr('ec200a_hal', 'WakerSlot', '4wake')
+    transfers = ('ql_rtos_semaphore_wait', 'ql_spi_read', 'ql_spi_write', 'ql_spi_write_read',
+                 'ql_i2c_write_ext', 'ql_i2c_read_ext_delay')
+    calls = img.call_targets(worker)
+    ck.check(wake is not None and wake in calls and not any(i.mnem == 'cpsid' for i in worker)
+             and all(img.addr(name) in calls for name in transfers)
+             and not img.find('embassy_sync', 'AtomicWaker', '4wake'),
+             'IRQ2 worker 等待、传输和完成通知在关中断区外，使用 WakerSlot')
+
     # P11: The ASSERT patch crosses Thumb -> ARM -> Thumb. Check the linked
     # addresses and the BETA0905 prologue independently of the Rust installer.
     patch = img.disasm('periph_assert_patch0', thumb=True, limit=3)
@@ -1752,6 +1820,7 @@ def main():
     ck.emit('')
 
     generic_checks(img, ck, args.expect_bin)
+    check_irq_calls(img, ck)
     if args.app == 'bringup':
         checks_bringup(img, ck)
     elif args.app == 'embassy_demo':

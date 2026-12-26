@@ -13,9 +13,7 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   收到 `BOOT` → 写 `0x07C7F048 = 0x444B4E4F` → 清 cache → `ql_power_reset()` →
   打印 `DL magic set, reset to download` 并切换出下载口；无 alloc、无 embassy。
   **真机验证**（2,080 B raw / 1,262 B app.bin 的构建）：心跳递增、`BOOT` 进下载、版本防呆
-  （底座不符时不建任务/不复位，OSLO/AT 存活）。当前构建 raw 2,532 B / app.bin 1,411 B（`ec200a-sys`
-  共 58 个 FFI 声明，链接期只保留业务代码实际引用的子集：bringup 仍只引用 13 个；行为代码未变），
-  静态校验 32/32。
+  （底座不符时不建任务/不复位，OSLO/AT 存活）。当前构建 raw 2,940 B / app.bin 1,507 B，静态校验 33/33。
 * **`apps/embassy_demo`** — `no_std + alloc` + embassy：应用层 `#[global_allocator]`
   `embedded_alloc::LlffHeap` 取自 `ec200a_rt::heap_region()`；ThreadX 信号量唤醒的
   `embassy_executor` + 以 `ql_rtos_get_systicks()`（ThreadX 5 ms tick）为基准的 `embassy_time_driver`；两个并发任务——
@@ -23,14 +21,14 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   heap used/free），(b) 异步轮询 port 3 RX：`PING`→`PONG`、`MEM`→堆统计、`BOOT`→软进下载。
   **真机验证通过**（`96d69b2` 构建：raw 13,016 B / heap 1,296,880 B，`MEM` 输出
   `start=0x07333610 end=0x07470000 total=1296880`）：1000 ms 节拍精准、动态分配无泄漏、1.24 MiB 堆健康。
-  当前构建（rt 直接调 `ec200a-sys`、不依赖 hal）raw 13,616 B / heap 1,296,264 B（`MEM` 预期
-  `start=0x07333878 end=0x07470000 total=1296264`），静态校验 41/41，待再次上机复核。
+  当前构建 raw 12,956 B / heap 1,296,976 B（`MEM` 预期
+  `start=0x073335B0 end=0x07470000 total=1296976`），静态校验 42/42，待再次上机复核。
 * **`apps/os_demo`** — 零分配 OS 原语验证：`ec200a_hal::os` 的 `Mutex<u32>`/`Queue<u32>`/`Task`/`block_on`；
   后台 ThreadX 线程与主线程并发争抢 mutex 累加并经 value-copy 队列传递；后台线程
   `block_on(Timer::after_millis(200))` 验证跨线程 `block_on`；主线程 embassy 执行器每秒打印
   `os stats: mutex_val=.. queue_rx=.. block_on_cnt=..`，保留 `PING`/`STATS`/`BOOT` 命令。
   无 `#[global_allocator]`、无 `alloc`。**真机验证通过**（并发统计与后台 `block_on(Timer)` 正常）；
-  当前构建 raw 8,524 B / app.bin 4,296 B，静态校验 35/35。
+  当前构建 raw 7,844 B / app.bin 3,828 B，静态校验 36/36。
 * **`apps/net_demo`** — 4G 联网 + lwIP 同步/异步共存验证（零分配、无 `alloc`）：上电在 port 3 打印
   SIM 状态 → 用 `ql_nw_wait_register(10, 2)` 循环等待双域驻网成功 → 读默认 APN（空则空串交给网络分配）
   → 显式 `ql_start_data_call(sim=1, IPv4, apn, "", "", 0)` 激活 PDP → 打印分配的 IPv4 与主备 DNS；
@@ -39,8 +37,8 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   `SYNC [host]`（后台 ThreadX 线程用阻塞 `sync::TcpStream` 发 `HTTP/1.0 GET /` 打印响应首行）、
   `ASYNC [host]`（embassy 任务用 `AsyncTcpStream`（非阻塞 connect + slot/reactor 唤醒）发同一请求，
   期间心跳继续）、`DIAL`（worker 重试拨号）、`BOOT`→软进下载。零分配（无 `#[global_allocator]`/`alloc`：
-  固定 8 个 async 槽 + 静态单任务槽 + 栈上缓冲区）。当前构建 raw 29,164 B / app.bin 13,319 B /
-  heap 1,279,616 B，静态校验 34/34。**真机验证**：4G 驻网与显式 PDP 拨号已实测成功（分配
+  固定 8 个 async 槽 + 静态单任务槽 + 栈上缓冲区）。当前构建 raw 29,708 B / app.bin 13,243 B /
+  heap 1,279,128 B，静态校验 36/36。**真机验证**：4G 驻网与显式 PDP 拨号已实测成功（分配
   `ip=198.51.100.11`（已脱敏））；`DNS`/`SYNC`/`ASYNC` 等其余命令待逐项真机记录。
 * **`apps/periph_demo`** — 强类型 / 异步片上外设、文件系统与低功耗验证（`Peripherals::take` +
   `reborrow`；`ec200a_hal` 的 `gpio`/`uart`/`spi`/`i2c`/`fs`/`pm`；零分配、无 `alloc`）：port 3 shell +
@@ -51,11 +49,12 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   `FS`（写测试文件 → 读回校验 → `write_atomic` 原子替换 → 清理）、`FS_KEEP`/`FS_READ`（跨重启保留）、
   `PM`（`autosleep_enable` + `SleepLock` 创建/释放 + `ql_usb_get_connect_state`）、`PING`、`BOOT`。
   另有 `CRASH`/`CRASH CLR`（回放/清除 `0x07C7F200` 的 fatal 黑匣子）、`CRASH TEST`
-  （写入并回放 TEST 记录，供复位保留自检）和 `DBG_MAIN`（切换 OSLO fatal 输出到主 UART/AT 脚67）；
-  启动横幅后自动回放上次记录。
+  （写入 TEST 记录，供复位保留自检）和 `DBG_MAIN`（切换 OSLO fatal 输出到主 UART/AT 脚67）。
+  启动横幅后自动回放上次记录。建议命令以 CR 或 LF 结束，详见 [USB shell](docs/usb_port3.md#32-appsperiph_demo-的-rx-与黑匣子命令)。
+  `SPI0_BLK` 和 `I2C_BLK [addr]` 可单独验证同步路径。
   所有异步外设等待均带超时，心跳独立运行。环回需 1 kΩ 短接：脚 1↔2（GPIO28→29）、63↔66
   （UART1 TX/RX）、38↔39（SPI0 MOSI/MISO）；I2C 41/42 需外部 1.8 V 上拉。
-  当前构建静态校验 36/36；真机结果待按命令逐项记录。
+  当前构建 raw 43,248 B / app.bin 17,447 B，静态校验 40/40。SPI0 和 I2C 的异步完成唤醒修复待真机复测。
 
 ## 工具链
 
@@ -109,7 +108,7 @@ crates/ec200a-hal/    只依赖 ec200a-sys（feature 默认全关，不拖累 br
                       periph（feature `periph`，启用 embedded-hal v1.0 + embedded-io）— 片上外设/文件/低功耗：
                         peripherals（Peripherals::take 单例 + Peri<'d,T>/reborrow；30 个 ZST 引脚与
                           UART/SPI/I2C 关联引脚类型约束，禁止同时复用）、
-                        gpio（Output/Input/Flex；ExtiInput 静态 AtomicWaker 等待边沿；HISR 无参回调
+                        gpio（Output/Input/Flex；ExtiInput 静态 WakerSlot 等待边沿；HISR 无参回调
                           只计数+wake，wait 完成/取消自动 disable+unregister）、
                         uart（Uart::new_blocking/new_async + split；Uart1/Uart2；异步 RX 使用
                           ql_uart_register_cb 的 (port,&len) 回调；最后一个半句柄 Drop 才 close）、

@@ -16,9 +16,9 @@ use super::Semaphore;
 ///
 /// Works with `embassy_time::Timer` when `ec200a-rt`'s `embassy` feature is
 /// linked in the application: `Timer::poll` registers the waker with the time
-/// driver, and the driver's `next_expiration` (driven by the executor loop on
-/// another thread, or by the same thread's own executor) calls
-/// `wake` → semaphore release → this thread re-polls and completes.
+/// driver. The executor's `next_deadline` takes each expired waker out of
+/// the queue, restores IRQ state, then calls `wake` → semaphore release →
+/// this thread re-polls and completes.
 ///
 /// # Threading
 /// * Callable from any ThreadX thread (including a background thread started

@@ -154,8 +154,9 @@ QuecPython Pin 页 `#label_pinmap` 按模组分表：`EC200A/UC200A` 列 **30 �
   trampoline 保存 [核]。
 - **一次触发后的屏蔽（IDA 复核）**：普通路径硬 ISR 清 `GPIOReg+0xA8` 与有效 flag，激活 HISR 后不恢复；
   wakeup 路径同样会屏蔽。重复触发必须重新 `ql_eint_enable` / `ql_eint_enable_wakeup`，不必重新 register [核]。
-- `ql_eint_register` 初次配置已做边沿使能；HAL 的 `ExtiInput` 在每个 wait 完成/取消时 disable+unregister，
-  下一次 wait 再 arm，符合该一次性契约 [核]。
+- `ql_eint_register` 初次配置已做边沿使能。HAL 给每个引脚分配一个静态 `WakerSlot`。HISR 先递增
+  事件计数，再取出等待者，退出槽位的临界区后调用 `wake`。`ExtiInput` 在 wait 完成或取消时
+  禁用中断、注销回调并清空槽位，下次 wait 再注册 [核]。
 
 ### 2.2 QuecPython GPIO → 芯片 GPIO 完整映射（47 项）
 
@@ -283,8 +284,9 @@ OSLO 内部另有 28 B/端口配置（`0x6C03C1C+28*port`：`+4` baud、`+8` dat
   `(ind_type, port, size)`；R0=port，R1 指向 RX 任务栈上的 `u32 readable_len`，返回后不得保留该指针 [核]。
 - 回调运行于 **`QlUARTRx` ThreadX 任务**，不是硬 ISR。底层先把字节写入 RX 环，`readable_len != 0`
   且已注册回调时投递 type=1/port/len 消息，任务再分发；`_ex` 才是另一 ABI：`(port, len按值, ctx)` [核]。
-- port1/2/3 共用事件生产者、RX 任务和消息语义；USB 路径确实以 port 3 调同一生产者，故 port3
-  静态回调路径完整可用。HAL 的异步 RX 只 latch 通知，实际 `ql_uart_read` 在执行器上下文执行 [核]。
+- port1/2/3 共用事件生产者、RX 任务和消息语义。HAL 的 RX 回调只递增计数、取出端口对应的
+  `WakerSlot` 等待者，退出临界区后再唤醒。执行器先调用 `ql_uart_read`，遇到空环时注册等待者并
+  立即重读，覆盖首次读取与注册之间到达的数据。接收 future 在 Drop 时清空槽位 [核]。
 - `ql_uart_register_tx_cb` 是另一个入口；本轮异步 TX 不依赖它，队列满时用 Timer 让出，不声称有
   硬件 TX 完成回调 [核]/[推]。
 
@@ -372,21 +374,15 @@ data；HAL 对空 write 返回 `-22`，不进入 OSLO。`rbuf==NULL && rdlen>0` 
 * 原版 app 的两个 init 序列都直接经 resolver 进入上述入口，MFPR/pinmux、时钟和外设配置由
   OSLO 自己完成，**没有前置 `ql_pin_set_func` 或独立电源域 API**。归档未找到 `ql_spi_demo.c` 或
   `ql_i2c_demo.c`，因此不编造官方 demo 对照。
-* 最终 periph_demo ELF 的 `ql_spi_init`/`ql_spi_write_read`/`ql_i2c_init`/`ql_i2c_read_ext_delay`
-  stub 分别是 `0x0733023F`/`0x0733025D`/`0x07330267`/`0x0733027B`（指令地址偶数），
-  均为 `movw/movt r12` + `bx r12` 到正确的 `0x06AD....|1` Thumb 入口；`blx` 调用点与 CSV、
-  p5 `{hash,fn}` 表和 p4 序言逐项一致，无 off-by-one/ARM/Thumb 错位。
-* `SPI0_BLK`/`I2C_BLK` 在 `rust_main` 的普通 Embassy executor poll 中执行，不在 UART RX
-  callback 或本项目 IRQ-disabled 临界区；`command_task` 不是独立 ThreadX 线程。`rust_main`
-  请求栈为 `0x4000`（16 KiB，见 `crates/ec200a-rt/src/lib.rs:203`），command POOL 为 456 B
-  （40 B header + 416 B future），不存在 command future 自身的大栈需求。
+* `periph_demo` 的 `ql_spi_init`/`ql_spi_write_read`/`ql_i2c_init`/`ql_i2c_read_ext_delay`
+  stub 均通过 `movw/movt r12` + `bx r12` 跳到 `0x06AD....|1` Thumb 入口。`blx` 调用点与 CSV、
+  p5 `{hash,fn}` 表和 p4 序言逐项一致。APP 地址随链接布局变化，反查时使用同一构建的 ELF。
+* `SPI0_BLK`/`I2C_BLK` 由 `rust_main`（16 KiB 栈）上的 Embassy `command_task` 同步执行。
+  `SPI0`/`I2C` 异步传输由 `periph_async`（12 KiB 栈）执行。两条路径的外设 FFI 均在临界区外。
 * `main.rs` 的 `log_ffi` 在 init/xfer/read 前打印 app stub `fn` 和当前 `SP`，并延时 20 ms；
   async transfer 前的 SP 是 executor 的 SP，不是 worker SP。诊断时先比较 `[spi] 1:init` /
   `[i2c] 1:init` 是否打印，区分 init 与 transfer 阶段。`I2C_BLK` 无参数默认只读 `0x08`，
   避免 112 地址同步扫描独占 executor 触发看门狗；完整扫描保留在异步 `I2C` 中。
-
-这些证据排除了“合法 port 的公开地址/绑定错误或缺少额外初始化”这一简单解释；尚未取得
-PC/LR/CFSR、复位原因或 OSLO 断言日志，不能把实际复位唯一归因于某个 FFI 入口。
 
 ### 3.6 xfer/read 调用图、原版实参与 fatal 抓现场
 
@@ -405,13 +401,18 @@ PC/LR/CFSR、复位原因或 OSLO 断言日志，不能把实际复位唯一归�
   I2C 原版 `0x0735D384` 直传 cmd/rbuf，cmdlen 取对象长度且 `<=2`，经 `0x0738E5FC` 到
   `0x06AD9A70`；Rust 的 `(cmd=NULL,cmdlen=0,rbuf,1,0)` 与原版零 cmdlen 在 OSLO 内同样跳过命令阶段。
   init 与 xfer 之间没有额外 sleep/PM/pinmux 调用。证据：`tools/scratch/app_xfer_callchains.md` [核]。
-* `log_spi_args` / `log_i2c_args` 现在打印原始 init rc 和全部实参（含缓冲地址、len、delay），
-  每条后延时 20 ms；`rust_main=100`、`periph_async=101`，worker 不会抢占主执行器。
-  当前 ELF 的 `command_task::POOL=0x07337BF0`（`.bss`），dispatch future=POOL+0xA8；
-  `SPI0_BLK` 的 TX=`0x07337CB8`、RX=`0x07337CC8`，`I2C_BLK <addr>` 的 rbuf=`0x07337CC9`，
-  都在 future POOL 的 `.bss`，不是 `.rodata` 或普通 C 栈。只有无参数 `I2C_BLK` 的单地址分支
-  使用运行时 SP；异步 worker 的 TX/cmd=`0x07337F28`、RX/rbuf=`0x07338028`（`.bss`）。
-  原版 SPI 的 OSLO RX 则是 calloc 动态缓冲，不能用地址段差异直接判非法。
+* `log_spi_args` / `log_i2c_args` 打印原始 init rc 和实参（含缓冲地址、len、delay）。异步传输使用
+  静态 `JOB` 中的 TX/cmd 和 RX/rbuf，取消等待也不会让 worker 访问已失效的调用者缓冲区。
+* **异步完成时的任务切换**。`e19adff` 真机 SPI0 / I2C 均记录 `utilities.c:2167` 的
+  `Task switch out, But INT disable`。对应 ELF 中 `R6=0x0733A8CC` 为 Embassy waker 的 `VTABLE`，
+  `R7=0x0733ACE0` 为 `command_task::POOL`，`R8=3` 为 `DONE`，`R9` 是传输长度（16 / 1）。
+  两次 FFI 均已返回。`periph_async` 发布 `DONE` 后在该版 `worker.rs:153` 调用 `DONE_WAKER.wake()`。
+  `AtomicWaker` 在 `0x07339460` 屏蔽 IRQ，`0x07339484` 间接调用 `wake_by_ref`，直到 `0x073394A4`
+  才恢复 CPSR。期间 `__pender` 释放信号量，可立即切换到优先级更高的 `rust_main`
+  （100 高于 101）。详见 [启动与异常 ABI](boot_abi.md)。
+* **唤醒约束**。完成通知和空闲通知都用 `WakerSlot`。临界区内只取出或替换 `Option<Waker>`，
+  克隆、释放和唤醒均在临界区外执行。worker 等待信号量、传输和拷贝数据时也不持有临界区。
+  共享 worker 只有一个传输槽和一个排队等待者槽。更多并发提交者需要在应用层串行化。
 * **fatal 输出通道**：默认普通 ASSERT/异常由 `0x0683DA2E` 写 debug UART0 `0xD4017000`（模块
   TX 脚12/RX脚11），不是 USB port3；若 `[0x06B21780]=0xDEAFBEED`，日志通道改为主 UART/AT
   `0xD4036000`（TX 脚67/RX脚68）。`EE@Exception` 只打印 PC/LR/SP/R0-R2，不打印 DFSR/DFAR [核]。
@@ -422,8 +423,10 @@ PC/LR/CFSR、复位原因或 OSLO 断言日志，不能把实际复位唯一归�
 * 增强异常记录区 `0x079A6020`（magic `0x57E2`，记录体 764 B）可在普通 fatal 路径写入，
   但启动 phase2 会校验、回放到 `EEhandlerV3_Log.bin`/ACAT（默认容量为 0 时不生成文件）后清区；
   统一帧和 `0x07C7F034` 复位标记也不能依赖 pure_app 下次启动读取（BSS 清零/启动清零）。
-  优先接 UART0，并在 fatal 前用 JTAG 抓帧；自有 `0x07C7F200` 则不被上述 OSLO 清理覆盖。
-  证据：`tools/scratch/crash_output_channel.md` [核]。
+  证据见 `tools/scratch/crash_output_channel.md` [核]。
+* **软件 ASSERT** 不刷新 `0x06C05124` 硬件帧。`periph_demo` 在 `0x0680958C` 入口捕获寄存器、
+  栈顶和断言参数，写到独立保留区 `0x07C7F200`。即使增强路径跳过普通日志格式化，热复位后
+  也可在 [USB port 3](usb_port3.md) 发送 `CRASH` 回放。
 
 ## 4. 冲突与禁区（RMII / UART0 / boot strap / 保留脚）
 
@@ -586,10 +589,11 @@ Pin 42 (I2C_SDA) ──[4.7 kΩ]── VDD_EXT (Pin 7, 1.8 V)
    若来料丝印/型号确为 V1 需重查。
 6. **GPIO44/45 的 GNSS/LA 原文**：Pin 页注 `EC200ACN_LA 不支持 GPIO44`、GNSS 型号作 GNSS_TXD/RXD；
    UART 页注 GNSS 型号 UART1 TX26/RX27；本机 CNHA 不在例外名单 → 63/66 可用 [核：网页]；仍需上板确认。
-7. **ExtInt 回调上下文/去抖**：回调经消息队列异步 [推]；`filter_time` 定时器消抖细节未逐一验证 [未]。
+7. **ExtInt 去抖**。回调运行于 HISR（见 §2.1），`filter_time` 定时器消抖细节未逐一验证 [未]。
 8. **EVB 限制**：EC200UA_C4-P01 是 EC200U(A) 板（40-pin 排针 3.3 V 电平转换）；1 kΩ 对测必须从模块脚/测试点
    飞线，且确认 EVB 网络无外部驱动 [核/推]。
-9. **无真机验证**：本文所有引脚/API 结论均为静态（IDA/文档），尚未上板实测。
+9. **真机范围**。SPI0 / I2C 的软件断言已有实机记录（见 §3.6）。唤醒修复后的连续传输和物理引脚
+   对测仍需上板验证。
 
 ---
 

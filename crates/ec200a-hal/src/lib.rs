@@ -50,4 +50,6 @@ pub mod spi;
 #[cfg(feature = "periph")]
 pub mod uart;
 #[cfg(all(feature = "periph", feature = "embassy"))]
+pub(crate) mod waker;
+#[cfg(all(feature = "periph", feature = "embassy"))]
 pub(crate) mod worker;

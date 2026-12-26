@@ -98,43 +98,22 @@ use crate::periph::Error;
 #[cfg(feature = "periph")]
 use crate::peripherals::Peri;
 #[cfg(all(feature = "periph", feature = "embassy"))]
+use crate::waker::WakerSlot;
+#[cfg(all(feature = "periph", feature = "embassy"))]
 use core::future::Future;
 #[cfg(all(feature = "periph", feature = "embassy"))]
 use core::pin::Pin;
 #[cfg(all(feature = "periph", feature = "embassy"))]
-use core::ptr::null;
-#[cfg(all(feature = "periph", feature = "embassy"))]
 use core::sync::atomic::{AtomicU32, Ordering};
 #[cfg(all(feature = "periph", feature = "embassy"))]
-use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use core::task::{Context, Poll};
 #[cfg(all(feature = "periph", feature = "embassy"))]
 use ec200a_sys::ffi;
-#[cfg(all(feature = "periph", feature = "embassy"))]
-use embassy_sync::waitqueue::AtomicWaker;
 
 #[cfg(all(feature = "periph", feature = "embassy"))]
-static P3_WAKER: AtomicWaker = AtomicWaker::new();
+static P3_WAKER: WakerSlot = WakerSlot::new();
 #[cfg(all(feature = "periph", feature = "embassy"))]
 static P3_EVENTS: AtomicU32 = AtomicU32::new(0);
-
-#[cfg(all(feature = "periph", feature = "embassy"))]
-unsafe fn p3_noop_clone(_: *const ()) -> RawWaker {
-    RawWaker::new(null(), &P3_NOOP_VTABLE)
-}
-#[cfg(all(feature = "periph", feature = "embassy"))]
-unsafe fn p3_noop(_: *const ()) {}
-#[cfg(all(feature = "periph", feature = "embassy"))]
-static P3_NOOP_VTABLE: RawWakerVTable =
-    RawWakerVTable::new(p3_noop_clone, p3_noop, p3_noop, p3_noop);
-#[cfg(all(feature = "periph", feature = "embassy"))]
-fn p3_noop_waker() -> Waker {
-    // SAFETY: static no-op vtable.
-    unsafe { Waker::from_raw(RawWaker::new(null(), &P3_NOOP_VTABLE)) }
-}
-#[cfg(all(feature = "periph", feature = "embassy"))]
-fn clear_p3_waker() {
-    P3_WAKER.register(&p3_noop_waker());
-}
 
 #[cfg(all(feature = "periph", feature = "embassy"))]
 extern "C" fn port3_rx_cb(_port: u32, _readable_len: *const u32) {
@@ -212,7 +191,7 @@ impl<'d> Port3<'d> {
 impl<'d> Drop for Port3<'d> {
     fn drop(&mut self) {
         #[cfg(all(feature = "periph", feature = "embassy"))]
-        clear_p3_waker();
+        P3_WAKER.clear();
     }
 }
 
@@ -252,6 +231,6 @@ impl<'a> Future for Port3RxFuture<'a> {
 #[cfg(all(feature = "periph", feature = "embassy"))]
 impl<'a> Drop for Port3RxFuture<'a> {
     fn drop(&mut self) {
-        clear_p3_waker();
+        P3_WAKER.clear();
     }
 }

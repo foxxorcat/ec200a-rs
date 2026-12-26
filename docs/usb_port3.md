@@ -16,8 +16,8 @@ USB REPL 是 UART **port 3**（虚拟 COM 口，host 侧即 AT/REPL 调试口；
 | `ql_uart_read(port, buf, len)` | `0x06A5552B` | 非阻塞：返回读到的字节数（`0`=空环）、`-4`=port≥4、`-11`=未 open/参数错。 |
 | `ql_uart_get_rx_data_len(port)` | `0x06A55639` | 返回 RX 环中可读字节数（未 open 时 0）。 |
 
-本仓库调用方式：`ql_uart_open(3, 115200, 0)`；写用 `write_all`（短写循环，最多 64 次）；
-RX 轮询 `rx_len` → `read`（每次最多 32 B，最多 8 轮/周期）。
+本仓库用 `ql_uart_open(3, 115200, 0)` 打开端口，用 `write_all` 处理短写（最多 64 次）。
+`bringup` 轮询 `rx_len` → `read`（每次最多 32 B，最多 8 轮/周期），`periph_demo` 用 RX 回调和异步读取。
 **必须先 `open` 再 `write`**；`[app+8]` 返回后 `quec_open` 任务被删，所以打开/收发都放在 Rust 任务里。
 
 ## 2. TX 门控（`*(u8*)0x06B32F54`）
@@ -40,7 +40,9 @@ RX 轮询 `rx_len` → `read`（每次最多 32 B，最多 8 轮/周期）。
   旧值存入诊断块 `+0x10`；之后每 1 s 的心跳不依赖主机先发数据。
 * 门控只影响 **TX 方向**；RX（`rx_len`/`read`）不受影响。
 
-## 3. 应用层行为（`apps/bringup`）
+## 3. 应用层行为
+
+### 3.1 `apps/bringup`
 
 1. `enable_tx()`（读旧值 → 写 1 → `dsb`）。
 2. `open()`：`ql_uart_open(3, 115200, 0)`；rc 记诊断块 `+0x14`。
@@ -50,6 +52,32 @@ RX 轮询 `rx_len` → `read`（每次最多 32 B，最多 8 轮/周期）。
    `B O O T`（`0x42 0x4F 0x4F 0x54`）。命中 → `ec200a_hal::download::enter_download()`（见 `boot_abi.md` §5）。
 5. 失败处理：`open` 返回负值（如 `-5`）时循环继续（`write_all` 返回 `-9`，每秒仍重试），**不复位**；
    `ql_rtos_task_create` 失败时 `[app+8]` 只记录错误码并返回，**不复位**。
+
+### 3.2 `apps/periph_demo` 的 RX 与黑匣子命令
+
+`QlUARTRx` 任务调用端口回调 `port3_rx_cb(port, &readable_len)`。回调只递增事件计数，
+从 `WakerSlot` 取出等待者，在恢复调用前的 IRQ 状态后再唤醒。`command_task` 中的 `read_async`
+先读 RX 环，空环时注册等待者再读一次。每次等待上限为 10 ms，超时后重新读取，回调注册失败时
+也能继续收命令。
+
+建议整行发送，使用 CR 或 LF 结束命令，例如 `CRASH CLR\r\n`。解析器收到 `CRASH` 前缀后
+继续等待参数，USB 分包不结束命令。`PING` 等无歧义的裸命令仍立即执行。`CRASH` 等有歧义的命令
+省略行尾时，连续 30 次读取超时（约 300 ms）后才执行已收全的命令。若先发 `CRASH` 再停顿超过
+此间隔，前缀会被当作独立查询。若已收到参数分隔空格，则继续等待参数或行尾。
+
+| 命令 | 行为 |
+|---|---|
+| `CRASH` | 与启动回放共用读取函数，每次重新读取保留区并校验。有效时打印 `generation`、寄存器以及可用的栈和文本，无有效记录时打印 `CRASH: no record`。 |
+| `CRASH CLR` | 清除记录的有效标记。魔数回读为零且重新查询无记录时才回复 `CRASH: cleared`，否则回复 `CRASH: clear failed (readback)`。 |
+| `CRASH TEST` | **覆盖当前记录**，写入带 `TEST` 文本的测试记录。请先保存需要分析的现场。 |
+
+`crash::clear()` 清除当前捕获状态 `ACTIVE`，用 volatile 写将 `0x07C7F200` 的 `CRSH` 魔数置零，
+按 32 B 步长对整条 420 B 记录执行 `DCCMVAC`，最后执行 `DSB SY` 并回读魔数。该操作保留其余
+记录字节，不影响 §5 的 `GAID` 诊断块。
+
+真机验收时，先用 `CRASH` 确认有记录。无记录时可用 `CRASH TEST` 建立样本。发送 `CRASH CLR`
+并确认回复 `CRASH: cleared`，立即查询一次，热复位后再查询一次。期间没有新故障时，两次查询和
+启动回放都应显示 `CRASH: no record`，下一次捕获应从 `generation=1` 开始。
 
 ## 4. 错误码速查
 

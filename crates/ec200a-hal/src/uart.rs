@@ -16,10 +16,8 @@ use core::ptr::null;
 #[cfg(feature = "embassy")]
 use core::sync::atomic::AtomicU32;
 #[cfg(feature = "embassy")]
-use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use core::task::{Context, Poll};
 use ec200a_sys::ffi;
-#[cfg(feature = "embassy")]
-use embassy_sync::waitqueue::AtomicWaker;
 #[cfg(feature = "embassy")]
 use embassy_time::Timer;
 
@@ -28,33 +26,14 @@ use crate::os::Task;
 use crate::periph::Async;
 use crate::periph::{Blocking, Error};
 use crate::peripherals::{Peri, UartToken};
+#[cfg(feature = "embassy")]
+use crate::waker::WakerSlot;
 
 static PORT_REFS: [AtomicUsize; 4] = [const { AtomicUsize::new(0) }; 4];
 #[cfg(feature = "embassy")]
-static RX_WAKERS: [AtomicWaker; 4] = [const { AtomicWaker::new() }; 4];
+static RX_WAKERS: [WakerSlot; 4] = [const { WakerSlot::new() }; 4];
 #[cfg(feature = "embassy")]
 static RX_EVENTS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
-
-#[cfg(feature = "embassy")]
-unsafe fn noop_clone(_: *const ()) -> RawWaker {
-    RawWaker::new(null(), &NOOP_VTABLE)
-}
-#[cfg(feature = "embassy")]
-unsafe fn noop(_: *const ()) {}
-#[cfg(feature = "embassy")]
-static NOOP_VTABLE: RawWakerVTable = RawWakerVTable::new(noop_clone, noop, noop, noop);
-#[cfg(feature = "embassy")]
-fn noop_waker() -> Waker {
-    // SAFETY: the vtable contains only no-op functions with a static address.
-    unsafe { Waker::from_raw(RawWaker::new(null(), &NOOP_VTABLE)) }
-}
-
-#[cfg(feature = "embassy")]
-fn clear_rx_waker(port: u32) {
-    RX_WAKERS[port as usize].register(&noop_waker());
-}
-#[cfg(not(feature = "embassy"))]
-fn clear_rx_waker(_port: u32) {}
 
 #[cfg(feature = "embassy")]
 fn rx_event(port: u32) {
@@ -132,7 +111,8 @@ fn close_port(port: u32) {
     }
     if old == 1 {
         PORT_REFS[idx].store(0, Ordering::Release);
-        clear_rx_waker(port);
+        #[cfg(feature = "embassy")]
+        RX_WAKERS[idx].clear();
         let _ = unsafe { ffi::ql_uart_close(port) };
     } else {
         PORT_REFS[idx].store(old - 1, Ordering::Release);
@@ -354,9 +334,7 @@ impl<'a> Future for RxFuture<'a> {
 #[cfg(feature = "embassy")]
 impl<'a> Drop for RxFuture<'a> {
     fn drop(&mut self) {
-        // AtomicWaker retains its registered waker by design.  Replace it with
-        // a no-op so a later ISR cannot touch a completed block_on stack frame.
-        clear_rx_waker(self.port);
+        RX_WAKERS[self.port as usize].clear();
     }
 }
 

@@ -11,6 +11,8 @@
 //! the future that owns that generation (or by the worker when that future
 //! was cancelled).  A new submitter can never recycle another job's DONE
 //! slot, so timeout cancellation cannot overwrite a live static transfer.
+//! One additional submitter can wait for the busy slot. Applications with
+//! more contenders must serialize their access to this shared worker.
 
 use core::cell::UnsafeCell;
 use core::future::Future;
@@ -18,13 +20,13 @@ use core::mem::MaybeUninit;
 use core::pin::Pin;
 use core::ptr::{null, null_mut};
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
-use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+use core::task::{Context, Poll};
 
 use ec200a_sys::ffi;
-use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::os::{Semaphore, Task};
 use crate::periph::Error;
+use crate::waker::WakerSlot;
 
 const BUF: usize = 256;
 const STACK: u32 = 0x3000;
@@ -79,18 +81,11 @@ static JOB: JobCell = JobCell(UnsafeCell::new(Job::new()));
 static STATE: AtomicU8 = AtomicU8::new(IDLE);
 static GENERATION: AtomicU32 = AtomicU32::new(0);
 static ACTIVE_GENERATION: AtomicU32 = AtomicU32::new(0);
-static DONE_WAKER: AtomicWaker = AtomicWaker::new();
-static BUSY_WAKER: AtomicWaker = AtomicWaker::new();
-
-unsafe fn noop_clone(_: *const ()) -> RawWaker {
-    RawWaker::new(null(), &NOOP_VTABLE)
-}
-unsafe fn noop(_: *const ()) {}
-static NOOP_VTABLE: RawWakerVTable = RawWakerVTable::new(noop_clone, noop, noop, noop);
-fn noop_waker() -> Waker {
-    // SAFETY: static no-op vtable; used to retire wakers on cancellation.
-    unsafe { Waker::from_raw(RawWaker::new(null(), &NOOP_VTABLE)) }
-}
+// Waking the executor can preempt this worker inside semaphore_release.
+// WakerSlot takes the registration with IRQ masked, then restores CPSR
+// before invoking any callback. FFI and job copies need no critical section.
+static DONE_WAKER: WakerSlot = WakerSlot::new();
+static BUSY_WAKER: WakerSlot = WakerSlot::new();
 
 struct SemCell(UnsafeCell<MaybeUninit<Semaphore>>);
 // SAFETY: initialized by the claim winner before READY; read-only afterwards.
@@ -116,10 +111,15 @@ unsafe extern "C" fn offload_worker_entry(_arg: usize) {
                 let _ = Task::sleep_ms(5);
                 continue;
             }
-            if STATE.load(Ordering::Acquire) != PENDING {
-                continue;
+            match STATE.compare_exchange(PENDING, BUSY, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => {}
+                Err(ABANDONED) => {
+                    // The submitter timed out before we consumed its semaphore.
+                    release_slot();
+                    continue;
+                }
+                Err(_) => continue,
             }
-            STATE.store(BUSY, Ordering::Release);
             let job = &mut *JOB.0.get();
             let kind = job.kind;
             let port = job.port;
@@ -138,21 +138,23 @@ unsafe extern "C" fn offload_worker_entry(_arg: usize) {
                 _ => -22,
             };
             job.result = rc;
-            // The result is visible before the state transition.  Only the
-            // completion future (or an explicit ABANDONED transition below)
-            // may reclaim this slot; the worker never steals a live future's
-            // DONE result.
-            if STATE.load(Ordering::Acquire) == BUSY {
-                STATE.store(DONE, Ordering::Release);
+            // Publish the result only if cancellation has not won the race.
+            // Nothing may touch JOB after the slot is handed back.
+            if STATE
+                .compare_exchange(BUSY, DONE, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                DONE_WAKER.wake();
             } else {
-                // A cancellation raced with the FFI call.  The job has now
-                // actually completed, so only the worker may reclaim it.
-                STATE.store(IDLE, Ordering::Release);
-                BUSY_WAKER.wake();
+                release_slot();
             }
-            DONE_WAKER.wake();
         }
     }
+}
+
+fn release_slot() {
+    STATE.store(IDLE, Ordering::Release);
+    BUSY_WAKER.wake();
 }
 
 fn ensure_worker() -> Result<(), Error> {
@@ -207,24 +209,15 @@ impl WorkerFuture {
         // A DONE result can be reclaimed only by its owner.  For a running
         // job, mark ABANDONED; the worker will finish the blocking FFI and
         // then reclaim the slot.  No submitter can touch it before then.
-        let state = STATE.load(Ordering::Acquire);
-        match state {
-            DONE => {
-                STATE.store(IDLE, Ordering::Release);
-                BUSY_WAKER.wake();
+        let mut state = STATE.load(Ordering::Acquire);
+        while matches!(state, PENDING | BUSY) {
+            match STATE.compare_exchange(state, ABANDONED, Ordering::AcqRel, Ordering::Acquire) {
+                Ok(_) => return,
+                Err(actual) => state = actual,
             }
-            PENDING | BUSY => {
-                STATE.store(ABANDONED, Ordering::Release);
-            }
-            STARTING => {
-                // Submission is synchronous: this state can only be observed
-                // by this future on the same executor thread.  A cancelled
-                // STARTING job has not been published to the worker yet, so
-                // reclaim it directly.
-                STATE.store(IDLE, Ordering::Release);
-                BUSY_WAKER.wake();
-            }
-            _ => {}
+        }
+        if state == DONE {
+            release_slot();
         }
     }
 }
@@ -253,18 +246,17 @@ impl Future for WorkerFuture {
         }
         let rc = job.result;
         this.completed = true;
-        STATE.store(IDLE, Ordering::Release);
-        BUSY_WAKER.wake();
+        // Retire this registration before another submitter can claim IDLE.
+        DONE_WAKER.clear();
+        release_slot();
         Poll::Ready(Error::check(rc))
     }
 }
 
 impl Drop for WorkerFuture {
     fn drop(&mut self) {
-        // AtomicWaker retains registrations.  Do not let a cancelled timeout
-        // leave a waker pointing at a completed block_on stack frame.
-        DONE_WAKER.register(&noop_waker());
-        if !self.completed {
+        if !self.completed && ACTIVE_GENERATION.load(Ordering::Acquire) == self.generation {
+            DONE_WAKER.clear();
             self.cancel();
         }
     }
@@ -292,7 +284,7 @@ impl Future for BusyFuture {
 
 impl Drop for BusyFuture {
     fn drop(&mut self) {
-        BUSY_WAKER.register(&noop_waker());
+        BUSY_WAKER.clear();
     }
 }
 
@@ -344,8 +336,7 @@ fn try_start(
     }
     STATE.store(PENDING, Ordering::Release);
     if let Err(e) = sem().release() {
-        STATE.store(IDLE, Ordering::Release);
-        BUSY_WAKER.wake();
+        release_slot();
         return Err(Error(e.code()));
     }
     Ok(Some(WorkerFuture {

@@ -183,6 +183,21 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
 * `acquire`: `mrs rX, cpsr; cpsid i`，返回旧 CPSR；`release`: `msr cpsr_c, rX` 恢复 I/F/T/M 位。
   **嵌套安全**：内层退出时恢复“进入前”的 IRQ 屏蔽状态（不是盲目 `cpsie i`）。
 * 被 `embassy-executor`、`embassy-time`、`embedded-alloc` 的 `LlffHeap` 共同使用（同一实现）。
+* **关 IRQ 时禁止调度**。在任务上下文，即使是 `ql_rtos_semaphore_release` 也可以使高优先级任务立即抢占。
+  HAL 的 `WakerSlot` 在临界区内只移动 `Option<Waker>`，退出后再调用 waker。阻塞 FFI、等待、
+  互斥锁和执行器通知均在外部。时间驱动在临界区内读取的 `ql_rtos_get_systicks` 只取计数器。
+  `check_image.py` 的 IRQ1 从 ARM `cpsid i` 跟踪分支、直接调用和 CPSR 恢复，拒绝区间内的调度调用
+  和寄存器间接回调。IRQ2 另查 `periph_demo` 的 worker 等待、传输和完成通知。
+* **BETA0905 切出检查**。IDA 中 `0x0683D51A` 读取当前任务 `[0x06B47A8C]`。当任务非空、
+  `[0x06B32C64] >= 6`（无符号）、任务与 `[0x06B30588]` 不同且传入的保存状态 `CPSR.I = 1`
+  （`LSLS R0,R5,#24` 后按符号位判断）时，`0x0683D54E` 调用 `0x068095EC` 报 `utilities.c:2167`。
+  栈上 Thumb LR `0x0683D553` 对应返回地址 `0x0683D552`。包装函数再从 `0x06809612` 调用
+  ASSERT 入口 `0x0680958C`，故入口 LR 为 `0x06809617`。
+* **诊断字段**。`0x0683D542` 取 `[0xB002F794 + 0xC]` 填入 `Task switch out, But INT disable: 0x%x`。
+  同一槽在 `0x0676328E` 的诊断中名为 `DisInt`。`0x0680B540` 和 `0x0680B574` 只在旧 I 位为 0 时
+  分别记录 LR 或调用者传入的返回地址。Rust 直接执行 `cpsid i` 不更新该槽，所以真机的
+  `0x37F3` 和 `0xD85` 可能来自更早一次 OSLO 关中断，不能据此计算时长或定位本次 Rust 调用点。
+  清除 Thumb 位后的低地址不在本次 OSLO 数据库中。
 
 ### 6.5 embassy 运行时（`crates/ec200a-rt/src/embassy.rs`，feature `embassy`，默认关闭）
 
@@ -195,14 +210,16 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
   （仅释放信号量，不重入 `poll()`；未初始化时安全跳过）。
 * **时间驱动**：`embassy_time_driver::Driver`（`now()` = 64-bit 毫秒计数 = `ql_rtos_get_systicks()`
   回绕扩展 ×5；
-  `schedule_wake(at, waker)` 入 `embassy_time_queue_utils::Queue`（容量 32，`generic-queue-32`）并立即唤醒已到期 waker；
+  `schedule_wake(at, waker)` 在 32 个静态槽中登记，同一等待者保留最早期限。满队时替换末槽，
+  退出临界区后唤醒被替换的等待者。`next_deadline()` 每次取出一个到期 waker，恢复 IRQ 状态后
+  唤醒，再重查队列。克隆和丢弃 waker 也在临界区外执行。
   若新 `at` 早于主循环当前已挂起的等待 deadline（`ARMED_WAIT`，队列原本为空/主循环正永久等待时为 `u64::MAX`），
   再调用一次 `__pender`（等价释放执行器信号量，仅释放不 poll，任意线程/ISR 安全）让主循环立即醒来重算超时；
   `at >= ARMED_WAIT` 时不额外唤醒（旧超时先到）。
   `embassy_time_driver::time_driver_impl!` 导出 `_embassy_time_now` / `_embassy_time_schedule_wake`；
   `embassy-time-driver/tick-hz-1_000` 由 rt 的 `embassy` feature 打开，消费方 `embassy-time` 必须同 tick 率）。
 * **主循环 `run()`**（不返回）：
-  `poll()` → `now = now_ticks()` → `next = next_deadline()`（内部 `queue.next_expiration(now)` 唤醒到期 waker）
+  `poll()` → `now = now_ticks()` → `next = next_deadline()`（处理已到期的 waker）
   → 若 `next <= now` 立即 `continue` 再 `poll()` → 否则 `timeout_ms = max(next - now, 5)`（1 ms tick；
   下限 5 ms = 一个 OS tick，避免 ms→tick 的 /5 截断与 0 等待空转；无定时器 `next == u64::MAX` →
   `0xFFFFFFFF` = 等待唤醒）→ `ARMED_WAIT.store(next, Release)`（无定时器时原样存 `u64::MAX`）→
@@ -217,16 +234,16 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
   * 含义：主循环即将睡到的绝对毫秒 tick（与 `Driver::now()` 同一扩展 64 位坐标）；`u64::MAX` = 无定时器/永久等待
     （`sem.wait(0xFFFFFFFF)`）。
   * `run()` 顺序：`ARMED_WAIT.store(next, Release)` → 重检 `next_deadline()`（进入时间驱动临界区读队列）→ `sem.wait()`。
-  * `schedule_wake()` 顺序：时间驱动临界区内入队 → `next_expiration(now)` → `ARMED_WAIT.load(Acquire)`；仅当
+  * `schedule_wake()` 顺序为临界区内入队 → 退出后处理满队通知 → `next_deadline()` → `ARMED_WAIT.load(Acquire)`。仅当
     `at < armed` 时 `pender()` 释放执行器信号量。
   * **无丢唤醒**：若新定时器在 `store` 之前入队，主循环的重检与 `schedule_wake` 的入队在同一临界区互斥，重检必然看到它
     （`next2 != next`）→ `continue` 重算；若在 `store` 之后入队，`schedule_wake` 的 `load(Acquire)` 必然看到新 `store`
     （Release/Acquire 配对）的 `next`：`at < next` 时 `pender()` 释放信号量使 `wait` 立即返回，`at >= next` 时旧超时
     `next` 先到、醒来重算即包含 `at`。因此不存在“登记/入队后主循环仍睡在旧超时或 forever”的窗口。
-  * **后台 `block_on(Timer::after_millis(200))` 不被饿死**：`Timer` 的 waker 是 `block_on` 的栈上局部信号量，只有执行器主循环
-    在 `now >= at` 时调用 `next_expiration` 才会 `wake` 它；后台线程注册 `at` 时若主循环正睡在更晚的 `next` 或 forever
+  * **后台 `block_on(Timer::after_millis(200))` 不被饿死**。`Timer` 的 waker 指向 `block_on` 的栈上局部信号量。
+    后台线程注册 `at` 时若主循环正睡在更晚的 `next` 或 forever
     （队列原本为空），`at < ARMED_WAIT` → `pender()` → 主循环醒来重算 `next = at` → 到点 `next_deadline()` 唤醒局部 waker
-    → 后台线程重 `poll` 完成。即便 `schedule_wake` 内 `next_expiration(now)` 已因 `at <= now` 立即唤醒该局部 waker，
+    → 后台线程重 `poll` 完成。即便 `schedule_wake` 内 `next_deadline()` 已因 `at <= now` 立即唤醒该局部 waker，
     也不依赖主循环参与。
   * `check_image.py` 断言：B15（embassy_demo）/ O9（os_demo）核对 `schedule_wake` 读 `ARMED_WAIT`、64-bit `subs/sbcs`
     比较、`at < armed` 时条件调用 `__pender`（或直接释放信号量），以及 `run()` 在 `wait` 前 store `ARMED_WAIT`、
@@ -322,7 +339,9 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   19 字帧、文本长度及 256 B 文本。`+0x160` 起为 16 个栈字，`+0x1A0` 为有效标志。
   先写 magic，再计算并写入 checksum，最后按 32 B 步长执行 DCCMVAC 并执行 DSB。
   回放校验 magic、固定长度 420、文本长度和整个记录的 checksum。无效记录不继承序号。
-  `periph_demo` 启动安装 hook 后自动回放，`CRASH` 可重新打印，`CRASH CLR` 清除，
+  `periph_demo` 启动安装 hook 后自动回放，`CRASH` 每次重新读取记录。`CRASH CLR` 清除 `ACTIVE`，
+  以 volatile 写将 `0x07C7F200` 的 magic 置零。完成 14 次 DCCMVAC 和 DSB 后回读魔数，
+  并确认 `record()` 为空才报告成功。下一次捕获从 `generation=1` 开始。
   `CRASH TEST` 写入测试记录，可手动热复位后用 `CRASH` 验证保留情况。
   `DBG_MAIN` 将 `*(u32*)0x06B21780` 置为 `0xDEAFBEED`（fatal 改走主 UART/AT 脚67）。
   普通 fatal 仍由 UART0（脚12）输出；`EE@Exception` 文本不含 DFSR/DFAR，需直接读帧。
@@ -336,19 +355,16 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   REPL 稳定输出 `pure rust alive #<n>`（每秒递增）；发送 `BOOT` 后打印
   `"DL magic set, reset to download"` 并切换出下载口。
 * 版本防呆：在 BETA0606 镜像上（同址 `[0x06BF2F84]=0x04000092`）不建任务、不复位，OSLO/AT 存活。
-* 构建产物检查（`tools/build.ps1`）：
-  * `-App bringup`：`check.txt` 32/32、`verify.txt` 23/23、`verify_orig_roundtrip.txt` 22/22 全部 PASS；
-  * `-App embassy_demo`：`check.txt` 41/41、`verify.txt` 23/23、`verify_orig_roundtrip.txt` 22/22 全部 PASS；
-  * `-App os_demo`：`check.txt` 35/35、`verify.txt` 23/23、`verify_orig_roundtrip.txt` 22/22 全部 PASS；
-  * `-App net_demo`：`check.txt` 34/34、`verify.txt` 23/23、`verify_orig_roundtrip.txt` 22/22 全部 PASS。
+* `tools/build.ps1` 五个应用的 `check.txt` 均通过，`bringup` 33/33，`embassy_demo` 42/42，
+  `os_demo` 36/36，`net_demo` 36/36，`periph_demo` 40/40。各自的 `verify.txt` 23/23 和
+  `verify_orig_roundtrip.txt` 22/22 均通过。
 * `embassy_demo` **真机验证通过**（`96d69b2` 构建：raw 13,016 B / heap 1,296,880 B）：`Timer::after_secs(1)`
   1000 ms 节拍精准（`elapsed_ms` 落在 `1000n..1000n+5`）、每次心跳 `alloc::format!` 动态分配无泄漏、
   1.24 MiB 堆健康（`MEM` 实测 `start=0x07333610 end=0x07470000 total=1296880 used=.. free=..`）；`PING`→`PONG`、
   `BOOT`→下载。
-  当前构建（rt 直接调 `ec200a-sys`，`ec200a-sys` 共 58 个 FFI 声明、链接期只保留被引用子集）raw 13,616 B /
-  heap 1,296,264 B，`MEM` 预期 `start=0x07333878 end=0x07470000 total=1296264`；静态校验 41/41，待再次上机复核。
-* `os_demo` **真机验证通过**（用户实测并发统计与后台 `block_on(Timer)` 正常；当前构建静态校验 35/35、
-  raw 8,524 B、heap 1,301,360 B）：预期 port 3 每秒
+  当前构建 raw 12,956 B / heap 1,296,976 B，`MEM` 预期 `start=0x073335B0 end=0x07470000 total=1296976`，待上机复核。
+* `os_demo` **真机验证通过**（用户实测并发统计与后台 `block_on(Timer)` 正常）。
+  当前构建 raw 7,844 B、heap 1,302,096 B。预期 port 3 每秒
   `os stats: mutex_val=<n> queue_rx=<n> block_on_cnt=<n> queue_tx=<n> main_adds=<n> bg_adds=<n> pending=<n> last_rx=<n>`，
   其中 `mutex_val` ≈15/s（主线程 10/s + 后台线程 5/s）、`block_on_cnt` ≈5/s（`block_on(Timer::after_millis(200))`）、
   `block_on(Timer)` 每次后台阻塞 200 ms（主线程与后台线程互相争抢 `Mutex<u32>` 的锁）；`PING`→`PONG`、`STATS`→立即打印、

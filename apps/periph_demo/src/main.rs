@@ -755,50 +755,55 @@ fn cmd_pm(p: &mut Peripherals) {
 // Shell
 // ---------------------------------------------------------------------------
 
-fn is_token(c: &[u8]) -> bool {
+fn split_command(line: &[u8]) -> (&[u8], &[u8]) {
+    let line = line.trim_ascii();
+    let pos = line
+        .iter()
+        .position(u8::is_ascii_whitespace)
+        .unwrap_or(line.len());
+    (&line[..pos], line[pos..].trim_ascii_start())
+}
+
+// Only fixed commands with no longer form are safe to dispatch byte-by-byte.
+fn is_bare_token(line: &[u8]) -> bool {
     matches!(
-        c,
+        line,
         b"PING"
             | b"GPIO"
             | b"UART1"
-            | b"SPI0"
             | b"SPI0_BLK"
-            | b"I2C"
-            | b"I2C_BLK"
-            | b"FS"
             | b"FS_KEEP"
             | b"FS_READ"
             | b"PM"
             | b"BOOT"
-            | b"CRASH"
             | b"DBG_MAIN"
     )
 }
 
-async fn dispatch(p: &mut Peripherals, line: &[u8]) {
-    let mut l = line;
-    while let Some((&b, rest)) = l.split_last() {
-        if b == b' ' || b == b'\t' || b == b'\r' {
-            l = rest;
-        } else {
-            break;
-        }
+// Some USB clients omit CR/LF. An idle gap can end an ambiguous command,
+// but a USB packet boundary alone must not split CRASH from CLR or TEST.
+fn complete_after_idle(line: &[u8]) -> bool {
+    let (cmd, arg) = split_command(line);
+    // A separator after a command that accepts arguments can also mean
+    // the sender is still typing. Wait for the suffix or a line ending.
+    if arg.is_empty()
+        && matches!(cmd, b"CRASH" | b"I2C" | b"I2C_BLK")
+        && line.last().is_some_and(u8::is_ascii_whitespace)
+    {
+        return false;
     }
-    let (cmd, arg) = match l.iter().position(|b| *b == b' ' || *b == b'\t') {
-        Some(pos) => {
-            let mut a = &l[pos + 1..];
-            while let Some((&b, rest)) = a.split_first() {
-                if b == b' ' || b == b'\t' {
-                    a = rest;
-                } else {
-                    break;
-                }
-            }
-            (&l[..pos], a)
-        }
-        None => (l, &b""[..]),
-    };
     match cmd {
+        b"CRASH" => matches!(arg, b"" | b"CLR" | b"TEST"),
+        b"I2C" | b"I2C_BLK" => arg.is_empty() || parse_u8(arg).is_some(),
+        b"SPI0" | b"FS" => arg.is_empty(),
+        _ => false,
+    }
+}
+
+async fn dispatch(p: &mut Peripherals, line: &[u8]) {
+    let (cmd, arg) = split_command(line);
+    match cmd {
+        b"" => {}
         b"PING" => put_line(b"PING", b"PONG"),
         b"GPIO" => cmd_gpio(p).await,
         b"UART1" => cmd_uart1(p).await,
@@ -811,20 +816,24 @@ async fn dispatch(p: &mut Peripherals, line: &[u8]) {
         b"FS_READ" => cmd_fs_read(p),
         b"PM" => cmd_pm(p),
         b"BOOT" => unsafe { download::enter_download() },
-        b"CRASH" => {
-            if arg == b"CLR" {
-                crash::clear();
-                put_line(b"CRASH", b"cleared");
-            } else if arg == b"TEST" {
+        b"CRASH" => match arg {
+            b"" => print_crash_record(),
+            b"CLR" => {
+                if crash::clear() && crash::record().is_none() {
+                    put_line(b"CRASH", b"cleared");
+                } else {
+                    put_line(b"CRASH", b"clear failed (readback)");
+                }
+            }
+            b"TEST" => {
                 crash::write_test();
                 put_line(
                     b"CRASH",
                     b"TEST written and cache-cleaned; reset then CRASH",
                 );
-            } else {
-                print_crash_record();
             }
-        }
+            _ => put_line(b"CRASH", b"usage: CRASH [CLR|TEST]"),
+        },
         b"DBG_MAIN" => {
             crash::debug_main();
             put_line(
@@ -834,7 +843,7 @@ async fn dispatch(p: &mut Peripherals, line: &[u8]) {
         }
         _ => put_line(
             b"periph",
-            b"commands: PING GPIO UART1 SPI0 SPI0_BLK I2C I2C_BLK FS FS_KEEP FS_READ PM BOOT CRASH DBG_MAIN",
+            b"commands: PING GPIO UART1 SPI0 SPI0_BLK I2C I2C_BLK FS FS_KEEP FS_READ PM BOOT CRASH [CLR|TEST] DBG_MAIN",
         ),
     }
 }
@@ -851,9 +860,11 @@ async fn heartbeat_task() {
 
 #[embassy_executor::task]
 async fn command_task() {
+    const IDLE_POLLS: u8 = 30; // 30 consecutive 10 ms timeouts
     let p = periph();
     let mut line = [0u8; LINE_MAX];
     let mut n = 0usize;
+    let mut idle_polls = 0u8;
     let mut tmp = [0u8; 32];
     loop {
         // Keep the port3 token only for this read.  It must be dropped before
@@ -866,6 +877,7 @@ async fn command_task() {
         drop(repl);
         match incoming {
             Ok(Ok(got)) if got > 0 => {
+                idle_polls = 0;
                 let mut i = 0;
                 while i < got {
                     let b = tmp[i];
@@ -881,13 +893,20 @@ async fn command_task() {
                         line[n] = b;
                         n += 1;
                     }
-                    if is_token(&line[..n]) {
+                    if is_bare_token(&line[..n]) {
                         dispatch(p, &line[..n]).await;
                         n = 0;
                     } else if n == line.len() {
                         n = 0;
                         put_line(b"periph", b"line too long");
                     }
+                }
+            }
+            Err(_) if n != 0 && idle_polls < IDLE_POLLS => {
+                idle_polls += 1;
+                if idle_polls == IDLE_POLLS && complete_after_idle(&line[..n]) {
+                    dispatch(p, &line[..n]).await;
+                    n = 0;
                 }
             }
             _ => {}

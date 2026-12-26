@@ -119,12 +119,15 @@ unsafe fn begin_record() -> &'static mut CrashRecord {
     }
 }
 
-pub fn clear() {
+/// Invalidate the retained record and confirm the magic word after DSB.
+/// A new capture sees an invalid header and starts again at generation one.
+pub fn clear() -> bool {
     critical_section::with(|_| unsafe {
         ACTIVE = false;
         write_volatile(&raw mut (*RECORD).magic, 0);
         flush_record();
-    });
+        read_volatile(&raw const (*RECORD).magic) == 0
+    })
 }
 
 /// Write a known-good TEST record for a manual reset / retention check.

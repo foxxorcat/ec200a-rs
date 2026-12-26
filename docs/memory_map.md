@@ -96,7 +96,7 @@ OSLO 镜像最高地址 ≈ `0x06BF9854`。本仓库用到的固定地址（`cra
   **仓库红线**：镜像 + `.bss` + heap 一律严格 `< 0x07470000`（`0x07480000` 起为 OSLO 运行期数据）；
   `link.ld` 的 `RAM_END = 0x07470000`，并有断言保证（`__bss_end`、`__heap_start/__heap_end`）。
 * 镜像 = `[0x07330000, __data_end)`（文件内容，`.data` 为空即到 `__data_end`）：`.header`(16 B) + `.text` + `.rodata`；
-  `.bss` 不随镜像加载，由 `[app+0]` 逐字节清零；`.bss` 起始 = `ALIGN8(__data_end)`。
+  `.bss` 不随镜像加载，由 `[app+0]` 清零，起始按实际对象要求对齐到 4 或 8 字节。
 * **heap 区** `[__heap_start, __heap_end) = [ALIGN8(__bss_end), 0x07470000)`：link.ld 导出符号，
   `ec200a_rt::heap_region()` 返回 `(start, size)`。`ec200a-rt`/`ec200a-hal` **不含分配器**；
   由应用决定用量并声明自己的 `#[global_allocator]`（`apps/embassy_demo` 用 `embedded_alloc::LlffHeap` 取整段）。
@@ -104,14 +104,16 @@ OSLO 镜像最高地址 ≈ `0x06BF9854`。本仓库用到的固定地址（`cra
 
   | 应用 | raw 文件 | `.bss` | `__heap_start` | heap 大小 |
   |---|---|---|---|---|
-  | `bringup` | 2,532 B（`0x9E4`） | 8 B @ `0x073309E4` | `0x073309F0` | `0x13F610` = 1,308,176 B |
-  | `embassy_demo` | 13,616 B（`0x3530`） | `0x348` B @ `0x07333530` | `0x07333878` | `0x13C788` = 1,296,264 B |
-  | `os_demo` | 8,524 B（`0x214C`） | `0x340` B @ `0x07332150` | `0x07332490` | `0x13DB70` = 1,301,360 B |
-  | `net_demo` | 29,164 B（`0x71EC`） | `0x790` B @ `0x073371F0` | `0x07337980` | `0x138680` = 1,279,616 B |
+  | `bringup` | 2,940 B（`0xB7C`） | `0x8` B @ `0x07330B7C` | `0x07330B88` | `0x13F478` = 1,307,768 B |
+  | `embassy_demo` | 12,956 B（`0x329C`） | `0x310` B @ `0x073332A0` | `0x073335B0` | `0x13CA50` = 1,296,976 B |
+  | `os_demo` | 7,844 B（`0x1EA4`） | `0x308` B @ `0x07331EA8` | `0x073321B0` | `0x13DE50` = 1,302,096 B |
+  | `net_demo` | 29,708 B（`0x740C`） | `0x758` B @ `0x07337410` | `0x07337B68` | `0x138498` = 1,279,128 B |
+  | `periph_demo` | 43,248 B（`0xA8F0`） | `0xC10` B @ `0x0733A8F0` | `0x0733B500` | `0x134B00` = 1,264,384 B |
 
-* 任务栈：`ql_rtos_task_create` 分配（`bringup`/`embassy_demo`/`os_demo`/`net_demo` 主任务 16 KiB = `0x4000`；
+* `ql_rtos_task_create` 为五个应用的主任务各分配 16 KiB 栈（`0x4000`）。
+  `periph_demo` 的 `periph_async` 线程另用 12 KiB（`0x3000`）。
   `os_demo` 的后台 ThreadX 线程另用 8 KiB = `0x2000`；`net_demo` 另有两个常驻 ThreadX 线程 —— 同步 worker
-  `net_bg`（12 KiB = `0x3000`）与 async reactor `net_reactor`（12 KiB = `0x3000`），也不占 heap）；
+  `net_bg`（12 KiB = `0x3000`）与 async reactor `net_reactor`（12 KiB = `0x3000`），也不占 APP heap。
   原 `quecpython_task` 为 `0x10000`。
 * 保留 RAM（`0x07C00000..0x07C7FFFF`，MPU region 5：Normal Non-cacheable shareable，跨热复位保留）：
 

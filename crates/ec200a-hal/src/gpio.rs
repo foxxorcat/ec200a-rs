@@ -430,37 +430,18 @@ pub fn read_level(pin: PinId) -> Result<bool, Error> {
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "embassy")]
+use crate::waker::WakerSlot;
+#[cfg(feature = "embassy")]
 use core::future::Future;
 #[cfg(feature = "embassy")]
 use core::pin::Pin as StdPin;
 #[cfg(feature = "embassy")]
 use core::ptr::null;
 #[cfg(feature = "embassy")]
-use core::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
-#[cfg(feature = "embassy")]
-use embassy_sync::waitqueue::AtomicWaker;
+use core::task::{Context, Poll};
 
 #[cfg(feature = "embassy")]
-static EXTI_WAKERS: [AtomicWaker; NPINS] = [const { AtomicWaker::new() }; NPINS];
-
-#[cfg(feature = "embassy")]
-unsafe fn exti_noop_clone(_: *const ()) -> RawWaker {
-    RawWaker::new(null(), &EXTI_NOOP_VTABLE)
-}
-#[cfg(feature = "embassy")]
-unsafe fn exti_noop(_: *const ()) {}
-#[cfg(feature = "embassy")]
-static EXTI_NOOP_VTABLE: RawWakerVTable =
-    RawWakerVTable::new(exti_noop_clone, exti_noop, exti_noop, exti_noop);
-#[cfg(feature = "embassy")]
-fn exti_noop_waker() -> Waker {
-    // SAFETY: static no-op vtable.
-    unsafe { Waker::from_raw(RawWaker::new(null(), &EXTI_NOOP_VTABLE)) }
-}
-#[cfg(feature = "embassy")]
-fn clear_exti_waker(index: usize) {
-    EXTI_WAKERS[index].register(&exti_noop_waker());
-}
+static EXTI_WAKERS: [WakerSlot; NPINS] = [const { WakerSlot::new() }; NPINS];
 
 #[cfg(feature = "embassy")]
 fn exti_event(index: usize) {
@@ -654,7 +635,7 @@ impl<'a, 'd> EdgeFuture<'a, 'd> {
         self.finished = true;
         if let Some(owner) = self.owner.as_mut() {
             owner.disarm();
-            clear_exti_waker(owner.pin.as_ref().unwrap().value.index());
+            EXTI_WAKERS[owner.pin.as_ref().unwrap().value.index()].clear();
         }
         match self.error.take() {
             Some(e) => Err(e),
@@ -702,7 +683,7 @@ impl<'a, 'd> Drop for EdgeFuture<'a, 'd> {
         if !self.finished {
             if let Some(owner) = self.owner.as_mut() {
                 owner.disarm();
-                clear_exti_waker(owner.pin.as_ref().unwrap().value.index());
+                EXTI_WAKERS[owner.pin.as_ref().unwrap().value.index()].clear();
             }
         }
     }

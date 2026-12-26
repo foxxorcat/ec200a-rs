@@ -18,7 +18,7 @@
 //!   tick count is extended to a monotonic 64-bit tick count (wrap after
 //!   `2^32` ticks ≈ 248.5 days is therefore transparent) and multiplied by 5 to
 //!   give the embassy tick: `TICK_HZ = 1_000` → **1 embassy tick = 1 ms**.
-//!   Timers are kept in an `embassy_time_queue_utils::Queue` (capacity 32);
+//!   Timers use 32 static slots. Only queue operations run with IRQ masked.
 //!   [`next_deadline`] drains expired wakers and returns the next deadline.
 //! * **Why not `[0xD4014090]`?**  That 32-bit free-running counter is readable
 //!   from APP (MPU region 9 covers it) but its exact frequency is NOT settled
@@ -67,7 +67,6 @@ use critical_section::Mutex as CsMutex;
 use embassy_executor::Spawner;
 use embassy_executor::raw::Executor;
 use embassy_time_driver::Driver;
-use embassy_time_queue_utils::Queue;
 
 use ec200a_sys::ffi::{
     ql_rtos_get_systicks, ql_rtos_semaphore_create, ql_rtos_semaphore_release,
@@ -101,11 +100,62 @@ fn raw_systicks() -> u32 {
     unsafe { ql_rtos_get_systicks() }
 }
 
+// A ThreadX semaphore release can immediately switch tasks. The generic
+// Embassy queue invokes Waker::wake during expiry and eviction, while its
+// caller still holds the lock. Separate those operations from notification.
+const TIMER_CAPACITY: usize = 32;
+
+struct Timer {
+    at: u64,
+    waker: Waker,
+}
+
+enum Next {
+    Wake(Waker),
+    Deadline(u64),
+}
+
 struct TimeInner {
-    queue: Queue,
+    timers: [Option<Timer>; TIMER_CAPACITY],
     last_raw: u32,
     /// Monotonic time in embassy ticks (1 tick = 1 ms).
     ms: u64,
+}
+
+impl TimeInner {
+    // Coalesce a task's timers to its earliest deadline. A full queue hands
+    // the displaced task back to the caller for re-polling after unlock.
+    fn schedule(&mut self, at: u64, waker: &Waker, pending: &mut Option<Timer>) -> Option<Timer> {
+        let mut vacant = None;
+        for (i, slot) in self.timers.iter_mut().enumerate() {
+            match slot {
+                Some(t) if t.waker.will_wake(waker) => {
+                    t.at = t.at.min(at);
+                    return None;
+                }
+                None if vacant.is_none() => vacant = Some(i),
+                _ => {}
+            }
+        }
+        let index = vacant.unwrap_or(TIMER_CAPACITY - 1);
+        core::mem::replace(&mut self.timers[index], pending.take())
+    }
+
+    // Move one due waker out at a time. No callback, allocation or array of
+    // deferred callbacks on the caller's stack. Recheck after each wake.
+    #[inline(never)]
+    fn next_expiration(&mut self, now: u64) -> Next {
+        let mut next = u64::MAX;
+        for slot in &mut self.timers {
+            if let Some(t) = slot {
+                if t.at <= now {
+                    return Next::Wake(slot.take().unwrap().waker);
+                }
+                next = next.min(t.at);
+            }
+        }
+        Next::Deadline(next)
+    }
 }
 
 /// Time driver + timer queue.  `embassy_time_driver::time_driver_impl!` below
@@ -118,7 +168,7 @@ impl TimeDriver {
     const fn new() -> Self {
         Self {
             inner: CsMutex::new(RefCell::new(TimeInner {
-                queue: Queue::new(),
+                timers: [const { None }; TIMER_CAPACITY],
                 last_raw: 0,
                 ms: 0,
             })),
@@ -146,26 +196,28 @@ impl Driver for TimeDriver {
     }
 
     fn schedule_wake(&self, at: u64, waker: &Waker) {
-        critical_section::with(|cs| {
-            let mut inner = self.inner.borrow(cs).borrow_mut();
-            inner.queue.schedule_wake(at, waker);
-            let now = Self::now_locked(&mut inner);
-            // Wake timers that are already due (at <= now) right away: their
-            // wakers call `__pender` -> semaphore release -> main loop polls.
-            let _ = inner.queue.next_expiration(now);
-            // Cross-thread wake-up: the main loop may be blocked in
-            // `sem.wait(timeout_ms)` until the deadline it published in
-            // ARMED_WAIT (or forever, `u64::MAX`).  If this new timer is
-            // earlier than that deadline, release the wake-up semaphore (the
-            // same effect as `__pender`; ISR-safe, non-blocking) so the loop
-            // returns from `wait`, re-reads the queue and arms the earlier
-            // timeout.  A timer at/after the armed deadline needs no extra
-            // release: the armed timeout already fires first.  `at` is in the
-            // same extended millisecond tick coordinate as `now`/`next`.
-            if at < ARMED_WAIT.load(Ordering::Acquire) {
-                pender(null_mut());
-            }
+        // Cloning and dropping a Waker can also invoke user code. Keep the
+        // unused clone outside the closure when a registration coalesces.
+        let mut pending = Some(Timer {
+            at,
+            waker: waker.clone(),
         });
+        let displaced = critical_section::with(|cs| {
+            self.inner
+                .borrow(cs)
+                .borrow_mut()
+                .schedule(at, waker, &mut pending)
+        });
+        drop(pending);
+        if let Some(timer) = displaced {
+            timer.waker.wake();
+        }
+        let _ = next_deadline();
+        // The queue is published before comparing with the executor's
+        // armed sleep. run() rechecks the queue after its matching store.
+        if at < ARMED_WAIT.load(Ordering::Acquire) {
+            pender(null_mut());
+        }
     }
 }
 
@@ -179,13 +231,19 @@ pub fn now_ticks() -> u64 {
 
 /// Drain expired timers (waking their wakers) and return the next deadline in
 /// ticks, or `u64::MAX` when no timer is scheduled.
-#[inline]
+#[inline(never)]
 pub fn next_deadline() -> u64 {
-    critical_section::with(|cs| {
-        let mut inner = DRIVER.inner.borrow(cs).borrow_mut();
-        let now = TimeDriver::now_locked(&mut inner);
-        inner.queue.next_expiration(now)
-    })
+    loop {
+        let next = critical_section::with(|cs| {
+            let mut inner = DRIVER.inner.borrow(cs).borrow_mut();
+            let now = TimeDriver::now_locked(&mut inner);
+            inner.next_expiration(now)
+        });
+        match next {
+            Next::Wake(waker) => waker.wake(),
+            Next::Deadline(at) => return at,
+        }
+    }
 }
 
 // ===========================================================================
@@ -235,7 +293,8 @@ static PEND_SEM_OBJ: PenderSem = PenderSem(UnsafeCell::new(None));
 fn pender(_context: *mut ()) {
     let h = PEND_SEM.load(Ordering::Acquire);
     if h != 0 {
-        // ISR-safe, non-blocking ThreadX put; never blocks.
+        // ISR-safe, but in task context a put may preempt immediately.
+        // Callers must have released any IRQ-masking critical section.
         unsafe {
             let _ = ql_rtos_semaphore_release(h as *mut u8);
         }
