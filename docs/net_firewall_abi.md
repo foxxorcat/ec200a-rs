@@ -9,7 +9,7 @@
 | RNDIS 能否先做试台 | [核] 用户在 `8b0c1b6` 上确认 PC `192.168.43.100` 经 RNDIS 访问 4G 公网。此前 `1fbd56b` 的 `LISTEN LAN` 证明本地入站。两次测量的范围不同。 |
 | 双向都走规则吗 | [核] 普通 USB 以太网 IPv4 入站有 L2 检查，WAN IP 入站不经这个 L2 入口。两者各有到达 IP 层匹配器的路径。存在前置转发、包标记、全局模式和地址例外。[未] 当前板实际流量经过哪条分支、是否每包匹配、是否命中任何规则。 |
 | 能否读流量 | [核] USB、ETH、PDP 有独立的驱动统计块。WAN 字节和包总量跨 PDP，另有各 netif 队列和输出包计数。[未] 无逐规则命中数证据，也没有独占某台 PC 的计费口径。 |
-| 下一项验证 | 第 6 节记录冷启实测。第 7 节验证显式 TCP 代理和直连的区别。 |
+| 显式 TCP 转发能否工作 | [核] `4721b65` 在 RNDIS 上完成 HTTP 和连续 3 次 HTTPS 转发，见[真机验收](#72-新镜像验收)。普通 NAT 仍独立工作。 |
 
 ## 1. 证据范围和地址还原
 
@@ -264,11 +264,33 @@ typedef struct Node {
 
 - [核] Windows 主机测试直接编译应用的 `proxy.rs` 和 HAL 的 `async_io.rs`，以本机 TCP、线程和时钟替换 OSLO/lwIP、ThreadX 和 Embassy 时间后端，模拟就绪通知及本板地址。11 轮覆盖服务端先发、双向二进制、每次至多 37 B 的短写、客户端半关闭、来源拒绝、缩短后的 accept/relay 超时、连接失败、零写和重复运行。6 轮成功连接各核对上行 12,345 B、下行 32,776 B，所有轮次结束后宿主 fd 表均空。另测 16 个非法输入及接口歧义。测试替身只用于主机，不进入固件。
 - [核] **主机运行新版转发函数，板上仍为 `39547e5`**。Python TLS 客户端连主机回环，出向 TCP 绑定 `192.168.43.100:52294`，经板上 RNDIS NAT 访问 `example.com`（`172.66.147.243:443`）。保留 SNI 和证书校验，TLS 1.3、HTTP 200，响应体 577 B，`PROXY END client_eof up=675 down=5372 err=n/a errno=n/a`。这里的 TLS 由 PC 终止，不能当作板载 mbedTLS 或新固件实测。
-- [未] 新镜像在 ARM、OSLO 实际套接字和板上 reactor 上的端到端转发、时延及清理仍需下节验收。主机回环替身映射了来源地址，无法证明设备实际按来源拒绝。未在板上执行任何 firewall 写命令。
+- [未] 主机回环替身映射了来源地址。板上验收只使用允许的 PC，未验证其他来源被拒绝。
 
 ### 7.2 新镜像验收
 
-1. 在 PC 确认 RNDIS 地址仍为 `192.168.43.100`，在 REPL 执行 `NETSTAT` 和 `FW DUMP`。先在 PC 获取目标当前 A 记录，避免固化 CDN 地址。下面使用 `example.com`，也可换成获准的 HTTPS 目标并保持主机名一致。
+**[核] `4721b65` 真机端到端验收通过。** 2026-12-26 23:01:05…23:01:51（UTC+8），COM19 与 RNDIS 同步采集。`PING` 返回 `PONG`，`STATUS` 为 `sim=1 reg=1 online=1`，`USBNET worktype=3 status=0`。USB `192.168.43.1/24` UP，ETH 同地址 DOWN，WAN `198.51.100.14/8` UP。PC 绑定 `192.168.43.100`。当时 `example.com` 的 A 记录为 `172.66.147.243`、`104.20.23.154`，本组选用后者。Windows curl 8.7.1 使用 `--connect-to` 保留主机名及 SNI，Schannel 负责校验证书，模组只转发 TCP 字节。
+
+| 模组监听端口 | PC 源端口 | 上游本地端点 `up_local` | PC→模组 / 模组→PC 有效载荷（B） | TCP 报文数 | curl 结果（退出码均为 0） |
+|---|---:|---|---:|---:|---|
+| 18101 本地 | 52161 | 无上游 | 81 / 118 | 9 | HTTP 200，正文 `EC200A peer=192.168.43.100:52161` 加 CRLF |
+| 18103 → 80 | 52162 | `198.51.100.14:49460` | 74 / 890 | 10 | HTTP 200，313 B 响应头和 577 B 正文 |
+| 18102 → 443 | 52163 | `198.51.100.14:49461` | 424 / 5469 | 24 | `HTTP=200 verify=0 bytes=577` |
+| 18104 → 443 | 52164 | `198.51.100.14:49462` | 424 / 5469 | 24 | `HTTP=200 verify=0 bytes=577` |
+| 18106 → 443 | 52165 | `198.51.100.14:49463` | 424 / 5469 | 23 | `HTTP=200 verify=0 bytes=577` |
+
+- [核] Npcap 非混杂采集，每包保留前 54 B，按两端 IPv4 和 PC 临时端口筛选，另含 `18105`。共 90 包，报告丢包 0。五条连接中，模组每个包的源端口均等于对应监听端口，无端口 0、无 RST，逐一核对双向 FIN 及其 ACK。例见 23:01:07.202 的 `18101 → 52161` 响应（SEQ=12996，118 B），随后 FIN（SEQ=13114），PC 确认至 13115。`18103` 同样从原端口发出 ACK、890 B 响应和 FIN。对照 §7.1，两条入口均未再出现早关监听器导致的端口清零。
+- [核] 表中载荷按 TCP 序号去重。四次代理均依次输出 `PROXY FIN up_eof`、`PROXY FIN client_eof` 和 `PROXY END client_eof`，`err=n/a errno=n/a`。串口 `up/down` 与抓包吻合。四份公网正文的 SHA256 均为 `25ddf2c883e0d1958ea971d279a7e4f0fd446724ee3db7db19dadabd4a62e484`。HTTPS 的载荷计数含 TLS 开销。
+- [核] `PROXY 18105 104.20.23.154:443` 无人接入，抓包中该端口为 0 包。约 29.86 s 后输出 `PROXY END accept timeout up=0 down=0 err=-110 errno=n/a up_local=n/a`。随后 `PING` 返回 `PONG`，`NETSTAT` 显示原 WAN 仍 UP。全组连续 45 次心跳（#1121…#1165）均为 `online=1`，`reactor` 逐次递增（103078…105170）。前后 `FW DUMP` 均为 `gate=0x00000000 mode=0 l2=0`，16 行共 448 B 逐字节相同且全零。
+
+**异常样本与判据**
+
+- [核] 恢复 PDP 前的 22:55:50…22:57:07，`STATUS` 初始报告 `online=1 ip=198.51.100.15`。对 `104.20.23.154` 的 HTTP 和 3 次 HTTPS 均在 `accepted` 后约 10 s 报 `upstream_connect_err up=0 down=0 err=-110 errno=n/a up_local=n/a`。PC 的请求已获正确端口 ACK，随后同一端口发 RST。该窗口 WAN 总 TX 增加 4981 B / 96 包，RX 增量为 0。22:56:37 首见 `online=0`，复查仍驻网，WAN 已变为 `0.0.0.0`。22:59:36 确认离线后，经授权仅执行一次 `DIAL`，获得 `198.51.100.14`。未重启，未执行 NV、USBNET、NAT 或防火墙配置写入。另一次沙箱内 Schannel 未能取得凭据，未发 ClientHello，不计入网络测试。
+- [核] 恢复后首组 `18102` 已收到 577 B 正文且 `verify=0`，但未在 curl 的 25 s 总时限内正常结束，退出码 28。串口输出 `PROXY END up_read_err up=424 down=5438 err=104 errno=104`，RNDIS 上无 RST。该次未计通过。同组 `18104`、`18106` 正常，随后按相同参数重跑完整一组得到上表。恢复后 HTTPS 共 6 次，5 次正常收尾。验收同时要求 curl 退出码 0、正文完整、两个方向 FIN 和无错误的 END。
+- [未] RNDIS 只观察 PC 与模组之间的 TCP。无法据此确定蜂窝侧建连超时及单次收尾异常的具体原因，亦不能证明长期稳定性。
+
+**复测步骤**
+
+1. 在 PC 确认 RNDIS 地址仍为 `192.168.43.100`，在 REPL 执行 `PING`、`STATUS`、`USBNET`、`NETSTAT` 和 `FW DUMP`，确认 WAN 在线。先在 PC 获取目标当前 A 记录，避免固化 CDN 地址。下面使用 `example.com`，也可换成获准的 HTTPS 目标并保持主机名一致。
 
 ```powershell
 $ip = [System.Net.Dns]::GetHostAddresses('example.com') |
@@ -283,11 +305,12 @@ if (!$ip) { throw 'No IPv4 address' }
 curl.exe -q -4 --noproxy "*" --interface 192.168.43.100 --http1.0 --max-time 25 --connect-to example.com:443:192.168.43.1:18102 -sS -o NUL -w "HTTP=%{http_code} verify=%{ssl_verify_result} bytes=%{size_download}" https://example.com/
 ```
 
-3. 预期 `PROXY connected peer=192.168.43.100:… up_local=<WAN IP>:<临时端口>`、HTTP 200、verify=0、双向非零计数和两条 FIN。`PROXY END` 以最后一个 EOF 标明结束方向。对照 `PING`、`NETSTAT`、`FW DUMP`、心跳和 reactor。若抓包，按 PC 临时端口过滤，确认 ACK、响应、FIN 的模组源端口始终是 18102，避免只过滤 18102 漏掉源端口 0。结束后端口应停止接入。另启一轮不接入，等待 `PROXY END accept timeout up=0 down=0`。无需重启或改 NAT。
-4. 另发 `PROXY 18103 <同一目标IPv4>:80`，看到 listen 后执行下列 HTTP 测试。继续使用 `LISTEN LAN 18101` 可单独验证本地服务。每轮等 END 或 LISTEN LAN 完成后再发命令。
+3. 预期 `PROXY connected peer=192.168.43.100:… up_local=<WAN IP>:<临时端口>`、curl 退出码 0、HTTP 200、verify=0、双向非零计数和两条 FIN。`PROXY END` 以最后一个 EOF 标明结束方向。换 `18104`、`18106` 分别重测，串口和 `--connect-to` 同步换端口。按 PC 临时端口过滤抓包，确认 ACK、响应、FIN 的模组源端口始终等于监听端口，避免漏掉源端口 0。另启 `18105` 不接入，等待 `PROXY END accept timeout up=0 down=0`。复查 `PING`、`NETSTAT`、`FW DUMP`、心跳和 reactor。无需重启或改 NAT。
+4. 另发 `PROXY 18103 <同一目标IPv4>:80`，看到 listen 后执行下列 HTTP 测试。等 END 后再单独发送 `LISTEN LAN 18101`，看到监听提示后执行第二条命令。
 
 ```powershell
 curl.exe -q -4 --noproxy "*" --interface 192.168.43.100 --http1.0 --max-time 25 --connect-to example.com:80:192.168.43.1:18103 -i http://example.com/
+curl.exe -q -4 --noproxy "*" --interface 192.168.43.100 --http1.0 --max-time 25 -i http://192.168.43.1:18101/
 ```
 
 **适用边界**　普通 RNDIS NAT 仍能绕过这个显式监听。若生产要求强制过滤，应由能约束全部出口的独立网关或受管网络策略保证所有目标流量经过策略点，再验证直连、IPv6、UDP、ICMP 和现有会话。这个实验只验证单条 TCP 字节流的转发。

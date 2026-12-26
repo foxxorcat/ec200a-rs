@@ -11,7 +11,7 @@
 > p5=`0x06B02F58`（数据/BSS），见 [`docs/memory_map.md`](memory_map.md) §3.1。
 >
 > 证据等级标注（全文统一）：
-> * **[核]** 本轮由 IDA 反编译/反汇编或原始字节直接核对（给出地址）；
+> * **[核]** 由 IDA 反编译/反汇编或原始字节直接核对（给出地址），或有标明版本的真机记录。
 > * **[推]** 由 APP 调用点 / OSLO 调用链推断（给出调用点地址），签名或语义未逐条反汇编确认；
 > * **[未]** 静态无法确认，或本轮未追到，下一轮需实测/补查。
 >
@@ -26,6 +26,7 @@
 > 真机状态：`apps/net_demo` 的 4G 驻网与显式 PDP 拨号已实测成功（分配 `ip=198.51.100.11`）；
 > `DNS example.com` 645 ms、`SYNC example.com` 1350 ms、`ASYNC example.com` 640 ms 均返回 HTTP 200 OK。
 > 在 `0a23218` 构建上，`[async] 7:recv` 期间 `net alive` 心跳持续输出、`reactor` 计数稳定递增。
+> `4721b65` 已在 RNDIS 上验证本地监听、HTTP 转发和连续 3 次 HTTPS 转发，PC 严格校验证书，见 [§4.5](#45-ipv4-tcp-监听与接入)。
 > 以太网 RMII/低功耗/Flash 安全区另见 `docs/eth_pm_abi.md`。
 
 ---
@@ -693,7 +694,7 @@ lwip_close(fd);
   `lwip_close → 0x066935C4 → 0x0669780C` 经 TCP/IP 任务处理关闭。`tcp_close_shutdown` 处理 LISTEN 时在 `0x0663AE66` 调 `0x0663AC10`。
   它用 `0x066EE6CC` 表的第 1…3 项遍历 bound、active、TIME_WAIT 链，`+0xE0` 匹配时，`0x0663AC54` 以 STRH 清零 `+0x40`，`0x0663AC58` 再清 `+0xE0`。
   `tcp_input` 从 `[0x06B5209C]` 查 active PCB，`0x0664178A…94` 要求 `+0x40` 等于入包目的端口。未匹配且来包非 RST 时可经 `0x06691F6C` 发复位。
-  [真机 TCP 头](net_firewall_abi.md#71-已完成的主机与链路实测)也观察到源端口 0。HAL 的原始返回类型不自动延长监听器寿命，调用者应遵守这个顺序。
+  [`39547e5` 真机 TCP 头](net_firewall_abi.md#71-已完成的主机与链路实测)也观察到源端口 0。HAL 的原始返回类型不自动延长监听器寿命，调用者应遵守这个顺序。
 * **[核] 半关闭与地址**：`0x065FE724…34` 将 `how=1` 变成 `(conn,0,1)`，`0x06694BBE` 合成位 2 交给 `0x06693FEE`。
   `AsyncTcpStream::shutdown_write` 在锁内处理正错误码和 -1/errno，保留反向读。`0x065FE984` 置 R3=1 跳到 `0x065FE7AC`（getpeername 置 0）。
   `0x065FE826…46` 生成 16 B IPv4 地址，`0x065FE956…6A` 截断复制，长度 0 会当成完整长度。`local_addr` 提供非零容量，检查长度、首字节与 AF_INET，再解析网络序端口和 IPv4。
@@ -705,9 +706,15 @@ lwip_close(fd);
   **所有可达 IPv4 接口都在监听范围内，可能包括 WAN。** 在受控环境中使用。仅 accept 一次，保留监听器至子连接收尾。
   最多读 768 B 或等 500 ms，兼容不发请求的 nc。HTTP/1.0 响应仅带对端 IPv4 与源端口，不反射请求内容。
   写完传播 FIN，未读到 EOF 时再等最多 750 ms、最多 8 次读。30 s 总预算覆盖接入与收发，超时丢弃 future，先清子连接再清监听。
+  **[核]** `4721b65` 的 PC 端口 52161 收到 `18101` 发来的 118 B HTTP 响应（84 B 头、34 B 正文）和 FIN。
+  双方确认 FIN，模组最后一个 ACK 仍来自 `18101`。同一测试在 `39547e5` 的响应和 FIN 源端口为 0。
 * **[核]** [PROXY](net_firewall_abi.md#7-单次-tcp-转发实验) 由 REPL 显式指定一次 TCP 目的地，仅在本板 USB 地址监听。
   接入后保留未武装的监听槽，校验 PC 再连上游。两个流各占一个槽。一次只轮询各 fd 的一个读等待，
   转写前取消另一个读等待。任一端 EOF 都向另一端传播 SHUT_WR，反向仍可传送，双 EOF、错误或总超时收尾。
+  **[核]** `4721b65` 最终一组 HTTP 及 3 次 HTTPS 的 `up_local` 均为 `NETSTAT` 的 WAN 地址 `198.51.100.14`，
+  本地端口依次为 49460…49463。4 次均记录两个方向的 `PROXY FIN`，`PROXY END client_eof` 无错误。
+  另一轮 `18104` 的 `client_eof` 先到，最终 `PROXY END up_eof`，也完整收到正文。两种半关闭顺序均有板上证据。
+  见[真机抓包与异常样本](net_firewall_abi.md#72-新镜像验收)。`up_local=n/a` 时先看建连结果，不能据此推断出口。
 * **[核]** [UsbNet](../crates/ec200a-hal/src/net/usbnet.rs) 用 #119/#122 执行固定的 CRLF 命令，后台任务完成整个查询。
   `USBNET` 只读 `QCFG` 第 1 列和 `QNETDEVCTL` 第 3 列（零基）。`worktype=1` 为 ECM，3 为 RNDIS，
   其他数字仅显示。`status` 是 OSLO 的 CID/PDP 绑定判定，与 USB 枚举、DHCP 租约及本地 TCP 可达性分别验收。
@@ -837,7 +844,8 @@ lwip_close(fd);
   ready 时压低主执行器调度；`Waker::wake()` 在两把锁都释放后执行。
 * `ASYNC` 域名解析仍通过 `net_bg` worker，`ASYNC <ip>` 直接跳过 DNS；命令增加 `[async] 1:parse` 至
   `[async] 8:done` 阶段日志，`net alive` 增加 `reactor=<u32>` 循环计数。`0a23218` 上已验证异步 HTTP
-  与心跳共存。新增监听及取消路径仍需按 §4.5 复测。
+  与心跳共存。**[核]** `4721b65` 最终一组从本地监听到 `18105` 无人接入超时及恢复，`net alive` 连续 #1121…#1165，
+  `reactor` 从 103078 增至 105170。超时后 `PING` 和 `NETSTAT` 均正常。该组覆盖双向转发和取消接入等待，未做长期压力测试。
 
 ---
 
