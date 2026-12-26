@@ -1,12 +1,17 @@
 """Serve an EC200A CRASH text record or BETA0905 RAM dump to read-only ARM GDB."""
 import argparse
 from dataclasses import dataclass, field
+from hashlib import sha256
 import os
+from pathlib import Path
 import re
+import shlex
 import socket
+import subprocess
 import sys
+import tempfile
 
-from ramdump import RamDump, Thread
+from ramdump import DDR, RamDump, Thread
 
 PORT = 2333
 PACKET = 4096
@@ -188,14 +193,77 @@ def serve(snap, source, dest):
         detached = cmd in ('D', 'D;1')
 
 
+def launch_gdb(args, image):
+    """Use a private RSP pipe. No TCP listener and no GDB Python dependency."""
+    import oslo_cfi
+
+    elf = Path(args.elf).resolve(strict=True)
+    oslo_cfi.check_app(image, elf)
+    helper = oslo_cfi.build(image)
+    root = Path(__file__).resolve().parents[1]
+    scratch = root / 'tools/scratch'
+    scratch.mkdir(exist_ok=True)
+    # GDB pipes may invoke a shell. Keep untrusted capture paths out of the
+    # command entirely. The local child gets the directory via its environment.
+    python = Path(sys.executable).as_posix()
+    if os.name == 'nt':
+        if any(c in python for c in '%!"\r\n'):
+            raise ValueError('unsupported Python executable path for GDB pipe')
+        python = f'"{python}"'
+    else:
+        python = shlex.quote(python)
+    # The pipe child reopens the capture. Reject a switched directory or
+    # modified DDR before GDB can load rules for a different image.
+    env = dict(os.environ, EC200A_GDB_DUMP=str(Path(args.ramdump).resolve(strict=True)),
+               EC200A_GDB_DDR=sha256(image.regions[DDR]).hexdigest())
+    with tempfile.TemporaryDirectory(prefix='gdb-', dir=scratch) as tmp:
+        work = Path(tmp).relative_to(root)
+        commands = ['set pagination off', 'set width 0', 'set remotetimeout 10',
+                    f'target remote | {python} -B tools/crash_gdb.py --stdio --session']
+        if helper:
+            cfi = work / 'oslo.elf'
+            (root / cfi).write_bytes(helper)
+            commands.extend(['set trust-readonly-sections on', 'set confirm off',
+                             f'add-symbol-file {cfi.as_posix()}', 'set confirm on'])
+        if args.batch:
+            # Use one command file so a later successful detach cannot mask a
+            # failed setup or an invalid thread selection in batch mode.
+            commands.extend(args.ex)
+            commands.append('detach')
+        else:
+            commands.append('set pagination on')
+        init = work / 'init.gdb'
+        (root / init).write_text('\n'.join(commands) + '\n', encoding='utf8')
+        cmd = ['arm-none-eabi-gdb', '-nx', '-nh', '-iex', 'set auto-load off']
+        if args.batch:
+            cmd.append('-batch')
+        cmd.extend([str(elf), '-x', str(init)])
+        if not args.batch:
+            for op in args.ex:
+                cmd.extend(['-ex', op])
+        return subprocess.run(cmd, env=env, cwd=root).returncode
+
+
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('log', nargs='?', help='UTF-8 serial log, default stdin to EOF')
     ap.add_argument('--ramdump', metavar='DIR', help='BETA0905 DDR, EE_Hbuf and optional DTCM directory')
     group = ap.add_mutually_exclusive_group()
+    group.add_argument('--elf', metavar='APP.ELF', help='launch ARM GDB with verified OSLO CFI (needs --ramdump)')
     group.add_argument('--stdio', action='store_true', help='binary RSP on stdin/stdout, needs log or --ramdump')
     group.add_argument('--port', type=int, default=PORT, help='loopback TCP port, 0 for automatic assignment')
+    ap.add_argument('--batch', action='store_true', help='run GDB commands, detach and exit (with --elf)')
+    ap.add_argument('-ex', action='append', default=[], help='run a local GDB command after setup (repeatable)')
+    ap.add_argument('--session', action='store_true', help=argparse.SUPPRESS)
     args = ap.parse_args()
+    if args.session:
+        if not args.stdio or args.ramdump or not os.environ.get('EC200A_GDB_DUMP'):
+            ap.error('missing private GDB session')
+        args.ramdump = os.environ['EC200A_GDB_DUMP']
+    if args.elf and not args.ramdump:
+        ap.error('--elf needs --ramdump')
+    if (args.batch or args.ex) and not args.elf:
+        ap.error('--batch and -ex need --elf')
     if args.ramdump and args.log is not None:
         ap.error('choose --ramdump or a text log')
     if args.stdio and not args.ramdump and args.log in (None, '-'):
@@ -204,6 +272,10 @@ def main():
         ap.error('invalid port')
     if args.ramdump:
         dump = RamDump(args.ramdump)
+        if args.session and sha256(dump.regions[DDR]).hexdigest() != os.environ.get('EC200A_GDB_DDR'):
+            raise ValueError('DDR changed after CFI verification')
+        if args.elf:
+            return launch_gdb(args, dump)
         snap = Snapshot(dump=dump)
         print(f'{dump.ee_label} checksum={dump.checksum:#06x} contexts={len(dump.threads)} '
               f'FATAL text: {dump.fatal!r}', file=sys.stderr, flush=True)
@@ -236,6 +308,6 @@ def main():
 
 if __name__ == '__main__':
     try:
-        main()
+        sys.exit(main())
     except (ValueError, OSError) as exc:
         sys.exit(f'crash_gdb: {exc}')

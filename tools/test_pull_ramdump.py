@@ -48,6 +48,7 @@ class Sender:
     def __init__(self, script):
         self.script = iter(script)
         self.pending = b''
+        self.timeout = self.write_timeout = 15
 
     def read(self, n):
         n = min(n, 171)  # intentionally fragmented USB reads
@@ -74,7 +75,8 @@ class PullTests(unittest.TestCase):
     def test_full_batch(self):
         fixture(self.root, 350)
         port = Sender(batch(self.root))
-        report = receive_batch(port, self.out)
+        report = receive_batch(port, self.out, block_timeout=3)
+        self.assertEqual((port.timeout, port.write_timeout), (3, 3))
         self.assertIsNone(next(port.script, None))
         self.assertEqual(report, json.loads((self.out / 'manifest.json').read_text()))
         self.assertEqual(report['total'], 33587976)
@@ -84,6 +86,39 @@ class PullTests(unittest.TestCase):
         for entry in report['files']:
             self.assertEqual(entry['sha256'], hashlib.sha256((self.root / entry['file']).read_bytes()).hexdigest())
             self.assertEqual(entry['saved'], entry['declared'])
+
+    def test_timeout_and_duplicate_at_wrap(self):
+        # Replay the 646th block stall without waiting or using any device data.
+        def traffic():
+            yield 67, b''
+            yield 67, head('stall.bin', 647 * 1024)
+            for index in range(1, 648):
+                pkt = block(index & 255, bytes([index & 255]) * 1024)
+                yield 6, pkt
+                if index == 646:
+                    yield 6, b''
+                    yield 21, pkt
+            yield 6, b'\x04'
+            yield 6, b''
+            yield 21, block(0, bytes(128))
+            yield 6, b''
+
+        class CheckedPort(Sender):
+            def write(port, data):
+                seconds = 15 if data == b'C' else 4
+                self.assertEqual((port.timeout, port.write_timeout), (seconds, seconds))
+                return super().write(data)
+
+        port = CheckedPort(traffic())
+        rx = Receiver(port)
+        entry, = rx.batch(self.root)
+        self.assertIsNone(next(port.script, None))
+        self.assertEqual((rx.retries, entry['saved']), (4, 647 * 1024))
+        self.assertEqual((self.root / 'stall.bin').read_bytes()[-2048:],
+                         b'\x86' * 1024 + b'\x87' * 1024)
+        for invalid in (0, -1):
+            with self.assertRaisesRegex(ValueError, 'timeout'):
+                Receiver(Sender([]), invalid)
 
     def test_bad_ee_after_transfer(self):
         fixture(self.root)

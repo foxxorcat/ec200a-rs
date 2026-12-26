@@ -13,7 +13,10 @@ foreach ($fn in $ast.FindAll({param($n) $n -is [System.Management.Automation.Lan
 }
 
 $warning = 'Dircetory have not written permission: example.'
+$timeoutLine = 'SWDConsole download images timeout,please increase timeout time to retry'
 if ((Get-FlashFailure $warning) -notlike 'TIM output redirected*' -or
+    (Get-FlashFailure $timeoutLine) -ne $timeoutLine -or
+    (Get-FlashFailure 'Successfully to prepare temp folder file for wtptp download') -or
     -not (Get-FlashFailure 'Error: Images TIMH and OBMI overlap in flash') -or
     (Get-FlashFailure 'GenerateTim  Successfully.....') -or
     (Get-FlashFailure 'InitializeBL successfully....')) { throw 'Incorrect SWDConsole output classification' }

@@ -16,6 +16,7 @@ CORE = {k.lower(): v for k, v in SIZES.items()}
 CALLBACK = {'com_ipcdump.bin': 0x1008, 'com_gbdump.bin': 0x100000, 'com_rti.bin': None}
 MAX_FILE, MAX_BATCH, MAX_FILES = 64 << 20, 128 << 20, 128
 RETRIES = 9
+BLOCK_TIMEOUT = 4
 
 
 def select_port(ports, requested):
@@ -89,8 +90,10 @@ def send(port, code):
 
 
 class Receiver:
-    def __init__(self, port):
+    def __init__(self, port, block_timeout=BLOCK_TIMEOUT):
+        require(block_timeout > 0, 'block timeout must be positive')
         self.port = port
+        self.block_timeout = block_timeout
         self.retries = 0
         self.total = 0
 
@@ -164,16 +167,21 @@ class Receiver:
                 return files
             require(len(files) < MAX_FILES, 'too many files')
             name, declared = header(head[1])
+            if not files:
+                # Only the initial C/header exchange needs the long timeout.
+                # Configure once, before ACK, including all later file headers.
+                self.port.timeout = self.block_timeout
+                self.port.write_timeout = self.block_timeout
             path = destination(out, name, used)
             print(f'{name} -> {path.name} header={declared}', file=sys.stderr, flush=True)
             files.append(self.file(path, head, name, declared))
 
 
-def receive_batch(port, out):
+def receive_batch(port, out, block_timeout=BLOCK_TIMEOUT):
     out = Path(out)
     out.mkdir(mode=0o700, parents=True, exist_ok=True)
     require(not out.is_symlink() and not any(out.iterdir()), 'expected empty output directory')
-    rx = Receiver(port)
+    rx = Receiver(port, block_timeout)
     files = rx.batch(out)
     # Finish the wire protocol before validating the capture. Retain the raw
     # files even if the device omitted a region or the EE checksum is bad.
@@ -199,11 +207,13 @@ def main():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument('--port', help='only this Dump COM port (default: unique 2C7C:6000)')
     ap.add_argument('--wait', type=int, default=0, help='seconds to wait for enumeration')
-    ap.add_argument('--timeout', type=int, default=5, help='seconds per serial read/write')
+    ap.add_argument('--timeout', type=int, default=5, help='seconds per initial C/header read or write')
+    ap.add_argument('--block-timeout', type=int, default=BLOCK_TIMEOUT,
+                    help='seconds per serial read/write after first valid header (default: 4)')
     ap.add_argument('--out', type=Path, required=True, help='new or empty private directory')
     args = ap.parse_args()
-    if args.wait < 0 or args.timeout <= 0:
-        ap.error('expected --wait >= 0 and --timeout > 0')
+    if args.wait < 0 or args.timeout <= 0 or args.block_timeout <= 0:
+        ap.error('expected --wait >= 0, --timeout > 0 and --block-timeout > 0')
     try:
         import serial
     except ImportError:
@@ -213,7 +223,7 @@ def main():
     port = wait_port(args.port, args.wait)
     print(f'Opening {port} (2C7C:6000)', file=sys.stderr)
     with serial.Serial(port, 115200, timeout=args.timeout, write_timeout=args.timeout) as connection:
-        report = receive_batch(connection, args.out)
+        report = receive_batch(connection, args.out, args.block_timeout)
     for warning in report['warnings']:
         print(f'WARNING: {warning}', file=sys.stderr)
     print(f"{len(report['files'])} files, {report['total']} bytes, retries={report['retries']}, "

@@ -116,9 +116,15 @@ python -B tools/test_pull_ramdump.py
 python -B tools/test_ramdump.py
 ```
 
-`-DryRun` 只做离线预检，含 BLF 目录探针、内置引擎隔离副本及哈希校验。**去掉它将启动真实下载引擎**，存在引导区、文件系统及校准数据被改写的风险。`-App` 只选包。内置 SWDConsole 4.9.1.3 首次接板时将生成的 TIM 写到另一目录，后续按原文件长度判 TIMH 与 OBMI 重叠，未发送 BOOT。厂商准备阶段仍待复验，请勿重复实刷，详见[工具链 §1.4](docs/dev_debug_toolchain.md)。GDB 测试使用 `net_demo`、`periph_demo` 的 ELF 和两份真机 ASSERT 节选。只读查询的实际返回、原厂主动断言入口及 NV 风险见同一文档 §4.3。
+`-DryRun` 只做离线预检，含 BLF 目录探针、内置引擎隔离副本及哈希校验。**去掉它将启动真实下载引擎**，存在引导区、文件系统及校准数据被改写的风险。`-App` 只选包。内置 SWDConsole 4.9.1.3 已在隔离设备访问的环境中通过 `GenerateTim` 和 `ReadBLF`。无目标时引擎等待超时仍返回 0，必须同时核对日志。接板擦写与恢复尚未验收，详见[工具链 §1.4.4](docs/dev_debug_toolchain.md)。
 
-已有 BETA0905 原厂 Dump 可用 `python -B tools/crash_gdb.py --ramdump tools/scratch/capture` 离线回放 ThreadX 任务。`test_pull_ramdump.py` 只使用内存模拟串口。实际接收器 `pull_ramdump.py` 会打开已枚举的 `2C7C:6000`，用法和数据保密要求见[工具链 §4.3.4](docs/dev_debug_toolchain.md)。
+已有 BETA0905 原厂 Dump 和配对的 APP ELF 时，在仓库根执行下例即可启动 `arm-none-eabi-gdb`。工具逐处核验七个 OSLO 展开位置，跳过不匹配的规则。省略 `--elf` 可单独启动原有的只读 RSP 服务。
+
+```powershell
+python -B tools/crash_gdb.py --ramdump tools/scratch/capture --elf dist/net_demo/net_demo.elf
+```
+
+GDB 回归使用 `net_demo`、`periph_demo` 的 ELF 和两份真机 ASSERT 节选。可选真机 Dump 回归见[工具链 §3.5.2](docs/dev_debug_toolchain.md)。`test_pull_ramdump.py` 只使用内存模拟串口。实际接收器 `pull_ramdump.py` 会打开已枚举的 `2C7C:6000`，只读查询的实际返回、原厂主动断言入口、NV 风险、接收参数及数据保密要求见[工具链 §4.3](docs/dev_debug_toolchain.md)。
 
 ## 结构
 
@@ -169,7 +175,8 @@ apps/periph_demo/     强类型外设、ADC/RTC/WDT、文件与低功耗验证�
 tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 --app 专属断言）/
                       pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）/
                       flash.ps1 / flash_plan.py / swdconsole/ / test_flash.ps1
-                      crash_gdb.py / ramdump.py / pull_ramdump.py / test_crash_gdb.py / test_ramdump.py / test_pull_ramdump.py
+                      crash_gdb.py / oslo_cfi.py / ramdump.py / pull_ramdump.py
+                      test_crash_gdb.py / test_ramdump.py / test_pull_ramdump.py
 docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md / pinout_periph.md /
                       cellular_abi.md / tls_abi.md / oslo_capabilities.md / qpy_onchip_abi.md / net_firewall_abi.md /
                       dev_debug_toolchain.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv

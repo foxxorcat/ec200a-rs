@@ -113,7 +113,8 @@ tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
 tools/flash.ps1             Windows 全包下载入口，-DryRun 仅预检（flash_plan.py），测试用 test_flash.ps1
 tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/dev_debug_toolchain.md
-tools/crash_gdb.py          主机离线 CRASH / 原厂 Dump 回放（回环 TCP / stdio），test_crash_gdb.py 验证文本
+tools/crash_gdb.py          主机离线 CRASH / 原厂 Dump 回放（回环 TCP / stdio），--ramdump 配合 --elf 一键启动 ARM GDB
+tools/oslo_cfi.py           核对 APP ELF 与 BETA0905 七处机器码指纹，仅为匹配位置生成临时 DWARF 展开信息
 tools/ramdump.py            BETA0905 DDR、DTCM、EE 和 ThreadX 帧，test_ramdump.py 用真实 ARM GDB 验证
 tools/pull_ramdump.py       仅接收 2C7C:6000 原厂 USB Dump，test_pull_ramdump.py 只用内存模拟串口
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）

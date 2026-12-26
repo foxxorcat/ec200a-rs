@@ -1,11 +1,17 @@
-"""Synthetic BETA0905 images and real ARM GDB. No serial or USB operations."""
+"""Synthetic images and ARM GDB. Set EC200A_TEST_RAMDUMP for the 20261227 capture."""
+from contextlib import redirect_stderr
+import io
+import os
 from pathlib import Path
+import re
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
 
 from crash_gdb import Snapshot, reply
+import oslo_cfi
 from ramdump import DDR, DDR_FILE, DTCM_FILE, EE, EE_FILE, RamDump, SIZES, SIGNATURES, TX_CURRENT
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -147,6 +153,59 @@ class ImageTests(unittest.TestCase):
         self.assertEqual(len(image.threads), 1)
         self.assertIn('cycle', image.warnings[0])
 
+    def test_cfi_guards(self):
+        image = RamDump(self.folder)
+        oslo_cfi.check_app(image, APP / 'net_demo.elf')
+        self.assertEqual(oslo_cfi.SITES[0].source, 0x06B02F58 + 0x7398)
+        self.assertEqual(len(oslo_cfi.SITES), 7)
+        with redirect_stderr(io.StringIO()) as warnings:
+            self.assertIsNone(oslo_cfi.build(image))
+        for site in oslo_cfi.SITES:
+            self.assertIn('skipping ' + site.name, warnings.getvalue())
+        # A single genuine leaf site must not authorize any other rule.
+        save = 0x06949820
+        self.overwrite(save, bytes.fromhex('ffffa0e800100fe1001080e5'))
+        with redirect_stderr(io.StringIO()):
+            blob = oslo_cfi.build(RamDump(self.folder))
+        self.assertIn(b'ee_save', blob)
+        self.assertNotIn(b'tx_wait', blob)
+        self.assertIn(words(0x06949824, 8), blob)
+        helper = self.folder / 'sample.elf'
+        helper.write_bytes(blob)
+        frames = subprocess.check_output(['arm-none-eabi-readelf', '--debug-dump=frames', helper])
+        self.assertIn(b'pc=06949824..0694982c', frames)
+        self.assertEqual(frames.count(b' FDE '), 1)
+        self.overwrite(save, b'\x00')  # corrupt prologue outside the eight-byte FDE
+        self.overwrite(0x07330010, b'\xff' * 8)
+        image = RamDump(self.folder)
+        with redirect_stderr(io.StringIO()):
+            self.assertIsNone(oslo_cfi.build(image))
+        with self.assertRaisesRegex(ValueError, 'APP ELF mismatch'):
+            oslo_cfi.check_app(image, APP / 'net_demo.elf')
+        with self.assertRaisesRegex(ValueError, 'ELF32'):
+            oslo_cfi.check_app(image, self.folder / EE_FILE)
+
+    def launch(self, directory, *commands):
+        cmd = [sys.executable, '-B', 'tools/crash_gdb.py', '--ramdump', str(directory),
+               '--elf', 'dist/net_demo/net_demo.elf', '--batch']
+        for op in commands:
+            cmd += ['-ex', op]
+        run = subprocess.run(cmd, cwd=ROOT, timeout=150, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+        output = run.stdout.decode('utf-8', 'replace')
+        self.assertEqual(run.returncode, 0)
+        self.assertNotIn('Error in sourced command file', output)
+        self.assertIn('detached]', output)
+        return output
+
+    def test_gdb_fallback(self):
+        directory = self.folder / 'sample & spaces'
+        directory.mkdir()
+        fixture(directory)
+        output = self.launch(directory, 'bt 3')
+        self.assertIn('0/7 sites verified', output)
+        self.assertNotIn('add symbol table', output)
+        self.assertIn('net_demo::rust_main', output)
+
     def test_gdb(self):
         cmd = ['arm-none-eabi-gdb', '-nx', '-nh', '-batch', '-iex', 'set auto-load off']
         folder = self.folder.relative_to(ROOT).as_posix()
@@ -169,6 +228,26 @@ class ImageTests(unittest.TestCase):
         self.assertRegex(out, r'(?m)^r12\s+0x99\b')
         self.assertGreaterEqual(out.count('net_demo::rust_main'), 2)
         self.assertGreaterEqual(out.count('#2  0x06809616'), 2)
+
+    @unittest.skipUnless(os.environ.get('EC200A_TEST_RAMDUMP'), 'optional private 20261227 sample')
+    def test_real_net_demo(self):
+        out = self.launch(os.environ['EC200A_TEST_RAMDUMP'], 'info threads', 'thread 1', 'bt 4',
+                          'x/wx $sp+44', 'thread 184', 'bt 6', 'frame 4', 'x/wx $sp+1204',
+                          'thread 186', 'bt 4', 'thread 187', 'bt 4')
+        # Keep the full private thread list and registers out of test logs.
+        tasks = re.findall(r'(?m)^\*? *([0-9]+) +Thread +\d+ +\(.*? tcb=', out)
+        self.assertEqual(list(map(int, tasks)), list(range(1, 188)))
+        sections = re.split(r'\[Switching to thread (\d+) ', out)
+        self.assertEqual(sections[1::2], ['1', '184', '186', '187'])
+        markers = [('7/7 sites verified', 'contexts=187'),
+                   ('ee_save', 'ee_entry', 'assert_entry', '0x06a21b9a', '0x06a21b9b'),
+                   ('tx_wait', 'osa_wait', 'ql_wait', 'net_demo::rust_main', 'main.rs:1326',
+                    'embassy.rs:425', '0x715830c:', '0x00003460'),
+                   ('tx_sleep', 'net_reactor_entry', 'async_io.rs:408'),
+                   ('tx_sleep', 'net_bg_worker', 'main.rs:427')]
+        for section, expected in zip(sections[::2], markers):
+            for token in expected:
+                self.assertTrue(token in section, f'missing GDB evidence: {token}')
 
 
 if __name__ == '__main__':
