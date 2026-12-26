@@ -1,12 +1,12 @@
 # EC200A-CNHA 开发与调试工具链评估
 
-本报告以 `63b8df8` 的五套固件和 BETA0002 包内的 BETA0905 OSLO 为基准。`4721b65` 的 RNDIS 验收见 [网络 ABI](net_abi.md) 和 [网络管理与防火墙](net_firewall_abi.md)。主机工具验证限离线构建、预检、隔离目录帮助调用、内存模拟传输和本机 GDB 回放。未执行下载、发送 BOOT 或 AT、访问在线模组、改 NV 或触发异常。
+本报告以 `fa0b73d` 的主机工具和 BETA0002 包内的 BETA0905 OSLO 为基准。五套固件源码与 `4721b65` 一致，其 RNDIS 验收见 [网络 ABI](net_abi.md) 和 [网络管理与防火墙](net_firewall_abi.md)。本机连接实物执行过一次 `net_demo` 全包命令，SWDConsole 在本地准备 BLF 时退出，详见 §1.4。脚本已打开 COM19，未发送 BOOT，未进入设备传输。没有执行 AT 查询、改动 NV 或触发异常。Dump 和多线程回放的验证范围仍为合成数据与本机 GDB。
 
 **[核]** 表示本机原始字节、反汇编、源码、手册或标明来源的日志与离线试验直接支持。**[推]** 表示由这些证据推导的工程判断和拟议方案。**[未]** 表示缺少器件资料、运行态数据或实机验证。固定地址均限本版，区间右端不含，Thumb 函数按指令地址列出。
 
 | 要决定的事 | 结论 | 还缺的关键证据 |
 |---|---|---|
-| [命令行刷机](../tools/flash.ps1) | [核] 五个应用的完整包预检、擦写清单及模拟设备选择通过。仓库随附独立引擎 | [未] 实际擦写范围、等待提示刷新、设备匹配、烧录与恢复仍须专用测试板验证 |
+| [命令行刷机](../tools/flash.ps1) | [核] 五个应用离线预检通过。实机单设备识别通过，**全包验收未通过**。内置 4.9.1.3 的 `-f` 路径报 TIMH 与 OBMI 重叠，未发 BOOT | [未] 可兼容该原厂布局的下载入口、实际写入范围、切换时序、重枚举及 PING 恢复 |
 | 只更新 APP | [核] 现有工具可替换整包内的 APP。BLF 另启用了地址 0 起的擦除区。[推] 当前缺少安全生成和下发 APP-only 刷写包的依据 | [未] 厂商单分区模式及主机与目标侧都只改 APP 的证据 |
 | 用 J-Link 接开发板 | [核] 可定位 MFPR 和调试 UART。五根 JTAG 信号均无可据以接线的映射 | [未] 芯片 pad 复用表、模组走线、调试授权、TAP/DAP 拓扑 |
 | [离线 GDB](../tools/crash_gdb.py) | [核] 实际 ARM GDB 读回两份真机 ASSERT 文本。合成 DDR、EE、DTCM 验证了 ThreadX 多线程切换、两类保存帧和跨 `rust_main` 的回溯 | [未] 本板真实 USB Dump、故障现场一致性及 OSLO 更深回溯 |
@@ -27,7 +27,7 @@
 
 [核] 静态读取 `QPYcom.exe` 内 Python 3.6 模块 `wxglade_out` 的常量和字节码。`qpyTools.blfFwDownload` 使用 `mkdtemp`、`copyfile`、`copytree`，复制工具及固件父目录，保留目录结构。`fw_download` 字节码偏移 320–356 比较 `platform.upper() == "ASR1803S"`，构造 `[download_name, "-f", fw_name]`，用 `Add an WTPTP device: Device 1` 标识接入，偏移 1018–1026 交给 `runCommand`。该分支未附加 COM 号、速率、`-n` 或 `-t`。这比单看 EXE 名称更能确认机型适配。
 
-[核] 随附 [SWDConsole.exe](../tools/swdconsole/SWDConsole.exe) 为上述 QPYcom 原文件，版本 `4.9.1.3`（2021-09-07），SHA-256 为 `13fc957a9d93305a51badafebbc52f7e414ba8997ddd67fc3c7b1545fa1388e3`。`tools/swdconsole/` 仅此一项，共 7,515,648 B。`.gitignore` 仅为这个路径放行。厂商程序仍受原许可约束，对外分发前需确认许可。
+[核] 随附 [SWDConsole.exe](../tools/swdconsole/SWDConsole.exe) 为上述 QPYcom 原文件，版本 `4.9.1.3`（2021-09-07），SHA-256 为 `13fc957a9d93305a51badafebbc52f7e414ba8997ddd67fc3c7b1545fa1388e3`。`tools/swdconsole/` 仅跟踪此 EXE，共 7,515,648 B。`.gitignore` 仅为这个路径放行。引擎运行时还可能在 EXE 同级生成 `temp/` 文件，见 §1.4。厂商程序仍受原许可约束，对外分发前需确认许可。
 
 [核] PE 普通导入表的 19 个模块均为 Windows 系统组件，未见延迟导入。清单为 `SETUPAPI`、`WINUSB`、`KERNEL32`、`USER32`、`GDI32`、`MSIMG32`、`COMDLG32`、`WINSPOOL.DRV`、`ADVAPI32`、`SHELL32`、`COMCTL32`、`SHLWAPI`、`ole32`、`OLEAUT32`、`VERSION`、`OLEACC`、`gdiplus`、`IMM32` 和 `WINMM`。BLF 路线没有发现必需的 QPYcom 私有 DLL 或配置文件。系统驱动另装，未随仓库提供。
 
@@ -82,7 +82,7 @@ pwsh -NoProfile -File tools/flash.ps1 -App periph_demo -Build -DryRun -TimeoutSe
 pwsh -NoProfile -File tools/test_flash.ps1
 ```
 
-**去掉 `-DryRun` 会执行全包下载。** `-App` 仅选择 `bringup`、`embassy_demo`、`os_demo`、`net_demo`、`periph_demo` 之一。授权范围需涵盖引导区、文件系统及校准数据。首次实刷前应确认目标型号、备份、独立恢复途径和供电，断开其余 ASR 设备，关闭串口和 GUI 下载工具。不得在下载会话中热插其它目标。
+**去掉 `-DryRun` 会启动真实下载引擎。当前包已在 §1.4 所述的本地 BLF 准备阶段失败，请勿重复实刷。** `-App` 仅选择 `bringup`、`embassy_demo`、`os_demo`、`net_demo`、`periph_demo` 之一。授权范围需涵盖引导区、文件系统及校准数据。实刷前应确认目标型号、备份、独立恢复途径和供电，断开其余 ASR 设备，关闭串口和 GUI 下载工具。不得在下载会话中热插其它目标。
 
 | 阶段 | [核] 脚本实际行为与边界 |
 |---|---|
@@ -94,6 +94,48 @@ pwsh -NoProfile -File tools/test_flash.ps1
 | 重新枚举 | 引擎退出后清理临时目录，最多 60 秒等待唯一 REPL，允许 COM 号变化。`-Ping` 可额外发送一次 PING，在 5 秒内检查 PONG，`bringup` 不支持。存活测试不能认证新固件身份 |
 
 [核] 五应用逐个执行 `-Build -DryRun`，按上文列举顺序 `check_image` 通过 33、42、36、45、41 项，均含 IRQ1。各自 ZIP 23 项、原包回环 22 项通过。[test_flash.ps1](../tools/test_flash.ps1) 独立检查五个 `-DryRun` 的输出及临时文件回收，并用 14 组模拟 PnP 输入覆盖无设备、多目标、错误 COM、下载口和 Dump 口。临时副本负例分别破坏三项 SHA、报告、FBF 描述符和 ZIP 内 BLF，六项均拒绝。[未] 尚未在硬件上验证下载提示刷新、驱动绑定、实际擦写及重新枚举。
+
+### 1.4 接板验收与 TIMH / OBMI 重叠
+
+**[核] 2026-12-27 01:52:35.520（UTC+8）起，仅执行一次 `pwsh -File tools/flash.ps1 -App net_demo -ReplPort COM19 -Ping`。** 使用仓库内置 SWDConsole 4.9.1.3，未指定外部引擎。对照 `4721b65..fa0b73d`，`apps/`、`crates/`、`.cargo/` 及工作区 Cargo 文件无差异。ZIP、FBF、APP 对应 §1.2，raw 和 ELF 对应 §3.4。Windows Present 清单只有一个 `2C7C:6005` 父设备，`MI_20` 为 COM19、`MI_03` 为 COM15，状态正常，未见其它下载或 Dump 候选。
+
+下表为外层主机按收到输出行打点的相对时间，精度受进程管道与脚本轮询影响。脚本在启动引擎前独占打开 COM19，识别设备与打开端口均不表示已发送命令。
+
+| 相对秒 | 实际输出或事件 |
+|---:|---|
+| 0.000 | 启动脚本，未请求重新构建 |
+| 1.504–1.513 | ZIP、FBF、`app.bin` 三项 SHA-256 通过 |
+| 1.516–1.539 | 13 项 FBF 描述符通过，打印擦写差异和 `SWDConsole.exe -f <原始 BLF> -n 1 -t 180` |
+| 1.751 | `Single target: COM19` |
+| 1.908–2.320 | `SWDConsole Version: 4.9.1.3`，`NEZHA3 platform type`，`Number of images in blf file is 14`，`complete to parsing blf file` |
+| 2.680 | `Dircetory have not written permission: <BLF 所在目录>.`（原文拼写）。此时主机已成功解压。不能由该提示单独判定 ACL 或路径长度是根因 |
+| 2.727–2.743 | `GenerateTim  Successfully.....`，`Complete to prepare image data.....` |
+| 7.993–8.042 | `EraseAll is 0`、`ResetBBT is 0`、`NandID is 0x0`，均为参数输出 |
+| 8.053–8.070 | **`Error: Images TIMH and OBMI overlap in flash`**，随后 `Read blf file failed....` |
+| 8.105 | `SWDConsole exit=-1 completed=False`，厂商进程自行退出 |
+| 8.305 | `flash.ps1 exit=1`，停止验收，无自动重试 |
+
+[核] 全部 93 行日志中没有 `InitializeBL successfully`、`please plug in USB device`、`Sent one BOOT`、`Add an WTPTP device`、`Burning Flash` 或完成标记。脚本在就绪门槛前失败，**没有发送 BOOT，没有向设备传输或擦写**。8.305 秒为失败尝试总时长。未到重枚举、PING/PONG 和 STATUS 检查。COM15 未打开，未查询 `QDBGCFG` 或 `EEhandlerV3_Log.bin`，未进行第二阶段的 ASSERT 入口核验、开关设置、YModem 接收或真实 GDB 回放。未强杀进程，未改厂商参数。
+
+#### 1.4.1 原始布局核对
+
+[核] 只读比较原厂 BETA0002 来源 ZIP 与 `net_demo` ZIP，BLF（16,168 B）、`ntim_ddr.bin`（99,992 B）、OBMI（75,416 B）分别逐字节相同。BLF 中两项同属分区 0，均启用、`Tim_Included=1`，擦除长度留空。按源文件长度展开可见如下关系。
+
+| BLF 项 | 起点 | 文件长度 | 按文件长度计算的区间 |
+|---|---:|---:|---|
+| #1 TIMH | `0` | `0x18698` | `[0,0x18698)` |
+| #10 OBMI | `0x6000` | `0x12698` | `[0x6000,0x18698)` |
+
+[核] `ntim_ddr.bin[0x6000:]` 与独立 OBMI 完全相同，覆盖其全部 75,416 B。原厂 FBF 与本次 FBF 的偏移 `0x8FD6A0` 都已含完整 `ntim_ddr.bin`，13 项的 FBF 表没有单列 OBMI。TIMH 自身 `+0x48/+0x4C` 的两个长度字则均为 `0x1414`。引擎遗留的 `BinFile.bin` 在文件偏移 `0x8004` 含完整 OBMI，末尾 `0x1414` B 与上述 TIM 前 `0x1414` B 仅 `[0x54,0x74)` 的 32 B 不同。文件内偏移不能直接作 Flash 地址。
+
+[推] 上述重复覆盖与厂商的重叠报错相符。此冲突在更换 Rust APP 前的原厂散件中就存在。离线预检核对包完整性及原厂结构，不能证明引擎能从这些散件重建下载计划。[未] 尚未证明引擎实际用哪个长度做冲突判断，亦未验证目录权限提示是否影响生成结果。没有进入驱动切换阶段，无依据调整 BOOT 等待、提前发送 BOOT、裁剪 TIMH、关闭 OBMI 或跳过引擎检查。再次实刷前应先离线确认厂商对该布局的打包方式、传输入口及擦写清单。
+
+[核] 现场保存于本机忽略目录 `tools/scratch/flash_accept_20261227/`，未提交日志或二进制。脚本按原有 `finally` 在厂商进程退出后清理了解压目录。引擎另在 EXE 同级 `temp/` 生成 `BinFile.bin`，原件保留，并将副本与以下摘要核对。
+
+| 本机文件 | SHA-256 |
+|---|---|
+| `flash.log` | `eee19906c93cb556ecdf1bdc2a9ddf671e4e412f9ca98ae3bcbf2dd2791f8104` |
+| `BinFile.bin`（113,328 B） | `5ef9e738fa44690bf5e4b403a2da1ded4d3b23669ee66d82e06ebde698b9ffb2` |
 
 ## 2. J-Link、JTAG 焊盘与只读调试探测
 
@@ -538,7 +580,7 @@ python -B tools/pull_ramdump.py --port COM59 --wait 60 --timeout 5 --out tools/s
 | P0 已交付 | 主机端 `-DryRun` 与只读 GDB 回放 | 五个应用、14 组模拟设备、两种 RSP 传输与两个 ELF 通过。范围见 §1.3、§3.5 |
 | P0 已交付 | 原厂批接收器和离线多线程导入器 | 6 项内存串口、6 项合成镜像与 GDB、5 项既有文本回放测试通过。范围见 §3.5.1、§4.3.4 |
 | P1 | 采集一份经授权的原厂 Dump 样本 | 先确认 NV 恢复、独立救援、数据保密和测试板隔离。按 §4.3 核对区段、时序、栈、寄存器来源及版本，交叉核对实际线程和 APP 返回地址 |
-| P1 | 受控的一键全包下载验证 | 先明确厂商支持、实际擦写清单、备份与恢复。获单独授权后在可恢复样机验证等待、单次切换、进度、错误码、退出、重枚举与应用身份。保留 GUI 恢复方案 |
+| P1 | 解决 §1.4 的 TIMH / OBMI 冲突 | 先离线核对原厂打包方式、引擎兼容性及擦写清单，保留失败证据。只有在问题解决、备份和救援就绪、重新获准后才测试切换、下载、重枚举及应用身份 |
 | P1 | 只读 CPU 身份和有资料支持的调试字段 | 先交付 MIDR 和明确的 `skipped` 说明。取得 R5 与 ASR 资料后才引入 CP14。无电气图纸不接探针，无锁定位定义不下熔丝结论 |
 | P2 | 归一化异常帧、栈扩容、ThreadX 任务列表和顶帧 | 先确认 RAM 所有权、热复位保留、短临界区上界、变动任务与坏指针处理。检查 `IRQ1`、心跳、内存水位与采样失败行为。可先用普通 RAM 做运行时快照 |
 | P2 | USB 独占或受限 RNDIS RSP 直连 | 单客户端，超时恢复，跨区读与所有写请求被拒。保持系统心跳、网络和看门狗正常，确认停用后没有监听和串口占用 |
