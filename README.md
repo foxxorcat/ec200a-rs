@@ -3,7 +3,7 @@
 EC200A（ASR1803S，ARMv7-R）应用侧纯 Rust 固件工程：从 OSLO 交接进入，建立 ThreadX 任务，
 跑 USB REPL 心跳，并可在收到 `BOOT` 后软进 OBM 下载模式。`no_std`；workspace 收敛为 **3 个核心
 crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200a-sys`）、`ec200a-hal`
-（硬件 + `os` 原语 + feature `net` 的 `net` 4G/lwIP 层；只依赖 `ec200a-sys` 及可选 trait crate）。
+（片上外设、`os` 原语、`net` 蜂窝与 lwIP、`tls` 客户端，依赖 `ec200a-sys` 及可选 trait 和时间库）。
 `ec200a-rt` 提供 heap 区地址 API、nested-safe `critical-section`、可选 ThreadX 后端 embassy
 运行时（`embassy` feature 默认关）；分配器只允许出现在应用层。
 
@@ -36,16 +36,21 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   （实时 SIM/驻网/IP/DNS/计数）、`DNS [host]`（后台 ThreadX worker 线程解析，默认 `example.com`）、
   `SYNC [host]`（后台 ThreadX 线程用阻塞 `sync::TcpStream` 发 `HTTP/1.0 GET /` 打印响应首行）、
   `ASYNC [host]`（embassy 任务用 `AsyncTcpStream`（非阻塞 connect + slot/reactor 唤醒）发同一请求，
-  期间心跳继续）、`DIAL`（worker 重试拨号）、`BOOT`→软进下载。零分配（无 `#[global_allocator]`/`alloc`：
-  固定 8 个 async 槽 + 静态单任务槽 + 栈上缓冲区）。当前构建 raw 29,708 B / app.bin 13,243 B /
-  heap 1,279,128 B，静态校验 36/36。**真机验证**：4G 驻网与显式 PDP 拨号已实测成功（分配
-  `ip=198.51.100.11`（已脱敏））；`DNS`/`SYNC`/`ASYNC` 等其余命令待逐项真机记录。
+  期间心跳继续）、`DIAL`（worker 重试拨号）、`BOOT`→软进下载。
+  `INFO` 显示完整 IMEI、ICCID、IMSI、CSQ、RSRP、RSRQ 和有符号 SINR 原值，分享串口记录前请脱敏。
+  `HTTPS [host]` 默认连接 `example.com:443`，要求 TLS 1.2、可信 CA 和主机名校验。打印状态行及
+  `heap_before`/`heap_after` 供重复连接时观察 OSLO 堆。`LISTEN` 仅在本机回环上试验同步和异步接入。
+  网络命令用 CR 或 LF 结束。Rust 侧使用固定 8 个 async 槽、静态单任务槽和栈上缓冲区。
+  当前构建 raw 45,676 B / app.bin 21,626 B / heap 1,263,032 B，静态校验 39/39。
+  已有真机记录覆盖驻网、PDP、DNS 和同步、异步明文 HTTP。新增诊断、TLS 与监听仍待上板。
 * **`apps/periph_demo`** — 强类型 / 异步片上外设、文件系统与低功耗验证（`Peripherals::take` +
-  `reborrow`；`ec200a_hal` 的 `gpio`/`uart`/`spi`/`i2c`/`fs`/`pm`；零分配、无 `alloc`）：port 3 shell +
+  `reborrow`，`ec200a_hal` 的 `periph` feature，零分配、无 `alloc`）：port 3 shell +
   3 s 心跳。**上电只开 REPL 口，不驱动任何外部引脚**，全部测试仅在用户输入命令时执行：
   `GPIO`（`Output` 驱动 GPIO28，`ExtiInput::wait_for_rising/falling_edge` 异步监听 GPIO29）、
   `UART1`（异步 115200 8N1 回环）、`SPI0`（异步 mode0 812.5 kHz，16 字节全双工比对）、
   `I2C [addr]`（异步扫描 `0x08..0x77` 或读指定地址 1 字节，打印 ACK/错误码）、
+  `ADC [0|1]`（默认两路，单位 mV）、`RTC`（读日历）、`RTC SET YYYY-MM-DD HH:MM:SS`（写系统时间并回读）、
+  `WDT`（软件任务看门狗设 60 s 后立即喂狗并请求停止，每次上电限一次有效初始化尝试）、
   `FS`（写测试文件 → 读回校验 → `write_atomic` 原子替换 → 清理）、`FS_KEEP`/`FS_READ`（跨重启保留）、
   `PM`（`autosleep_enable` + `SleepLock` 创建/释放 + `ql_usb_get_connect_state`）、`PING`、`BOOT`。
   另有 `CRASH`/`CRASH CLR`（回放/清除 `0x07C7F200` 的 fatal 黑匣子）、`CRASH TEST`
@@ -54,7 +59,8 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
   `SPI0_BLK` 和 `I2C_BLK [addr]` 可单独验证同步路径。
   所有异步外设等待均带超时，心跳独立运行。环回需 1 kΩ 短接：脚 1↔2（GPIO28→29）、63↔66
   （UART1 TX/RX）、38↔39（SPI0 MOSI/MISO）；I2C 41/42 需外部 1.8 V 上拉。
-  当前构建 raw 43,248 B / app.bin 17,447 B，静态校验 40/40。SPI0 和 I2C 的异步完成唤醒修复待真机复测。
+  当前构建 raw 46,144 B / app.bin 18,840 B，静态校验 41/41。`5637228` 已真机确认 SPI0 16 B 环回成功、
+  I2C 返回 `rc=-308` 且无复位、心跳持续。新增 ADC、RTC、WDT 仍待上板。
 
 ## 工具链
 
@@ -99,11 +105,12 @@ crates/ec200a-hal/    只依赖 ec200a-sys（feature 默认全关，不拖累 br
                       os — 零分配 OS 原语（Semaphore / Mutex<T>+Guard / Queue<T: Copy> / Task /
                         block_on（局部 Semaphore + RawWaker）/ systicks；无 alloc/embassy-executor）；
                       net（feature `net`，启用 embedded-io）— 4G 蜂窝管理 + lwIP Socket（零分配）：
-                        cellular（Modem/DataCall：SIM/驻网/显式 PDP/IPv4/DNS/wait_register）、
-                        sync（TcpStream/embedded-io Read+Write/UdpSocket/resolve_v4）、
+                        cellular（Modem/DataCall、SIM/驻网/显式 PDP/IPv4/DNS、身份与信号质量）、
+                        sync（TcpStream/TcpListener/embedded-io Read+Write/UdpSocket/resolve_v4）、
                         async_io（feature `embassy`，启用 embedded-io-async + embassy-time：8 槽 +
                           net_reactor ThreadX 线程 + O_NONBLOCK select；AsyncTcpStream/
-                          embedded-io-async Read+Write/AsyncUdpSocket）；
+                          AsyncTcpListener/embedded-io-async Read+Write/AsyncUdpSocket）、
+                        tls（feature `tls` 启用 net，TlsStream，加开 embassy 提供 AsyncTlsStream），
                         全局 lwIP 锁（crate::os::Mutex）+ 20 ms select 分片保证同步/异步共存；
                       periph（feature `periph`，启用 embedded-hal v1.0 + embedded-io）— 片上外设/文件/低功耗：
                         peripherals（Peripherals::take 单例 + Peri<'d,T>/reborrow；30 个 ZST 引脚与
@@ -114,6 +121,7 @@ crates/ec200a-hal/    只依赖 ec200a-sys（feature 默认全关，不拖累 br
                           ql_uart_register_cb 的 (port,&len) 回调；最后一个半句柄 Drop 才 close）、
                         spi（Spi0→ql port0 / Spi1→ql port2；Blocking/Async SpiBus）、
                         i2c（I2c0 固定 ql port0，需外部 1.8 V 上拉；Blocking/Async I2c）、
+                        adc / rtc / wdt（Peripherals 独占令牌，电压、日历和软件任务看门狗）、
                         worker（periph+embassy：单一静态 job + ThreadX 卸载线程，prio 101；
                           空闲只 Semaphore::wait_forever，静态 256 B 分片缓冲，支持取消）、
                         fs（Fs 服务令牌 + File Drop 自动 ql_fclose + write_atomic；不碰裸 Flash）、
@@ -122,12 +130,13 @@ apps/bringup/         bring-up 应用（心跳 + BOOT 检测；无 alloc、无 e
 apps/embassy_demo/    embassy 应用（global_allocator + 2 个 async 任务：心跳/命令 shell）
 apps/os_demo/         零分配 OS 原语验证（后台 ThreadX 线程 mutex/queue 生产者 + block_on(Timer)；
                       embassy 主线程每秒打印并发统计；PING/STATS/BOOT）
-apps/net_demo/        零分配 4G/lwIP 验证（SIM→驻网→显式拨号→IP/DNS；PING/STATUS/DNS/SYNC/ASYNC/DIAL/BOOT；
+apps/net_demo/        零分配 4G/lwIP 验证（PING/STATUS/INFO/DNS/SYNC/ASYNC/HTTPS/LISTEN/DIAL/BOOT，
                       后台 ThreadX 同步 worker + 主线程 embassy 心跳 + async reactor）
+apps/periph_demo/     强类型外设、ADC/RTC/WDT、文件与低功耗验证，支持 CRASH 回放与清除
 tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 --app 专属断言）/
                       pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）
 docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md / pinout_periph.md /
-                      oslo_capabilities.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
+                      cellular_abi.md / tls_abi.md / oslo_capabilities.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
 vendor/               BETA0001 布局参考包 + BETA0002 源包（gitignore，本地必备）
 dist/                 构建产物（gitignore）
 ```
@@ -146,15 +155,16 @@ dist/                 构建产物（gitignore）
 * [`docs/net_abi.md`](docs/net_abi.md) — 4G 驻网/PDP 激活责任 + lwIP 最小闭环：函数清单/精确签名/
   结构体布局（`sockaddr_in`、`ql_data_call_info_s`、`addrinfo`、`fd_set`/`timeval`、`O_NONBLOCK`、
   `lwip_select`）、`ql_nw_wait_register` 与驻网判据（`out[0]`/`out[24]` ∈ {1,5}）、`sim_id` 1..8、
-  fd 0..127 与 fd_set 下标、非阻塞 connect 完成判据、调用序列与未知项（`ec200a_hal::net`/`net_demo` 的 ABI 依据）
-  ；真机已实测 4G 驻网+显式拨号成功（`ip=198.51.100.11`（已脱敏））
+  fd 0..127 与 fd_set 下标、非阻塞 connect 完成判据、监听与接入、reactor 槽锁和取消规则。
+* [蜂窝诊断 ABI](docs/cellular_abi.md) — 标识符容量、CSQ 未知值和 36 B 信号快照的字段证据。
+* [TLS 客户端 ABI](docs/tls_abi.md) — 五个对象的跨度、BIO、认证选项、内存归属、示例根证书指纹和连续连接验收。
 * [`docs/eth_pm_abi.md`](docs/eth_pm_abi.md) — IDA 核对结论（FS/pm 已接 FFI，见 `ec200a_hal::fs`/`pm`；
   以太网 RMII 仍未接）：OSLO RMII/YT8512H 驱动链路
   （PHY ID 硬门限、YT8512 族扩展寄存器、`PHYAD=0`、RMII pinmux/时钟/3.3 V 域默认、`set_up/down` 异步可重入、
   `autosleep`=PHY sleep 位、4G↔LAN NAT 已内置）、低功耗 pm/autosleep/wakelock 与 USB 拔除→DRX 前提、
   Flash FS_U/FS_B littlefs 文件 API 与 `0x8F0000..0xE70000` 保留区/禁区；**PHY 选型结论：YT8522H 不能直换，
   优先 YT8512H(3.3 V)/YT8512B/SZ18201**
-* [`docs/pinout_periph.md`](docs/pinout_periph.md) — 外设引脚与底层编号对照（GPIO/ExtInt、UART、SPI、I2C 已接 FFI，
+* [`docs/pinout_periph.md`](docs/pinout_periph.md) — 外设引脚与底层编号对照（GPIO/ExtInt、UART、SPI、I2C、ADC、RTC、软件 WDT 已接 FFI，
   见 `ec200a_hal` 的 `periph` feature）：EC200A-CNHA 外设引脚与底层编号对照
   （QuecPython `Pin.GPIO1..47` 经 app 47 项映射表→芯片 GPIO 号→OSLO `ql_gpio_*`/`ql_eint_*`；UART0/1/2、SPI0/1、
   I2C0 端口/物理脚/签名/结构体；RMII、UART0、boot strap 冲突与保留脚；1.8 V 1 kΩ 环回自测接线：

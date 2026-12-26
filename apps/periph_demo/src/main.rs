@@ -11,6 +11,7 @@
 use core::cell::UnsafeCell;
 use core::mem::MaybeUninit;
 
+use ec200a_hal::adc::{Adc, Channel};
 use ec200a_hal::download;
 use ec200a_hal::fs::{Fs, OpenMode};
 use ec200a_hal::gpio::{ExtiInput, Output, Pull};
@@ -18,8 +19,10 @@ use ec200a_hal::i2c::{I2c0, I2cMode};
 use ec200a_hal::peripherals::Peripherals;
 use ec200a_hal::pm::Pm;
 use ec200a_hal::port3::{self, Port3};
+use ec200a_hal::rtc::{self, DateTime, Rtc};
 use ec200a_hal::spi::Spi;
 use ec200a_hal::uart::Uart;
+use ec200a_hal::wdt::{StartError, Wdt};
 use ec200a_rt::{crash, embassy};
 use ec200a_sys::{diag, ffi};
 use embassy_time::{Duration, Timer, with_timeout};
@@ -67,6 +70,9 @@ impl Line {
             }
         }
         self.s(&t[i..])
+    }
+    fn two_digits(self, v: u8) -> Self {
+        self.s(&[b'0' + v / 10, b'0' + v % 10])
     }
     fn i(self, v: i32) -> Self {
         if v < 0 {
@@ -752,6 +758,111 @@ fn cmd_pm(p: &mut Peripherals) {
 }
 
 // ---------------------------------------------------------------------------
+// ADC, calendar and software task watchdog
+// ---------------------------------------------------------------------------
+
+fn cmd_adc(p: &mut Peripherals, arg: &[u8]) {
+    let channels: &[Channel] = match arg {
+        b"" => &[Channel::Adc0, Channel::Adc1],
+        b"0" => &[Channel::Adc0],
+        b"1" => &[Channel::Adc1],
+        _ => return put_line(b"ADC", b"usage ADC [0|1]"),
+    };
+    let mut adc = match Adc::new(p.adc.reborrow()) {
+        Ok(v) => v,
+        Err(e) => return put_err(b"adc init", e.code()),
+    };
+    for &channel in channels {
+        let line = Line::new().s(b"ADC").u(channel as u32);
+        match adc.read_mv(channel) {
+            Ok(mv) => line.s(b"=").u(mv.into()).s(b" mV\r\n").send(),
+            Err(e) => line.s(b" ERR rc=").i(e.code()).s(b"\r\n").send(),
+        }
+    }
+}
+
+fn parse_calendar(arg: &[u8]) -> Option<DateTime> {
+    let s = arg.strip_prefix(b"SET ")?;
+    if s.len() != 19
+        || s[4] != b'-'
+        || s[7] != b'-'
+        || s[10] != b' '
+        || s[13] != b':'
+        || s[16] != b':'
+    {
+        return None;
+    }
+    let pair = |i: usize| {
+        let (a, b) = (s[i], s[i + 1]);
+        (a.is_ascii_digit() && b.is_ascii_digit()).then(|| (a - b'0') * 10 + (b - b'0'))
+    };
+    Some(DateTime {
+        year: u16::from(pair(0)?) * 100 + u16::from(pair(2)?),
+        month: pair(5)?,
+        day: pair(8)?,
+        hour: pair(11)?,
+        minute: pair(14)?,
+        second: pair(17)?,
+    })
+}
+
+fn cmd_rtc(p: &mut Peripherals, arg: &[u8]) {
+    let mut clock = Rtc::new(p.rtc.reborrow());
+    if !arg.is_empty() {
+        let Some(time) = parse_calendar(arg) else {
+            return put_line(b"RTC", b"usage RTC [SET YYYY-MM-DD HH:MM:SS]");
+        };
+        match clock.set(time) {
+            Err(rtc::Error::InvalidCalendar) => return put_line(b"RTC", b"invalid calendar"),
+            Err(rtc::Error::Oslo(rc)) => return put_err(b"rtc set", rc),
+            Ok(()) => {}
+        }
+    }
+    match clock.read() {
+        Ok((time, weekday)) => Line::new()
+            .s(b"RTC ")
+            .u(time.year.into())
+            .s(b"-")
+            .two_digits(time.month)
+            .s(b"-")
+            .two_digits(time.day)
+            .s(b" ")
+            .two_digits(time.hour)
+            .s(b":")
+            .two_digits(time.minute)
+            .s(b":")
+            .two_digits(time.second)
+            .s(b" weekday=")
+            .u(weekday.into())
+            .s(b"\r\n")
+            .send(),
+        Err(rtc::Error::InvalidCalendar) => put_line(b"RTC", b"invalid readback"),
+        Err(rtc::Error::Oslo(rc)) => put_err(b"rtc read", rc),
+    }
+}
+
+fn cmd_wdt(p: &mut Peripherals) {
+    // Keep a wide reset margin. Never log, delay or await while armed.
+    let mut wdt = match Wdt::start(p.wdt.reborrow(), 60) {
+        Ok(v) => v,
+        Err(StartError::AlreadyAttempted) => return put_line(b"WDT", b"once per boot"),
+        Err(StartError::InvalidTimeout) => return put_line(b"WDT", b"invalid timeout"),
+        Err(StartError::Oslo(rc)) => return put_err(b"wdt init", rc),
+    };
+    let feed = wdt.feed();
+    let stop = wdt.stop();
+    if let Err(e) = feed {
+        put_err(b"wdt feed", e.code());
+    }
+    if let Err(e) = stop {
+        put_err(b"wdt stop", e.code());
+    }
+    if feed.is_ok() && stop.is_ok() {
+        put_line(b"WDT", b"init and feed OK, stop requested");
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Shell
 // ---------------------------------------------------------------------------
 
@@ -787,7 +898,7 @@ fn complete_after_idle(line: &[u8]) -> bool {
     // A separator after a command that accepts arguments can also mean
     // the sender is still typing. Wait for the suffix or a line ending.
     if arg.is_empty()
-        && matches!(cmd, b"CRASH" | b"I2C" | b"I2C_BLK")
+        && matches!(cmd, b"CRASH" | b"I2C" | b"I2C_BLK" | b"ADC" | b"RTC")
         && line.last().is_some_and(u8::is_ascii_whitespace)
     {
         return false;
@@ -795,7 +906,9 @@ fn complete_after_idle(line: &[u8]) -> bool {
     match cmd {
         b"CRASH" => matches!(arg, b"" | b"CLR" | b"TEST"),
         b"I2C" | b"I2C_BLK" => arg.is_empty() || parse_u8(arg).is_some(),
-        b"SPI0" | b"FS" => arg.is_empty(),
+        b"ADC" => matches!(arg, b"" | b"0" | b"1"),
+        // A persistent RTC SET must be explicitly terminated by CR or LF.
+        b"RTC" | b"WDT" | b"SPI0" | b"FS" => arg.is_empty(),
         _ => false,
     }
 }
@@ -815,6 +928,9 @@ async fn dispatch(p: &mut Peripherals, line: &[u8]) {
         b"FS_KEEP" => cmd_fs_keep(p),
         b"FS_READ" => cmd_fs_read(p),
         b"PM" => cmd_pm(p),
+        b"ADC" => cmd_adc(p, arg),
+        b"RTC" => cmd_rtc(p, arg),
+        b"WDT" if arg.is_empty() => cmd_wdt(p),
         b"BOOT" => unsafe { download::enter_download() },
         b"CRASH" => match arg {
             b"" => print_crash_record(),
@@ -843,7 +959,7 @@ async fn dispatch(p: &mut Peripherals, line: &[u8]) {
         }
         _ => put_line(
             b"periph",
-            b"commands: PING GPIO UART1 SPI0 SPI0_BLK I2C I2C_BLK FS FS_KEEP FS_READ PM BOOT CRASH [CLR|TEST] DBG_MAIN",
+            b"commands: PING GPIO UART1 SPI0 SPI0_BLK I2C I2C_BLK FS FS_KEEP FS_READ PM ADC [0|1] RTC [SET YYYY-MM-DD HH:MM:SS] WDT BOOT CRASH [CLR|TEST] DBG_MAIN",
         ),
     }
 }
@@ -946,7 +1062,7 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
         }
         put_line(
             b"periph_demo",
-            b"ready; PING GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM BOOT CRASH DBG_MAIN",
+            b"ready; PING GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM ADC RTC WDT BOOT CRASH DBG_MAIN",
         );
         let hook_rc = crash::install_crash_hook();
         if hook_rc != 0 {

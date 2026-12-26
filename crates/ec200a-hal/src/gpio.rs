@@ -202,7 +202,6 @@ pub enum Trigger {
 }
 
 const GPIO5_CHIP: u32 = 123;
-#[cfg(feature = "embassy")]
 const GPIO27_CHIP: u32 = 37;
 
 pub(crate) fn init_pin(pin: PinId, dir: u32, pull: Pull, level: u32) -> Result<(), Error> {
@@ -476,8 +475,9 @@ exti_isrs! {
 pub struct ExtiInput<'d> {
     pin: Option<Peri<'d, AnyPin>>,
     active: bool,
-    #[allow(dead_code)]
+    #[cfg(feature = "embassy")]
     trigger: Trigger,
+    #[cfg(feature = "embassy")]
     pull: Pull,
 }
 
@@ -488,7 +488,9 @@ impl<'d> ExtiInput<'d> {
         Ok(Self {
             pin: Some(pin),
             active: false,
+            #[cfg(feature = "embassy")]
             trigger: Trigger::Both,
+            #[cfg(feature = "embassy")]
             pull,
         })
     }

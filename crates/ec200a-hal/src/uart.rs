@@ -355,8 +355,9 @@ async fn async_write(port: u32, buf: &[u8]) -> Result<usize, Error> {
         if n != 0 || buf.is_empty() {
             return Ok(n);
         }
-        // No verified TX callback exists in the ql_uart_register_cb ABI;
-        // a timer wait is preferable to spinning in the executor.
+        // OSLO's TX task re-reads the callback after a hardware wait. Close
+        // may clear it in between, and events have no write ID or length.
+        // Keep the zero-progress timer fallback (docs/usb_port3.md §2.1).
         Timer::after_millis(1).await;
     }
 }

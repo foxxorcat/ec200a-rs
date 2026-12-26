@@ -26,6 +26,8 @@ default = []
 periph = ["dep:embedded-hal", "dep:embedded-io"]
 # 4G cellular management + lwIP sockets (`ec200a_hal::net`), sync API.
 net = ["dep:embedded-io"]
+# OSLO TLS 1.2 client. No Rust allocator, OSLO owns its record buffers.
+tls = ["net"]
 # embassy async sockets (`ec200a_hal::net::async_io` when `net` is also on).
 embassy = ["dep:embedded-io-async", "dep:embedded-hal-async", "dep:embassy-sync", "dep:embassy-time"]
 

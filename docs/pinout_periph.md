@@ -1,7 +1,7 @@
 # EC200A-CNHA 外设引脚与底层编号对照
 
-> **状态**：GPIO/ExtInt、UART、SPI、I2C 已落盘为 FFI（`crates/ec200a-sys/src/addr.rs` + `ffi.rs`）
-> 与 HAL（`ec200a_hal` 的 `periph` feature：`gpio`/`uart`/`spi`/`i2c`）；当前另有
+> **状态**　GPIO/ExtInt、UART、SPI、I2C、ADC、RTC、软件 WDT 已接入 FFI（`crates/ec200a-sys/src/addr.rs` + `ffi.rs`）
+> 与 HAL（`ec200a_hal` 的 `periph` feature）。工程采用
 > `Peripherals`/`Peri` 强类型所有权与 `Blocking`/`Async` 双模式驱动，并由 `apps/periph_demo` 验证。
 > 固件底座 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905`；
 > 物理脚以 Quectel QuecPython 官方 Pin 页 `EC200A/UC200A` 表为准，并用手册 Table 6 的专用外设脚、
@@ -262,13 +262,13 @@ RMII 日志 `TX D0(GPIO6) MFPR=0xD401E0F4` 可验证；**不二次查表**）[�
 | `ql_uart_close` | `0x06A54D85` | `void ql_uart_close(u32 port)` | 释放缓冲/清 ctx；port0 恢复 debug log |
 | `ql_uart_set_dcbconfig` | `0x06A54E73` | `int ql_uart_set_dcbconfig(u32 port, const u8 *dcb8)` | 0/-4/-6(NULL)/-7；port3 直接 0；flow 仅 port2 生效 |
 | `ql_uart_get_dcbconfig` | `0x06A54F1D` | `int ql_uart_get_dcbconfig(u32 port, u8 *out8)` | 读回 8 B DCB |
-| `ql_uart_write` | `0x06A55293` | `int ql_uart_write(u32 port, const void *buf, u32 len)` | 返回入 TX 环字节数（非阻塞）；-4/-8/-9/-12（flow=1 且 CTS 未就绪） |
+| `ql_uart_write` | `0x06A55293` | `int ql_uart_write(u32 port, const void *buf, u32 len)` | 可等待内部信号量，返回入 TX 环字节数。错误 -4/-8/-9/-12（flow=1 且 CTS 未就绪） |
 | `ql_uart_read` | `0x06A5552B` | `int ql_uart_read(u32 port, void *buf, u32 len)` | 0=空；>0 读出字节；-4/-11（未 open/参数错） |
 | `ql_uart_get_rx_data_len` | `0x06A55639` | `int ql_uart_get_rx_data_len(u32 port)` | RX 环可读字节；未 open 0 |
 | `ql_uart_disable_rx` | `0x06A55769` | `void ql_uart_disable_rx(u32 port, u32 en)` | `en=1` 时 TX 完成后把 RX 脚 MFPR 切回 GPIO（port1→pin53、port2→pin51） |
 | `ql_uart_register_cb` | `0x06A54E0F` | `int ql_uart_register_cb(u32 port, void *cb)` | RX 回调（ctx+4） |
 | `ql_uart_register_cb_ex` | `0x06A54E31` | `int ql_uart_register_cb_ex(u32 port, void *cb, u32 arg)` | RX 回调带参（ctx+0xC/+0x10） |
-| `ql_uart_register_tx_cb` | `0x06A54E55` | `int ql_uart_register_tx_cb(u32 port, void *cb)` | TX 回调（ctx+8） |
+| `ql_uart_register_tx_cb` | `0x06A54E55` | `ql_uart_register_tx_cb(u32 port, void *cb)` | 写入 ctx+8，未核实返回值。两个回调阶段见 [UART TX](usb_port3.md) §2.1 |
 | `ql_uart_flush_fifo` | `0x06A54F95` | `void ql_uart_flush_fifo(u32 port)` | 清 RX/TX 环 |
 | `seagull_uart_putc` | `0x0683DA2F` | `void seagull_uart_putc(char c)` | 底层单字节输出（p3） |
 
@@ -276,7 +276,7 @@ RMII 日志 `TX D0(GPIO6) MFPR=0xD401E0F4` 可验证；**不二次查表**）[�
 `+5 u8 stop_code`（0=1,1=2）；`+6 u8 parity`（0=NONE,1=EVEN,2=ODD）；`+7 u8 flow`（0/1）。
 OSLO 内部另有 28 B/端口配置（`0x6C03C1C+28*port`：`+4` baud、`+8` databits、`+9` stop、`+10` parity、`+13` flow 等）[核]。
 
-**行为**：`ql_uart_write`/`read` 非阻塞（4 KB TX/RX 环 + 硬件任务/ISR）；`ql_uart_open` 分配 4 KB 环；
+**[核]** `ql_uart_open` 分配 4 KiB 环。写入量表示已入环的字节数，读取时空环返回 0。
 `ql_uart_close` 不释放其它端口。UART0 调试日志与 `printf` 共用 `0xD4017000` [核]。
 
 **回调契约（IDA/raw 复核）**：
@@ -287,8 +287,8 @@ OSLO 内部另有 28 B/端口配置（`0x6C03C1C+28*port`：`+4` baud、`+8` dat
 - port1/2/3 共用事件生产者、RX 任务和消息语义。HAL 的 RX 回调只递增计数、取出端口对应的
   `WakerSlot` 等待者，退出临界区后再唤醒。执行器先调用 `ql_uart_read`，遇到空环时注册等待者并
   立即重读，覆盖首次读取与注册之间到达的数据。接收 future 在 Drop 时清空槽位 [核]。
-- `ql_uart_register_tx_cb` 是另一个入口；本轮异步 TX 不依赖它，队列满时用 Timer 让出，不声称有
-  硬件 TX 完成回调 [核]/[推]。
+- **[核]** TX 任务在硬件等待后重读回调地址。**[未]** 未证实该窗口与关闭或重开互斥。HAL 暂不注册
+  `ql_uart_register_tx_cb`，非空写只在返回 0 时用 Timer 等待重试，`-8` 等错误直接上报。
 
 ### 3.3 SPI
 
@@ -413,6 +413,7 @@ data；HAL 对空 write 返回 `-22`，不进入 OSLO。`rbuf==NULL && rdlen>0` 
 * **唤醒约束**。完成通知和空闲通知都用 `WakerSlot`。临界区内只取出或替换 `Option<Waker>`，
   克隆、释放和唤醒均在临界区外执行。worker 等待信号量、传输和拷贝数据时也不持有临界区。
   共享 worker 只有一个传输槽和一个排队等待者槽。更多并发提交者需要在应用层串行化。
+  [核] `5637228` 已通过真机复测，SPI0 16 B 环回成功，I2C 返回 `rc=-308`，无复位且心跳持续。该读数仅验证错误返回路径。
 * **fatal 输出通道**：默认普通 ASSERT/异常由 `0x0683DA2E` 写 debug UART0 `0xD4017000`（模块
   TX 脚12/RX脚11），不是 USB port3；若 `[0x06B21780]=0xDEAFBEED`，日志通道改为主 UART/AT
   `0xD4036000`（TX 脚67/RX脚68）。`EE@Exception` 只打印 PC/LR/SP/R0-R2，不打印 DFSR/DFAR [核]。
@@ -427,6 +428,28 @@ data；HAL 对空 write 返回 `-22`，不进入 OSLO。`rbuf==NULL && rdlen>0` 
 * **软件 ASSERT** 不刷新 `0x06C05124` 硬件帧。`periph_demo` 在 `0x0680958C` 入口捕获寄存器、
   栈顶和断言参数，写到独立保留区 `0x07C7F200`。即使增强路径跳过普通日志格式化，热复位后
   也可在 [USB port 3](usb_port3.md) 发送 `CRASH` 回放。
+
+### 3.7 ADC、日历和软件看门狗
+
+三项均通过 `Peripherals::take()` 发放所有权令牌，在普通任务且 IRQ 开启时调用。上电不会自动初始化 ADC、设置时间或开启看门狗。表中为 BETA0905 的 Thumb 导出指针和可见参数布局。
+
+| 导出 | 指针 | [核] 实参与结果 |
+|---|---|---|
+| `ql_adc_init`、`ql_adc_deinit` | `0x06AD9D21`、`0x06AD9D3B` | 无参。单例字节 `0x06BF4144`，首次开和成对关返回 0，重复开关返回 −1 |
+| `ql_adc_read` | `0x06AD9DCB` | R0 通道 0/1，R1 非空 `u16*`，读成功 **1**，失败 **0** |
+| `ql_rtc_get_time`、`ql_rtc_set_time` | `0x06AB6775`、`0x06AB6787` | R0 指向 7 个 32 位字。非空返回 0，空指针 −1。按秒、分、时、日、月、年、星期排列 |
+| `ql_machine_wdt_init` | `0x06ADA2F7` | R0 指向 `[0, 重装秒数, 首轮秒数]` 三个 i32。空指针会直接返回 0，整数 1 会误作指针。创建互斥量或任务失败返回非零 |
+| `ql_machine_wdt_feed`、`ql_machine_wdt_stop` | `0x06ADA365`、`0x06ADA391` | 无参。feed 返回解锁状态。stop 置运行标志为 0 并返回 0，只代表已发出停止请求 |
+
+**ADC**　[核] 原版 APP `0x0738E1E4` 按 `0x073E7010` 的 0→0、1→1 映射读数，检查返回值为 1，再读取半字。
+OSLO `0x06AD9DE0..0x06AD9E2C` 使用 PMIC 通道 76/78，按整数 `((raw × 1300) >> 12) × 139 / 39` 缩放至 mV。HAL 通过 `Adc::new(p.adc.reborrow())` 独占，`read_mv(Channel::Adc0)` 或 `Adc1` 读值，成功初始化后的 Drop 才注销。
+[核] 硬件手册 V1.2-1 第 4.9 节及表 21/22 给出 **ADC0 脚 45、ADC1 脚 44**。两路专用模拟脚范围均为 0 V 至 VBAT_BB。VBAT 未供电时禁止外部输入电压，分压电阻不超过 100 kΩ。[未] 绝对精度和板外分压需实测。
+
+**RTC**　[核] `0x06AB66FE` 读取标准时间结构，月加 1，年加 1900 后取模 10000。星期表 `0x06BDF3D4` 从星期日到星期六，编号 0…6。`0x06AB673E` 仅用前六字段，`0x065D0A70` 调 `0x0684C35E` 自算星期，后续涉及 `PMIC_RTC_SETTING.nvm`。OSLO 上层返回 0 不能证明写入已持久化。
+[核] `0x067BBDF4` 将月、年转换为标准偏移，`0x06938E36` 检查年份，`0x06938E54` 按四年周期处理闰日。HAL 限定 1970…2099，校验每月实际日数及 24 小时时间，避免跨入 2100 年的世纪例外。2010 年及以前，写路径的星期辅助函数直接返回 0。`Rtc::read` 原样返回日历和星期，不做时区变换。[未] 后续网络校时和掉电保持需单独核实。
+
+**软件 WDT**　[核] 原版 APP `0x0738F36C` 用三个字构造参数并把指针传入。`0x06ADA2FE` 在创建任务前就写入运行标志。OSLO 任务 `0x06ADA294` 在锁内逐秒检查倒计时并递减，超时经 `0x06ADA2E4` 复位。`0x06ADA37E` 喂狗可无限等待锁。`0x06ADA2C6` 先标记可初始化，再删除旧互斥量和旧任务。`0x06ADA35C` 即使任务创建失败也会清除可初始化标志。
+[推] 由于无导出接口等待完全退出，HAL 每次启动仅允许一次有效的初始化尝试。创建失败也请求停止，禁止重试及喂狗。成功后仅通过活跃句柄喂狗，显式 `stop` 消耗句柄，未显式停止时由 Drop 兜底。此任务依赖 OSLO 调度，硬件看门狗仍由底座管理。
 
 ## 4. 冲突与禁区（RMII / UART0 / boot strap / 保留脚）
 
@@ -575,6 +598,17 @@ Pin 42 (I2C_SDA) ──[4.7 kΩ]── VDD_EXT (Pin 7, 1.8 V)
 
 ---
 
+### 5.6 `periph_demo` 维护命令验收
+
+[未] 以下为新命令的真机验收方法，建议每行带 CR 或 LF。
+
+| 命令 | 操作与观察 |
+|---|---|
+| `ADC`、`ADC 0`、`ADC 1` | 默认读两路。分别施加手册量程内的已知电压，对照万用表，重复读取检查单例释放。`ADC 2` 应仅打印用法 |
+| `RTC` | 只读日历及星期，间隔几秒再次查询并核对进位 |
+| `RTC SET YYYY-MM-DD HH:MM:SS` | 仅显式带行尾的 SET 才写入并立即读回。先验证 2025-02-29 等非法日期被拒绝。校时会改变系统时间和证书验证结果，使用实际日期时间 |
+| `WDT` | 配置 60 秒余量，立即 feed 并 stop，期间不等待定时器或 USB 输出。再次输入应提示 `once per boot`。持续观察心跳超过 60 秒，验证无误复位 |
+
 ## 6. 未决项
 
 1. **UART1/UART2 base**：p3 驱动基址表（BSS `0x6C03C10`）初始化点未定位；仅 UART0=0xD4017000 确认 [未]。
@@ -592,8 +626,8 @@ Pin 42 (I2C_SDA) ──[4.7 kΩ]── VDD_EXT (Pin 7, 1.8 V)
 7. **ExtInt 去抖**。回调运行于 HISR（见 §2.1），`filter_time` 定时器消抖细节未逐一验证 [未]。
 8. **EVB 限制**：EC200UA_C4-P01 是 EC200U(A) 板（40-pin 排针 3.3 V 电平转换）；1 kΩ 对测必须从模块脚/测试点
    飞线，且确认 EVB 网络无外部驱动 [核/推]。
-9. **真机范围**。SPI0 / I2C 的软件断言已有实机记录（见 §3.6）。唤醒修复后的连续传输和物理引脚
-   对测仍需上板验证。
+9. **真机范围**　[核] 用户反馈 `5637228` 的 SPI0 16 B 环回通过，I²C 返回 `rc=-308`，无复位且心跳持续。
+   [未] 已知从设备 ACK 和新维护命令仍需上板验证。
 
 ---
 

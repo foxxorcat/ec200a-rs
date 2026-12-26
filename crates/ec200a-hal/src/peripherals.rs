@@ -198,6 +198,15 @@ impl sealed::Sealed for Fs {}
 #[derive(Copy, Clone, Default, Debug)]
 pub struct Pm;
 impl sealed::Sealed for Pm {}
+/// Shared PMIC ADC for the two dedicated analog inputs.
+#[derive(Copy, Clone, Debug)]
+pub struct Adc;
+/// System calendar clock.
+#[derive(Copy, Clone, Debug)]
+pub struct Rtc;
+/// OSLO software task watchdog.
+#[derive(Copy, Clone, Debug)]
+pub struct Wdt;
 
 /// The complete set of typed EC200A resources.
 pub struct Peripherals {
@@ -239,6 +248,9 @@ pub struct Peripherals {
     pub i2c0: Peri<'static, I2c0>,
     pub fs: Peri<'static, Fs>,
     pub pm: Peri<'static, Pm>,
+    pub adc: Peri<'static, Adc>,
+    pub rtc: Peri<'static, Rtc>,
+    pub wdt: Peri<'static, Wdt>,
 }
 
 static TAKEN: AtomicBool = AtomicBool::new(false);
@@ -292,6 +304,9 @@ impl Peripherals {
             i2c0: Peri::new(I2c0),
             fs: Peri::new(Fs),
             pm: Peri::new(Pm),
+            adc: Peri::new(Adc),
+            rtc: Peri::new(Rtc),
+            wdt: Peri::new(Wdt),
         })
     }
 

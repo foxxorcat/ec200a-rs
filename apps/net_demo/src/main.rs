@@ -11,19 +11,22 @@
 //!    IPv4, apn, "", "", 0)` with retries, then print the assigned IPv4 and
 //!    primary/secondary DNS from the 84-byte data-call info.
 //!
-//! Then the embassy executor runs two tasks plus one background ThreadX
-//! worker thread:
+//! Then the embassy executor runs two tasks alongside the ThreadX worker
+//! and the shared network reactor:
 //! * [`heartbeat_task`] — prints `net alive #<n> ...` every second; proves the
 //!   executor keeps running while async operations wait;
 //! * [`shell_task`] — port 3 REPL: `PING`→`PONG`, `STATUS` (live SIM/reg/IP/
-//!   DNS/counters), `DNS [host]` (worker thread resolves, default
+//!   DNS/counters), `INFO` (full identifiers and radio diagnostics on demand),
+//!   `DNS [host]` (worker thread resolves, default
 //!   `example.com`), `SYNC [host]` (background ThreadX thread: blocking
 //!   `sync::TcpStream` connect + `HTTP/1.0 GET /` → first response line),
 //!   `ASYNC [host]` (embassy task: `AsyncTcpStream` non-blocking connect +
-//!   `HTTP/1.0 GET /` → first response line, 15 s timeout), `DIAL` (retry PDP
+//!   `HTTP/1.0 GET /` → first response line, 15 s timeout), `HTTPS [host]`
+//!   (TLS 1.2 with CA and hostname verification, OS heap samples), `LISTEN`
+//!   (sync/async loopback, including accept cancellation), `DIAL` (retry PDP
 //!   activation on the worker thread), `BOOT` → soft download mode.
 //! * [`net_bg_worker`] — persistent ThreadX thread executing blocking jobs
-//!   (DNS resolve, sync TCP, dial retry) requested by the shell through a
+//!   (DNS, sync TCP, HTTPS, loopback listener, dial retry, INFO) through a
 //!   lock-free job slot (`IDLE → PENDING → BUSY → DONE → IDLE`); the shell
 //!   awaits completion with `Timer` polls, so the heartbeat is never blocked.
 //!
@@ -39,9 +42,10 @@ use core::net::{Ipv4Addr, SocketAddrV4};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
 
 use ec200a_hal::net::async_io::{self, AsyncTcpStream};
-use ec200a_hal::net::cellular::{IP_VERSION_IPV4, Modem, NetworkStatus};
-use ec200a_hal::net::embedded_io::Write as _;
+use ec200a_hal::net::cellular::{IP_VERSION_IPV4, Identifier, Modem, NetworkStatus};
+use ec200a_hal::net::embedded_io::{Read as _, Write as _};
 use ec200a_hal::net::embedded_io_async::Write as _;
+use ec200a_hal::net::tls::{TlsStream, TlsWorkspace, Verification, oslo_free_heap};
 use ec200a_hal::net::{Error, sync};
 use ec200a_hal::os::Task;
 use ec200a_hal::{download, port3};
@@ -56,10 +60,10 @@ use embassy_time::{Duration, Timer, with_timeout};
 const QUEST_HOST_DEFAULT: &[u8] = b"example.com";
 const HOST_MAX: usize = 64;
 const CMD_MAX: usize = 96;
-const RESP_MAX: usize = 128;
+const RESP_MAX: usize = 224;
 const REQ_MAX: usize = 160;
-/// Background worker ThreadX stack (12 KiB).
-const BG_STACK: u32 = 0x3000;
+/// Dedicated TLS worker stack (32 KiB). The reactor retains its 12 KiB.
+const BG_STACK: u32 = 0x8000;
 /// Background worker priority (same level as the main task).
 const BG_PRIO: u32 = 100;
 
@@ -72,20 +76,23 @@ const JOB_DONE: u8 = 3;
 const JOB_DNS: u8 = 0;
 const JOB_SYNC: u8 = 1;
 const JOB_DIAL: u8 = 2;
+const JOB_INFO: u8 = 3;
+const JOB_HTTPS: u8 = 4;
+const JOB_LISTEN: u8 = 5;
 
 // ===========================================================================
 // Line builder (no-alloc output on port 3)
 // ===========================================================================
 
 struct Line {
-    buf: [u8; 224],
+    buf: [u8; RESP_MAX],
     n: usize,
 }
 
 impl Line {
     fn new() -> Self {
         Self {
-            buf: [0u8; 224],
+            buf: [0u8; RESP_MAX],
             n: 0,
         }
     }
@@ -120,6 +127,20 @@ impl Line {
             self.s("-").u(v.unsigned_abs())
         } else {
             self.u(v as u32)
+        }
+    }
+
+    fn identifier(self, id: Result<Identifier, Error>) -> Self {
+        match id {
+            Ok(id) => self.bytes(id.as_bytes()),
+            Err(e) => self.s("err(").i(e.code()).s(")"),
+        }
+    }
+
+    fn reading(self, value: Option<i32>) -> Self {
+        match value {
+            Some(n) => self.i(n),
+            None => self.s("n/a"),
         }
     }
 
@@ -291,6 +312,140 @@ fn run_sync(host: &[u8], out: &mut [u8; RESP_MAX]) -> Result<(usize, Ipv4Addr, u
     Ok((ll, ip, elapsed_ms_since(start)))
 }
 
+// Public demo roots only. A deployment should provision its own trust set.
+const DEMO_CA: &core::ffi::CStr = match core::ffi::CStr::from_bytes_with_nul(
+    concat!(include_str!("demo-roots.pem"), "\0").as_bytes(),
+) {
+    Ok(ca) => ca,
+    Err(_) => panic!("invalid demo CA data"),
+};
+
+// Keep the socket and the caller-owned TLS workspace in this inner scope so
+// the outer job can sample the heap *after* Drop even on early errors.
+#[inline(never)]
+fn https_get(host: &[u8], out: &mut [u8]) -> Result<usize, Error> {
+    let name = core::str::from_utf8(host).map_err(|_| Error::InvalidArg)?;
+    let ip = sync::resolve_v4(name)?;
+    let socket = sync::TcpStream::connect(SocketAddrV4::new(ip, 443), 8_000)?;
+    let mut ws = TlsWorkspace::new();
+    let mut tls = TlsStream::connect(socket, &mut ws, name, Verification::Pem(DEMO_CA), 15_000)?;
+    let mut request = [0; REQ_MAX];
+    let n = build_request(host, &mut request);
+    if n == 0 {
+        return Err(Error::InvalidArg);
+    }
+    tls.write_all(&request[..n])?;
+    let mut used = 0;
+    let start = ec200a_hal::os::systicks();
+    while used < out.len() {
+        let remaining = 15_000u32.saturating_sub(elapsed_ms_since(start));
+        if remaining == 0 {
+            return Err(Error::Timeout);
+        }
+        tls.set_timeout_ms(remaining)?;
+        let n = tls.read(&mut out[used..])?;
+        if elapsed_ms_since(start) >= 15_000 {
+            return Err(Error::Timeout);
+        }
+        if n == 0 {
+            break;
+        }
+        used += n;
+        if out[..used].contains(&b'\n') {
+            let end = first_line_len(&out[..used]);
+            // Never reflect terminal escapes from a remote status line.
+            if out.starts_with(b"HTTP/") && out[..end].iter().all(|b| (32..=126).contains(b)) {
+                return Ok(end);
+            }
+            break;
+        }
+    }
+    Err(Error::InvalidArg)
+}
+
+fn run_https(host: &[u8]) -> Line {
+    let mut response = [0; RESP_MAX];
+    let before = oslo_free_heap();
+    let result = https_get(host, &mut response);
+    let after = oslo_free_heap();
+    let line = Line::new()
+        .s("HTTPS ")
+        .bytes(host)
+        .s(":443 heap_before=")
+        .u(before)
+        .s(" heap_after=")
+        .u(after);
+    match result {
+        Ok(n) => line.s(" TLS1.2 verified ").bytes(&response[..n.min(72)]),
+        Err(e) => line.s(" err=").i(e.code()),
+    }
+}
+
+// Optional bench probe. No listener is created at boot or on the WAN.
+fn listen_sync() -> Result<(), Error> {
+    let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 18101);
+    let mut listener = sync::TcpListener::bind(local)?;
+    listener.listen(1)?;
+    listener.set_accept_timeout(Some(1_000));
+    let client = sync::TcpStream::connect(local, 1_000)?;
+    let (_accepted, peer) = listener.accept()?;
+    drop(client); // Prefer TIME_WAIT on the ephemeral port.
+    if !peer.ip().is_loopback() {
+        return Err(Error::InvalidArg);
+    }
+    Ok(())
+}
+
+async fn listen_async() -> Result<(), Error> {
+    let local = SocketAddrV4::new(Ipv4Addr::LOCALHOST, 18102);
+    let mut listener = async_io::AsyncTcpListener::bind(local)?;
+    listener.listen(1)?;
+    // Exercise cancellation and rearming on the same listener.
+    match with_timeout(Duration::from_millis(100), listener.accept()).await {
+        Err(_) => {}
+        Ok(Err(e)) => return Err(e),
+        Ok(Ok(_)) => return Err(Error::InvalidArg),
+    }
+    let client = AsyncTcpStream::connect(local, 1_000).await?;
+    let (_accepted, peer) = listener.accept().await?;
+    drop(client);
+    if !peer.ip().is_loopback() {
+        return Err(Error::InvalidArg);
+    }
+    Ok(())
+}
+
+/// Only an explicit USB INFO command reveals these identifiers. CSQ may wait
+/// on OSLO's internal AT channel, so collect every field on the worker.
+fn run_info() -> Line {
+    let modem = match Modem::new(1) {
+        Ok(m) => m,
+        Err(e) => return Line::new().s("INFO err=").i(e.code()),
+    };
+    let line = Line::new()
+        .s("INFO IMEI=")
+        .identifier(modem.imei())
+        .s(" ICCID=")
+        .identifier(modem.iccid())
+        .s(" IMSI=")
+        .identifier(modem.imsi())
+        .s(" CSQ=");
+    let line = match modem.csq() {
+        Ok(csq) => line.reading(csq.map(i32::from)),
+        Err(e) => line.s("err(").i(e.code()).s(")"),
+    };
+    match modem.signal_strength() {
+        Ok(signal) => line
+            .s(" RSRP(dBm)=")
+            .reading(signal.rsrp_dbm())
+            .s(" RSRQ(dB)=")
+            .reading(signal.rsrq_db())
+            .s(" SINR(raw)=")
+            .reading(signal.sinr_raw()),
+        Err(e) => line.s(" signal_err=").i(e.code()),
+    }
+}
+
 /// Persistent background ThreadX thread: executes blocking jobs posted in the
 /// single job slot by the async shell.
 #[unsafe(no_mangle)]
@@ -319,6 +474,19 @@ pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
         let mut result = [0u8; RESP_MAX];
 
         match kind {
+            JOB_INFO | JOB_HTTPS | JOB_LISTEN => {
+                let info = match kind {
+                    JOB_INFO => run_info(),
+                    JOB_HTTPS => run_https(host),
+                    _ => match listen_sync() {
+                        Ok(()) => Line::new().s("LISTEN sync OK"),
+                        Err(e) => Line::new().s("LISTEN sync err=").i(e.code()),
+                    },
+                };
+                rlen = info.n;
+                result[..rlen].copy_from_slice(&info.buf[..rlen]);
+                result_ms = elapsed_ms_since(start);
+            }
             JOB_DNS => match core::str::from_utf8(host)
                 .map_err(|_| Error::InvalidArg)
                 .and_then(sync::resolve_v4)
@@ -503,6 +671,22 @@ fn cmd_status(st: &'static NetState) {
         .u(st.async_cnt.load(Ordering::Relaxed))
         .s("\r\n");
     line.send();
+}
+
+async fn worker_line(st: &'static NetState, kind: u8, host: &[u8]) {
+    if let Err(e) = submit_job(st, kind, host).await {
+        Line::new().s("worker err=").i(e).s("\r\n").send();
+        return;
+    }
+    wait_done(st).await;
+    let n = st.result_len.load(Ordering::Relaxed) as usize;
+    // The shell owns the slot from DONE until IDLE. Clear the identifiers
+    // before allowing another command to reuse the response buffer.
+    let result = unsafe { &mut *st.result.get() };
+    let line = Line::new().bytes(&result[..n.min(RESP_MAX)]);
+    result.fill(0);
+    st.job_state.store(JOB_IDLE, Ordering::Release);
+    line.s("\r\n").send();
 }
 
 async fn cmd_dns(st: &'static NetState, arg: &[u8]) {
@@ -820,6 +1004,19 @@ async fn dispatch_line(st: &'static NetState, line: &[u8]) {
     match cmd {
         b"PING" => Line::new().s("PONG\r\n").send(),
         b"STATUS" => cmd_status(st),
+        b"INFO" if arg.is_empty() => worker_line(st, JOB_INFO, b"").await,
+        b"HTTPS" => match pick_host(arg) {
+            Ok(host) => worker_line(st, JOB_HTTPS, host).await,
+            Err(()) => Line::new().s("HTTPS err=bad-host\r\n").send(),
+        },
+        b"LISTEN" if arg.is_empty() => {
+            worker_line(st, JOB_LISTEN, b"").await;
+            match with_timeout(Duration::from_secs(3), listen_async()).await {
+                Ok(Ok(())) => Line::new().s("LISTEN async OK\r\n").send(),
+                Ok(Err(e)) => Line::new().s("LISTEN async err=").i(e.code()).s("\r\n").send(),
+                Err(_) => Line::new().s("LISTEN async timeout\r\n").send(),
+            }
+        }
         b"DNS" => cmd_dns(st, arg).await,
         b"SYNC" => cmd_sync(st, arg).await,
         b"ASYNC" => cmd_async(st, arg).await,
@@ -840,7 +1037,7 @@ async fn dispatch_line(st: &'static NetState, line: &[u8]) {
             }
         }
         _ => Line::new()
-            .s("ERR commands: PING|STATUS|DNS [host]|SYNC [host]|ASYNC [host]|DIAL|BOOT\r\n")
+            .s("ERR commands: PING|STATUS|INFO|DNS [host]|SYNC [host]|ASYNC [host]|HTTPS [host]|LISTEN|DIAL|BOOT\r\n")
             .send(),
     }
 }
@@ -1105,7 +1302,7 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
             diag::write(diag::OFF_TASK_RC, rc as u32);
             fatal(rc);
         }
-        // Persistent background ThreadX worker for blocking DNS/SYNC/DIAL jobs.
+        // Keep TLS, DNS and other blocking jobs off the executor stack.
         let bg = match Task::spawn(net_bg_worker, 0, BG_STACK, BG_PRIO, b"net_bg\0") {
             Ok(t) => t,
             Err(e) => {
@@ -1127,7 +1324,7 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
             }
         }
         Line::new()
-            .s("net: shell ready (PING STATUS DNS [host] SYNC [host] ASYNC [host] DIAL BOOT)\r\n")
+            .s("net: shell ready (PING STATUS INFO DNS [host] SYNC [host] ASYNC [host] HTTPS [host] LISTEN DIAL BOOT)\r\n")
             .send();
         let _bg = bg;
         embassy::run();

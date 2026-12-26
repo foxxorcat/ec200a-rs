@@ -348,7 +348,7 @@ L4 代理**；若 RTU 需要按端口做应用层代理/过滤（例如只允许
 | `0x06ADA978` | `ql_usbdect_unregister_cb` | `int f(void)` | thunk→`0x69F5A56`：`0x6B37E74=0`；返回 **0** | [核] |
 | `0x06A5465A` | `ql_eint_enable_wakeup` | `int f(u32 gpio, u32 flag)` | `gpio>=0x81`→日志+-1；否则 `0x6765A20(gpio)`+`0x676582A(gpio,flag)`；返回 0 | [核] |
 | `0x06A5468A` | `ql_eint_disable_wakeup` | `int f(u32 gpio)` | `gpio<0x81` → `0x6765A20(gpio)`+`0x676599C(gpio,3)`、返回 **0**；`gpio>=0x81` → 日志 + **-1** | [核] |
-| `0x06ADA2F6/364/390` | `ql_machine_wdt_init/feed/stop` | `int f(u32 en)`/`int f(void)`/`int f(void)` | 看门狗初始化/喂狗/停止 | [核] |
+| `0x06ADA2F6/364/390` | `ql_machine_wdt_init/feed/stop` | `int f(const int32_t cfg[3])`/`int f(void)`/`int f(void)` | 软件看门狗，配置指针指向保留字、重装秒数、初始秒数。停止异步完成，见 [外设文档第 3.7 节](pinout_periph.md) | [核] |
 | `0x06AB659C` | `ql_get_battery_vol` | `u32 f(void)` | 电池电压 mv（`(6450*ADC(104))>>12`） | [核] |
 
 > `ql_autosleep_enable`（0x06AB625E）与 `ql_sleep_flags_*` 的导出是**直接可调**的；`wakelock_*`/`create_wakelock`
@@ -397,7 +397,8 @@ ql_sleep_flags_group_delete(hdr);              // 摘环 + free（hdr==NULL 为 
 /* 观测 USB： */
 ql_usb_get_connect_state();  ql_usbdect_register_cb(cb);
 /* 电源/看门狗： */
-ql_machine_wdt_init(1)/feed()/stop();  ql_set_AXI_in_idle(0/1);  ql_eint_enable_wakeup(gpio,flag);
+/* 软件看门狗通过 HAL Wdt::start、feed 和 stop 使用，每次启动只尝试一次 */
+ql_set_AXI_in_idle(0/1);  ql_eint_enable_wakeup(gpio,flag);
 /* 不要：把 ql_autosleep_enable(1) 当开关；在常规业务误调 ql_power_down/reset（noreturn） */
 ```
 

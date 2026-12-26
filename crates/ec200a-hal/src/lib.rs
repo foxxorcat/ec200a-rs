@@ -9,6 +9,8 @@
 //!                  ThreadX / `ql_rtos_*` exports.
 //! * [`peripherals`] — singleton `Peripherals` + `Peri<'d, T>` ownership tokens
 //!                  (30 typed pins, UART/SPI/I2C pin-consumption constraints).
+//! * [`adc`], [`rtc`], [`wdt`] (feature `periph`) — voltage sampling, calendar
+//!                  time and the OSLO software task watchdog.
 //! * [`gpio`], [`uart`], [`spi`], [`i2c`], [`fs`], [`pm`] (feature `periph`) —
 //!                  typed blocking drivers; with feature `embassy`, async
 //!                  GPIO/EXTI, UART, SPI and I2C use HISR callbacks or the
@@ -28,6 +30,8 @@
 
 #![no_std]
 
+#[cfg(feature = "periph")]
+pub mod adc;
 pub mod download;
 #[cfg(feature = "periph")]
 pub mod fs;
@@ -46,10 +50,14 @@ pub mod peripherals;
 pub mod pm;
 pub mod port3;
 #[cfg(feature = "periph")]
+pub mod rtc;
+#[cfg(feature = "periph")]
 pub mod spi;
 #[cfg(feature = "periph")]
 pub mod uart;
 #[cfg(all(feature = "periph", feature = "embassy"))]
 pub(crate) mod waker;
+#[cfg(feature = "periph")]
+pub mod wdt;
 #[cfg(all(feature = "periph", feature = "embassy"))]
 pub(crate) mod worker;

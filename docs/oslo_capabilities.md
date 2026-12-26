@@ -1,6 +1,6 @@
 # EC200A BETA0905 的 OSLO 能力与封装路线
 
-适用范围为 EC200A-CNHA、BETA0002 包内 BETA0905 OSLO，Rust 基线为 `5637228`。本文用于评估立项。除下列实机反馈外，结论来自离线证据。本轮未改动 Rust、FFI、链接脚本、固件或 IDA 数据库，未构建、下发 AT、读写设备或刷机。
+适用范围为 EC200A-CNHA、BETA0002 包内 BETA0905 OSLO。本文用于评估立项，导出覆盖统计和路线表以 `5637228` 为基线。除下列实机反馈外，结论来自只读离线分析。现有封装的接口、约束与验证进度见 [蜂窝诊断](cellular_abi.md)、[TCP 监听](net_abi.md)、[TLS 客户端](tls_abi.md) 和 [ADC、RTC、软件看门狗及 UART](pinout_periph.md)。
 
 | 立项问题 | 结论 | 第一项验收 |
 |---|---|---|

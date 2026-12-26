@@ -531,3 +531,51 @@ pub const QL_USBDECT_REGISTER_CB: usize = 0x06AD_A975;
 
 /// `int ql_usbdect_unregister_cb(void)` — clears the slot, returns 0.
 pub const QL_USBDECT_UNREGISTER_CB: usize = 0x06AD_A979;
+
+// Diagnostic, peripheral, listener and TLS exports. See corresponding ABI
+// chapters. Addresses include the Thumb bit, verified against oslo_exports.csv.
+pub const QL_RTOS_GET_FREE_HEAP_SIZE: usize = 0x06A5_3F11;
+pub const QL_RTC_SET_TIME: usize = 0x06AB_6787;
+pub const QL_RTC_GET_TIME: usize = 0x06AB_6775;
+pub const QL_MACHINE_WDT_INIT: usize = 0x06AD_A2F7;
+pub const QL_MACHINE_WDT_FEED: usize = 0x06AD_A365;
+pub const QL_MACHINE_WDT_STOP: usize = 0x06AD_A391;
+pub const QL_DEV_GET_IMEI: usize = 0x06AC_9EA5;
+pub const QL_SIM_GET_IMSI: usize = 0x06A5_62C7;
+pub const QL_SIM_GET_ICCID: usize = 0x06A5_6313;
+pub const QL_NW_GET_SIGNAL_STRENGTH: usize = 0x06AB_2151;
+pub const QL_NW_GET_CSQ: usize = 0x06AB_1E37;
+pub const LWIP_ACCEPT: usize = 0x065F_B663;
+pub const LWIP_LISTEN: usize = 0x065F_C4C7;
+pub const QL_ADC_INIT: usize = 0x06AD_9D21;
+pub const QL_ADC_READ: usize = 0x06AD_9DCB;
+pub const QL_ADC_DEINIT: usize = 0x06AD_9D3B;
+pub const MBEDTLS_X509_CRT_FREE: usize = 0x06AC_7F81;
+pub const MBEDTLS_SSL_FREE: usize = 0x06A7_AAF1;
+pub const MBEDTLS_SSL_CONFIG_FREE: usize = 0x06A7_AC9B;
+pub const MBEDTLS_CTR_DRBG_FREE: usize = 0x06AC_2685;
+pub const MBEDTLS_ENTROPY_FREE: usize = 0x06AC_27F5;
+pub const MBEDTLS_SSL_INIT: usize = 0x06A7_9B67;
+pub const MBEDTLS_SSL_CONFIG_INIT: usize = 0x06A7_ABB7;
+pub const MBEDTLS_CTR_DRBG_INIT: usize = 0x06AC_238D;
+pub const MBEDTLS_X509_CRT_INIT: usize = 0x06AC_832D;
+pub const MBEDTLS_ENTROPY_INIT: usize = 0x06AC_27B3;
+pub const MBEDTLS_CTR_DRBG_SEED: usize = 0x06AC_266D;
+pub const MBEDTLS_X509_CRT_PARSE: usize = 0x06AC_83C3;
+pub const MBEDTLS_SSL_CONFIG_DEFAULTS: usize = 0x06A7_ABBD;
+pub const MBEDTLS_SSL_CONF_AUTHMODE: usize = 0x06A7_9D75;
+pub const MBEDTLS_SSL_CONF_RNG: usize = 0x06A7_9D87;
+pub const MBEDTLS_SSL_CONF_CA_CHAIN: usize = 0x06A7_9E39;
+pub const MBEDTLS_SSL_SETUP: usize = 0x06A7_9BA9;
+pub const MBEDTLS_SSL_SET_HOSTNAME: usize = 0x06A7_9F45;
+pub const MBEDTLS_SSL_SET_BIO: usize = 0x06A7_9D9F;
+pub const MBEDTLS_SSL_HANDSHAKE: usize = 0x06A7_A125;
+pub const MBEDTLS_SSL_GET_VERIFY_RESULT: usize = 0x06A7_A047;
+pub const MBEDTLS_SSL_CLOSE_NOTIFY: usize = 0x06A7_A8DF;
+pub const MBEDTLS_SSL_WRITE: usize = 0x06A7_A847;
+pub const MBEDTLS_SSL_READ: usize = 0x06A7_A2EF;
+pub const MBEDTLS_ENTROPY_FUNC: usize = 0x06AC_290F;
+pub const MBEDTLS_CTR_DRBG_RANDOM: usize = 0x06AC_2773;
+pub const MBEDTLS_SSL_CONF_MAX_VERSION: usize = 0x06A7_9FEB;
+pub const MBEDTLS_SSL_CONF_MIN_VERSION: usize = 0x06A7_9FF3;
+pub const MBEDTLS_X509_CRT_PARSE_DER: usize = 0x06AC_8335;

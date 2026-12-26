@@ -61,21 +61,23 @@ crates/ec200a-hal/          硬件/OS/网络抽象（只依赖 ec200a-sys；feat
                             os — 零分配 OS 原语（Semaphore/Mutex<T>+MutexGuard/Queue<T: Copy>/Task/
                               block_on/systicks；无 alloc、无 embassy-executor、无全局分配器）；
                             net（feature `net`，并启用 embedded-io）— 4G 蜂窝管理 + lwIP Socket：
-                              cellular（Modem/DataCall/SIM/驻网/显式 PDP/IPv4+DNS/wait_register）、
-                              sync（TcpStream/embedded-io Read+Write/UdpSocket/resolve_v4）；
+                              cellular（Modem/DataCall/SIM/驻网/显式 PDP/IPv4+DNS/wait_register/身份与信号）、
+                              sync（TcpStream/TcpListener/embedded-io Read+Write/UdpSocket/resolve_v4），
                             net::async_io（feature `embassy`，并启用 embedded-io-async + embassy-time）：
                               固定 8 槽 + 后台 ThreadX net_reactor 线程 + O_NONBLOCK/lwip_select 20 ms 轮询；
-                              AsyncTcpStream/AsyncUdpSocket；
+                              AsyncTcpStream/AsyncTcpListener/AsyncUdpSocket，
+                            net::tls（feature `tls` 启用 net，TLS 1.2 客户端 TlsStream，加开 embassy 提供 AsyncTlsStream），
                             全局 lwIP 锁（crate::os::Mutex<()>）+ select 分片保证同步/异步共存；
                             periph（feature `periph`，并启用 embedded-hal v1.0 + embedded-io）— 片上外设/文件/低功耗：
                               peripherals（Peripherals::take 单例 + Peri<'d,T>/reborrow；30 个 ZST 引脚与
                                 Uart/Spi/I2c 关联引脚类型约束，禁止同时复用）、
-                              gpio（Output/Input/Flex；ExtiInput 用静态 AtomicWaker 等待边沿；
+                              gpio（Output/Input/Flex，ExtiInput 用静态 WakerSlot 等待边沿，
                                 HISR 无参回调只做计数+wake，wait 完成/取消自动 disable+unregister）、
                               uart（Uart::new_blocking/new_async + split；Uart1/Uart2；异步 RX 使用
                                 ql_uart_register_cb 的 (port,&len) 回调；最后一个半句柄 Drop 才 close）、
                               spi（Spi0→ql port0 / Spi1→ql port2；Blocking/Async SpiBus）、
                               i2c（I2c0 固定 ql port0，需外部 1.8 V 上拉；Blocking/Async I2c）、
+                              adc / rtc / wdt（电压、日历和软件任务看门狗，Peripherals 独占令牌）、
                               worker（periph+embassy：单一静态 job + ThreadX 卸载线程，prio 101；
                                 空闲只 Semaphore::wait_forever，静态 256 B 分片缓冲，支持取消）、
                               fs（Fs 服务令牌 + File Drop 自动 ql_fclose + write_atomic；不碰裸 Flash）、
@@ -88,11 +90,11 @@ apps/os_demo/               零分配 OS 原语验证（ec200a_hal::os）：后�
                             mutex_val/queue_rx/block_on_cnt；PING/STATS/BOOT
 apps/net_demo/              零分配 4G/lwIP 验证（ec200a_hal::net）：SIM 状态 → ql_nw_wait_register 循环等驻网 →
                             显式 start_data_call 激活 PDP → 打印 IPv4/DNS；后台 ThreadX 同步
-                            worker（DNS/SYNC/DIAL）+ 主线程 embassy 心跳（net alive）与 shell
-                            （PING/STATUS/DNS/SYNC/ASYNC/DIAL/BOOT）；ASYNC 用 AsyncTcpStream
+                            worker（DNS/SYNC/DIAL/INFO/HTTPS/同步监听）+ 主线程 embassy 心跳（net alive）与 shell
+                            （PING/STATUS/INFO/DNS/SYNC/ASYNC/HTTPS/LISTEN/DIAL/BOOT），LISTEN 仅本机回环
 apps/periph_demo/           零分配强类型/异步外设验证（Peripherals::take + reborrow；ec200a_hal 的
-                            gpio/uart/spi/i2c/fs/pm）：port 3 shell（PING/GPIO/UART1/SPI0/I2C[ addr]/
-                            FS/FS_KEEP/FS_READ/PM/BOOT/CRASH[ CLR|TEST]/DBG_MAIN）+ 3 s 心跳；上电只开 REPL，不驱动任何外部引脚；
+                            periph feature），port 3 shell（PING/GPIO/UART1/SPI0/I2C[ addr]/ADC/RTC/WDT/
+                            FS/FS_KEEP/FS_READ/PM/BOOT/CRASH[ CLR|TEST]/DBG_MAIN）+ 3 s 心跳，上电只开 REPL，不驱动任何外部引脚，
                             GPIO/EXTI、UART1、SPI0、I2C 用异步接口并套超时；FS/PM 同步服务；
                             环回需 1 kΩ：GPIO28(脚1)→GPIO29(脚2)、UART1 63/66、SPI0 38/39；
                             I2C 41/42 需外部 1.8 V 上拉
@@ -104,7 +106,8 @@ tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
-                            pinout_periph.md / oslo_capabilities.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
+                            cellular_abi.md / tls_abi.md / pinout_periph.md / oslo_capabilities.md /
+                            oslo_exports.md / oslo_exports.csv / ql_symbols.csv
 vendor/                     BETA0001 布局参考包 + BETA0002 源包（gitignore；本地必备）
 dist/<App>/                 构建产物（gitignore）
 ```
@@ -139,8 +142,10 @@ dist/<App>/                 构建产物（gitignore）
   `docs/memory_map.md`（Flash/RAM/MPU、APP 安全上限 0x07470000 + heap 区、时间基准）、
   `docs/boot_abi.md`（LOGO 解压、OSLO 交接、软进下载与 USB 枚举超时（≈0.9 s）、RTOS 信号量/mutex/queue/
   flag/task/时间基准/resolver/critical-section/embassy 运行时）、`docs/usb_port3.md`（port 3、TX 门控、
-  错误码、诊断块）、`docs/net_abi.md`（4G 驻网/PDP 责任 + lwIP 最小闭环调研；`apps/net_demo` 的 4G 驻网+显式拨号
-  已真机验证，其余命令待补）、`docs/eth_pm_abi.md`（以太网 RMII/YT8512H 驱动与 PHY 选型（YT8522H 不可
+  错误码、诊断块）、`docs/net_abi.md`（4G 驻网/PDP、TCP 监听、异步 reactor 与取消），
+  [蜂窝诊断 ABI](docs/cellular_abi.md)（标识符、CSQ 和 36 B 信号快照），
+  [TLS 客户端 ABI](docs/tls_abi.md)（BETA0905 对象跨度、BIO、CA 和连续连接验收），
+  `docs/eth_pm_abi.md`（以太网 RMII/YT8512H 驱动与 PHY 选型（YT8522H 不可
   直换，优先 YT8512H 3.3 V）、低功耗 pm/autosleep/wakelock 与 DRX 前提、Flash FS_U/FS_B 文件 API 与
   `0x8F0000..0xE70000` 保留区/禁区；**FS/pm 已接 FFI**（`ql_fopen`/`ql_fclose`/`ql_fread`/`ql_fwrite`/
   `ql_fseek`/`ql_remove`/`ql_rename`/`ql_stat`、`ql_autosleep_enable_safty`/`ql_sleep_flags_*`/
@@ -148,7 +153,7 @@ dist/<App>/                 构建产物（gitignore）
   `docs/pinout_periph.md`（EC200A-CNHA 外设引脚与底层
   编号对照（QuecPython `Pin.GPIO1..47`→app 47 项表→芯片 GPIO 号→OSLO `ql_gpio/eint`；UART0/1/2、SPI0/1、I2C0
   端口与物理脚/签名/结构体；RMII/UART0/boot strap 冲突；1.8 V 1 kΩ 环回接线：GPIO28→GPIO29、UART1 63/66、
-  SPI0 38/39、I2C 41/42+4.7 kΩ 上拉；**GPIO/ExtInt、UART、SPI、I2C 已接 FFI**，见 `ec200a_hal` 的
+  SPI0 38/39、I2C 41/42+4.7 kΩ 上拉。**GPIO/ExtInt、UART、SPI、I2C、ADC、RTC、软件 WDT 已接 FFI**，见 `ec200a_hal` 的
   `periph` feature）、`docs/oslo_exports.md` + `docs/oslo_exports.csv`（474 静态项 +
   1 预置项：名/地址/Thumb/分类；439 项已哈希核对，未恢复名称留空，**不得猜测/编造**）、`docs/ql_symbols.csv`
   （`ql_*` 签名）。新事实写进对应主题文件并原地更新。
@@ -166,7 +171,7 @@ dist/<App>/                 构建产物（gitignore）
   `ec200a-sys ← ec200a-rt`、`ec200a-sys ← ec200a-hal`、apps → `ec200a-hal`/`ec200a-rt`/`ec200a-sys`。
   **`ec200a-rt` 只依赖 `ec200a-sys`，严禁 `rt -> hal` 反向依赖**；`ec200a-hal` 只依赖 `ec200a-sys`
   外加 feature 打开时的 `embedded-io`/`embedded-io-async`/`embassy-time`/`embedded-hal`/
-  `embedded-hal-async`/`embassy-sync`（`net`/`embassy`/`periph` 默认关，不拖累 `bringup`；`embassy` 单独开会引入 async trait/timer
+  `embedded-hal-async`/`embassy-sync`（`net`/`tls`/`embassy`/`periph` 默认关，不拖累 `bringup`。`embassy` 单独开会引入 async trait/timer
   但只有同时开 `net` 才编译 `net::async_io`）。
 * **OS 原语**（`ec200a_hal::os`，只依赖 `ec200a-sys`，**禁 alloc / embassy-executor / 全局分配器**）：
   `Mutex` 是**非递归二值互斥**（OSA 与 `init=1,max=1` 信号量同核，超时/忙 = `-6711`），`MutexGuard`
@@ -181,7 +186,9 @@ dist/<App>/                 构建产物（gitignore）
   所有 socket 非阻塞，阻塞等待只以 20 ms `lwip_select` 分片持锁（同步/异步可共存）。async 为固定 8 槽 +
   后台 ThreadX `net_reactor` 线程（`select` 轮询窗口 20 ms）+ `ReadyFuture` 槽 waker；`Drop` 必须清槽并
   `lwip_close`；禁止在 async 路径 busy-poll/WFE。`apps/net_demo` 零分配、无全局分配器；PDP 必须显式
-  `ql_start_data_call`。
+  `ql_start_data_call`。监听和客户端共用 reactor。槽锁与 lwIP 锁不嵌套，waker 的 clone/drop/wake 都在锁外且 IRQ 开启时执行。
+  TLS 工作区由调用者独占提供，内部记录和证书由 OSLO 分配并通过配对 free 释放。`IRQ1` 覆盖 `ql_*`、`lwip_*`、
+  `netif_*`、`mbedtls_*`、pender 和间接唤醒，时钟计数读取沿用白名单。
 * **新增 FFI 前**：先在 `docs/oslo_exports.csv` 查名字/地址，再在归档 BETA0905 反汇编里核对 C 签名、
   参数顺序、超时单位（ms vs tick）与返回值（`docs/boot_abi.md` §6 已核对的有：`ql_rtos_semaphore_*`、
   `ql_rtos_mutex_*`、`ql_rtos_queue_*`、`ql_rtos_flag_*`、`ql_rtos_task_*`（含 `task_delete`/`task_get_current_ref`）、

@@ -77,8 +77,8 @@
    **`lwip_getTcpState(fd)==4`（ESTABLISHED）** 即成功；APP 的连接路径其实只等 `select`（写集合），
    不用 `SO_ERROR`。详见 §3.5、§4.2。
 9. `ql_sim_get_card_status` 的 `*status` 是 0..20 的复合码（由 modem 内部 `gSimStatus` + SIM 状态机
-   映射，上电初值 `20`）；APP `sim.getStatus()` 基本透传（20→21）。**「就绪」对应哪个码尚未定论**，
-   net_demo 建议打印该值并以 `ql_nw_wait_register` 成功为准；详见 §3.2。
+   映射，上电初值 `20`）。APP `sim.getStatus()` 基本透传（20→21）。**[核]** 查询 IMSI、ICCID 要求
+   该状态等于 1，实际驻网以 `ql_nw_wait_register` 成功为准。详见 §3.2 及 [蜂窝诊断](cellular_abi.md)。
 
 ---
 
@@ -193,12 +193,13 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 | `ql_nw_wait_register` | `0x06AB3536` | `int ql_nw_wait_register(u32 timeout_s, u32 domain)` | 0=已注册，1=超时/错误；`domain 0`→查`out[24]`、`1`→查`out[0]`、`2`→两者；`timeout_s`：0=单次检查、`0xFFFFFFFF`=永久、其它按 ≤20 s 分片睡眠 | 反编译 `0x6AB3536`；调用 `ql_nw_get_reg_status` 并判 `==1||==5` **[核]**；导出 CSV idx 对应 `0x06AB3537` |
 | `ql_nw_get_apn` | `0x06AB3960` | `int ql_nw_get_apn(char *buf, u32 idx)` | 0=成功，1=失败（`idx>=2` 或 AT 失败） | 反编译 `0x6AB3960` **[核]** |
 | `ql_nw_set_apn` | `0x06AB3898` | `int ql_nw_set_apn(const char *apn, u32 idx)` | 0=成功，1=失败 | 反编译 `0x6AB3898` **[核]** |
-| `ql_nw_get_signal_strength` | `0x06AB2150` | **[未]**（APP 调用点 `0x7390900`） | — | 仅登记 |
-| `ql_nw_get_csq` | `0x06AB1E36` | **[未]** | — | 仅登记 |
+| `ql_nw_get_signal_strength` | `0x06AB2150` | `int ql_nw_get_signal_strength(i32 *out9)` | 0 成功，1 失败 | **[核]** 36 B，4 B 对齐，见 [九字信号快照](cellular_abi.md) |
+| `ql_nw_get_csq` | `0x06AB1E36` | `int ql_nw_get_csq(u32 *out)` | 0 成功，1 失败 | **[核]** 同步 AT，返回首个数值，99 表示未知 |
 | `ql_nw_get_operator_name` | `0x06AB1F40` | **[未]** | — | 仅登记 |
 | `ql_nw_get_config` / `ql_nw_set_config` | `0x06AB1DC0` / `0x06AB1EC6` | **[未]** | — | 仅登记 |
 | `ql_nw_add_event_handler` | `0x06AB352C` | **[未]**（APP 调用点 `0x7390608`） | — | 仅登记（注册网络事件回调，内部会调 `ql_nw_get_reg_status`） |
-| `ql_sim_get_imsi` / `ql_sim_get_iccid` | `0x06A562C6` / `0x06A56312` | **[未]** | — | 仅登记（内部会检查 `ql_sim_get_card_status`） |
+| `ql_sim_get_imsi` / `ql_sim_get_iccid` | `0x06A562C6` / `0x06A56312` | 均为 `int (u8 *out, u32 capacity)` | 0 成功，1 失败 | **[核]** 要求 `ql_sim_get_card_status` 输出 1，容量不足可截断，见 [蜂窝诊断](cellular_abi.md) |
+| `ql_dev_get_imei` | `0x06AC9EA4` | `int ql_dev_get_imei(u8 *out, u32 capacity)` | 0 成功，1 失败 | **[核]** 按实际长度复制，不保证尾零 |
 
 > 注：`ql_nw_get_reg_status` 的 48B 来源（反编译 `0x6AB1FAA`）：块 1 取 `24*v7 + 0x6F110D0`（新鲜）或
 > `24*v7 + 0x6F11160`（陈旧），块 2 取 `0x6F11100/0x6F11118`（新鲜）或 `0x6F11190/0x6F111A8`（陈旧），
@@ -254,8 +255,8 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 | `lwip_socket` | `0x065FD884` | `int lwip_socket(int domain, int type, int protocol)` | 返回 **fd=0..127**（socket 表 `0x6EEA4F8`，128×44 B，从索引 0 起分配；**无 `LWIP_SOCKET_OFFSET`**；fd 可为 0）或 -1（errno 105 ENOBUFS / 22 EINVAL / 9）；`type` 1=STREAM、2=DGRAM（反编译 switch） **[核]** |
 | `lwip_bind` | `0x065FBBBA` | `int lwip_bind(int s, const struct sockaddr *name, socklen_t namelen)` | `namelen` 必须 16 或 24；family 必须 2/10（`0x65FBC8E`/`0x65FBC92`） **[核]** |
 | `lwip_connect` | `0x065FC0C2` | `int lwip_connect(int s, const struct sockaddr *name, socklen_t namelen)` | 0=已连接；-1+errno。非阻塞时 netconn 返回 `-5 (ERR_INPROGRESS)` → `errno=115`（EINPROGRESS）；APP 判据 `v9==-1 && errno!=115`（`0x7365390` 区域）；阻塞 socket 等握手完成 **[核]** |
-| `lwip_listen` | `0x065FC4C6` | `int lwip_listen(int s, int backlog)` | 标准 |
-| `lwip_accept` | `0x065FB662` | `int lwip_accept(int s, struct sockaddr *addr, socklen_t *addrlen)` | 标准 |
+| `lwip_listen` | `0x065FC4C6` | `int lwip_listen(int s, int backlog)` | **[核]** TCP 成功返回 0，负值失败时读 errno。backlog 限在 0..255，见 §4.5 |
+| `lwip_accept` | `0x065FB662` | `int lwip_accept(int s, struct sockaddr *addr, u32 *addrlen)` | **[核]** 成功返回新 fd（可为 0）。非阻塞且队列空时返回 -1、errno=11。IPv4 地址长 16 B，见 §4.5 |
 | `lwip_send` | `0x065FD6AE` | `int lwip_send(int s, const void *data, size_t size, int flags)` | 标准 |
 | `lwip_sendto` | `0x065FD358` | `int lwip_sendto(int s, const void *data, size_t size, int flags, const struct sockaddr *to, socklen_t tolen)` | APP 调用点 `0x73651A6`：`(fd, data, len, 0, &sa, 16)`；`tolen` 用 16 **[核]** |
 | `lwip_recv` | `0x065FCF66` | `int lwip_recv(int s, void *mem, size_t len, int flags)` | = `lwip_recvfrom(s,mem,len,flags,NULL,NULL)`（18 B thunk）；返回 `>0` 字节 / **`0`=对端关闭（FIN）** / `-1`+errno（`11`=EAGAIN 暂无数据）；APP 以 `errno==11` 重试 **[核]** |
@@ -278,10 +279,9 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 | `ipaddr_addr` / `ipaddr_aton` / `ipaddr_ntoa` | `0x066485C0` / `0x066484AC` / `0x06648652` | lwIP `ip_addr_t` 版本（`u32 ipaddr_addr(const char*)` 等） | 仅登记，签名未核对 **[未]** |
 | `lwip_gethostbyname` | `0x0664EF08` | **[未]** | 仅登记 |
 
-**TLS（可选，不展开）**：导出表已确认存在 mbedTLS 入口（`mbedtls_ssl_init/config_init/ssl_setup/ssl_handshake/
-ssl_read/ssl_write/ssl_free`、`mbedtls_net_init/connect/free`、`mbedtls_ctr_drbg_*`、`mbedtls_entropy_*`、
-`mbedtls_x509_crt_*`、`mbedtls_pk_*` 等，`oslo_exports.csv` idx 339+，`category=network`）；本轮未核对签名，
-下一轮若做 TLS 再单独调研。注意 `mbedtls_net_*` 内部会调 `ql_get_data_call_info`（`0x6AD4972` 调用点）。
+**TLS 1.2 客户端**使用 OSLO 的 mbedTLS 导出。对象跨度、认证选项和回调签名见 [TLS ABI](tls_abi.md)。
+HAL 通过自定义 BIO 复用已有的非阻塞 TCP 和 lwIP 锁。厂商 `mbedtls_net_*` 路径还会调用
+`ql_get_data_call_info`（`0x6AD4972` 调用点），本封装不依赖该路径。
 
 ---
 
@@ -656,6 +656,33 @@ lwip_close(fd);
   APP 用 netif 取本地 IP 做 `bind`（`netif+16` 即 IPv4 地址，`sub_7365464` `0x73654AE`）以及决定
   `getaddrinfo` 变体（`0x73651EC`）。**若不做 `bind`/多 PDP，可只用 `lwip_getaddrinfo`**（默认网卡）。
 
+### 4.5 IPv4 TCP 监听与接入
+
+**[核]** BETA0905 p2 中，导出表第 246 项 `lwip_listen` 与第 237 项 `lwip_accept` 的 Thumb 入口分别为
+`0x065FC4C7` 和 `0x065FB663`。在 `0x065FC564..0x065FC57C`，OSLO 把 R1 限到 0..255 再传入
+`0x06693B64`。这只给出了 backlog 的参数宽度，实际可排队的连接数还受 OSLO 内存池与 fd 数量限制。
+
+* **[核]** `lwip_fcntl(fd, 4, 1)` 在 `0x06600922..0x0660093C` 置 `netconn+0x32` 的 bit 1。
+  `accept` 在 `0x065FB710..0x065FB728` 检查该位与 `sock+0x0A` 的有符号事件计数，非阻塞且计数 ≤ 0
+  时置 errno=11 并返回 -1。有事件时才经 `0x065FB790` 调 `0x06693C2E` 取连接。
+* **[核]** R0 是监听 fd，R1 指向可写的对端地址，R2 指向 32 位地址长度。`0x065FB8FA..0x065FB934` 构造
+  BSD IPv4 地址并按传入长度截断复制。前两字节是 16 和 2，端口在 +2，IPv4 在 +4，均按网络字节序读取。
+  `0x065FB93C` 调 `0x065FB17C` 分配新 fd。`0x065FB846` 只看到新 netconn 置 bit 3，HAL 对新 fd 再做
+  一次 `F_SETFL`，不依赖非阻塞标志继承。地址长度、地址族或设置失败时关闭新 fd，保留监听 fd。
+* **[核]** `net::sync::TcpListener::bind(local)` 绑定 `SocketAddrV4`，随后调用一次 `listen(backlog)`。
+  `accept()` 返回独立的 `(TcpStream, SocketAddrV4)`。在监听前调用或重复启动监听返回 `InvalidArg`。
+  `set_accept_timeout(None)` 默认一直等，`Some(0)` 只尝试一次，队列空时返回 `WouldBlock`。
+  正超时按同一截止时间分片等待读就绪。仅开放给 LAN 时应绑定本地 LAN 地址，`0.0.0.0` 会监听所有接口。
+* **[核]** `net::async_io::AsyncTcpListener` 的 `bind` 和 `listen` 同步完成。`accept().await` 先试读队列，
+  无连接时用原 `net_reactor` 等待读就绪。监听和每条 `AsyncTcpStream` 各占一个槽。8 槽用尽时，
+  `accept` 关闭刚接收的连接并返回 `NoSlot`。取消等待不关闭监听，释放监听也不影响已交付的连接。
+* **[核]** `net_demo` 只在显式输入 `LISTEN` 时绑定 `127.0.0.1` 的 18101（同步）和 18102（异步）。
+  同步路径设 1 s 接入超时。异步路径先对空队列等 100 ms，取消后重新发起本地连接和接入，整体等待预算 3 s。
+  两条路径均检查对端回环地址，先关闭发起方，再释放已接入的连接和监听。启动时不开放服务。
+  [未] OSLO 是否启用了本机回环、短时间重复绑定是否受 TIME_WAIT 影响。请保留两条路径各自的返回码。
+* **[未]** 真机 LAN 入站可达性、并发容量待验。建议用同网段主机核对对端 IP 和源端口，依次验证空队列、
+  有限超时、取消后重等、满槽后释放一个连接再接入、fd 重用和双向收发，观察心跳与 reactor 计数。
+
 ---
 
 ## 5. 注意事项 / 风险 / 未知
@@ -718,8 +745,8 @@ lwip_close(fd);
    `0x65FE988`，未逐行追踪）；APP 不用它，推荐用 `lwip_getTcpState(fd)==4` 判连接成功。**[未]**
 7. 非阻塞 connect 失败时 netconn 层发的是哪个错误事件（`0x65FB53C` 的 6/7/8 之一？）以及连接开始时
    `sendevent` 由谁清零；事件回调对 6/7/8 的处理（`errevent=1`、`sock+16`=103/104/107）已核，触发路径未追。**[未]**
-8. `ql_nw_get_signal_strength`/`ql_nw_get_csq`/`ql_nw_get_operator_name`/`ql_nw_add_event_handler` 的签名与结构体。**[未]**
-9. TLS/mbedTLS 入口签名与 `mbedtls_net_connect` 内部流程。**[未]**
+8. `ql_nw_get_operator_name` 和 `ql_nw_add_event_handler` 的签名与结构体。**[未]**
+9. `mbedtls_net_connect` 内部流程及其与默认网卡的关系。**[未]**
 10. `ql_nw_set_apn` 的 `idx`（0/1 两个 APN 槽）与 `AT*CGDFLT` 写回的副作用；`ql_nw_get_apn` 读 `AT*CGDFLT?`
     的哪个字段。**[未]**
 11. `lwip_getTcpState` 的 5..10 状态名按 lwIP 标准（`4`=ESTABLISHED、`2`=SYN_SENT、`0`=CLOSED 已核）。**[推]**
@@ -741,15 +768,22 @@ lwip_close(fd);
   `select_fds` 只在 `fds[2*i+1]` 查写 fd，因此 write-only 的 connect/write 等待没有任何有效 fd。
   `select_fds` 返回 0，reactor 又立即重试且不让出 CPU，形成忙等/锁竞争，主线程无法完成 `poll()`。
   SYNC 不经过 reactor，所以不受影响。修复为读/写槽位固定使用 `2*i`/`2*i+1`，不再使用可变偏移。
-* 锁层级：`SLOTS_LOCK` 只用于快照与发布，绝不持有它调用 `lwip_select` 或 `Waker::wake()`；lwIP
-  全局锁只在单次 socket 调用或一个 20 ms `select` 切片内持有。`select_fds` 无有效 fd 时直接返回，
-  **不会把 `maxfdp1==0` 传给 OSLO**；errno 在锁内读取。
+* **[核]** 槽表锁只保护槽的状态、快照和等待者移交。读、写、接入操作都独占借用 socket，同一时刻每槽
+  只注册一个等待者。遵循 `WakerSlot` 的约束，在加锁前 clone，锁内只移动，锁外 drop 或 wake。
+  槽表锁与 lwIP 全局锁互不嵌套，均不跨 `.await`。全局锁只在单次 socket 调用或一个 20 ms `select`
+  切片内持有，出错立即在锁内读 errno。`select_fds` 无有效 fd 时直接返回，不传 `maxfdp1==0` 给 OSLO。
+  单次 DNS 和关闭 socket 仍可能等待 OSLO 内部处理，20 ms 只约束 `select` 的请求时长，详见 [TLS ABI](tls_abi.md)。
+* **[核]** 取消 `ReadyFuture` 和释放槽都递增该槽的代数，reactor 发布结果前复核槽号、fd 和代数，丢弃
+  取消或 fd 重用前取得的旧快照。已移到锁外的 waker 最多额外唤醒一次，后续操作仍会重查就绪状态。
+  `AsyncTcpStream::connect` 在第一次挂起前就接管槽和 fd，取消建连也会依次释放槽、关闭 fd。
+  应使用支持延迟唤醒的执行器（如 Embassy）。`os::block_on` 的栈上 waker 不能在返回后唤醒，
+  不满足这种取消场景的生命周期要求。
 * reactor 每轮（包括超时、空结果和错误）在释放 lwIP 锁后显式 `Task::sleep_ms(5)`，避免同优先级
   ThreadX 线程饿死 `rust_main`；当前优先级设为 **101**（低于 `rust_main` 的 100），进一步避免持续
   ready 时压低主执行器调度；`Waker::wake()` 在两把锁都释放后执行。
 * `ASYNC` 域名解析仍通过 `net_bg` worker，`ASYNC <ip>` 直接跳过 DNS；命令增加 `[async] 1:parse` 至
-  `[async] 8:done` 阶段日志，`net alive` 增加 `reactor=<u32>` 循环计数。修复后的固件尚未重新上板，
-  需用这些标记复核 connect/send/recv 与心跳。
+  `[async] 8:done` 阶段日志，`net alive` 增加 `reactor=<u32>` 循环计数。`0a23218` 上已验证异步 HTTP
+  与心跳共存。新增监听及取消路径仍需按 §4.5 复测。
 
 ---
 

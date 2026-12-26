@@ -4,13 +4,13 @@
 //! Uses `ec200a-sys` (OSLO exports), [`crate::os`] (global lwIP mutex, reactor
 //! thread, clock) and `embedded-io` (sync traits); the optional `embassy`
 //! feature adds `embedded-io-async` + `embassy-time` for the async API.  No
-//! `alloc`, no global allocator, no heap anywhere.
+//! `alloc` or global allocator in Rust. OSLO owns the internal TLS buffers.
 //!
 //! | module | role |
 //! |---|---|
 //! | [`cellular`] | [`cellular::Modem`] / [`cellular::DataCall`]: SIM card status, network registration status, explicit PDP activation (`ql_start_data_call`), IPv4 / primary+secondary DNS as `Ipv4Addr` |
-//! | [`sync`] | [`sync::TcpStream`] (connect, timeouts, `embedded-io::{Read, Write}`, `Drop` closes), [`sync::UdpSocket`] (bind/send_to/recv_from), [`sync::resolve_v4`] |
-//! | `async_io` (`feature = "embassy"`) | one background ThreadX `net_reactor` task + a fixed 8-slot table (`O_NONBLOCK=1` + `lwip_select`); [`async_io::AsyncTcpStream`] (`embedded-io-async::{Read, Write}`), [`async_io::AsyncUdpSocket`] |
+//! | [`sync`] | [`sync::TcpStream`] (connect, timeouts, `embedded-io::{Read, Write}`), [`sync::TcpListener`] (bind/listen/accept), [`sync::UdpSocket`], [`sync::resolve_v4`] |
+//! | `async_io` (`feature = "embassy"`) | One ThreadX `net_reactor` with 8 slots shared by [`async_io::AsyncTcpStream`], [`async_io::AsyncTcpListener`] and [`async_io::AsyncUdpSocket`] |
 //!
 //! ## Threading and coexistence
 //! * Call [`init`] once (after the OS hand-off) before any network/socket API;
@@ -30,6 +30,8 @@ pub mod cellular;
 mod error;
 mod lwip;
 pub mod sync;
+#[cfg(feature = "tls")]
+pub mod tls;
 
 #[cfg(feature = "embassy")]
 pub mod async_io;

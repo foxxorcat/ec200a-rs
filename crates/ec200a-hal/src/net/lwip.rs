@@ -22,9 +22,10 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use crate::os::{Mutex, MutexGuard, WAIT_FOREVER_MS};
 use ec200a_sys::ffi::{
-    lwip_bind, lwip_close, lwip_connect, lwip_fcntl, lwip_freeaddrinfo, lwip_getTcpState,
-    lwip_getaddrinfo, lwip_getaddrinfo_with_pcid, lwip_getsockopt, lwip_recv, lwip_recvfrom,
-    lwip_select, lwip_send, lwip_sendto, lwip_socket, netif_get_default_nw, ql_get_soc_errno,
+    lwip_accept, lwip_bind, lwip_close, lwip_connect, lwip_fcntl, lwip_freeaddrinfo,
+    lwip_getTcpState, lwip_getaddrinfo, lwip_getaddrinfo_with_pcid, lwip_getsockopt, lwip_listen,
+    lwip_recv, lwip_recvfrom, lwip_select, lwip_send, lwip_sendto, lwip_socket,
+    netif_get_default_nw, ql_get_soc_errno,
 };
 
 use super::error::Error;
@@ -84,7 +85,7 @@ static INIT_CLAIM: AtomicBool = AtomicBool::new(false);
 /// Create the global lwIP lock (`crate::os::Mutex<()>`).  Zero allocation.
 ///
 /// Must be called once from a thread context after the OS hand-off; it is
-/// idempotent and thread-safe (concurrent callers spin briefly until ready).
+/// idempotent and thread-safe. Concurrent callers yield to the initializer.
 pub fn init() -> Result<(), Error> {
     if LWIP_LOCK_READY.load(Ordering::Acquire) {
         return Ok(());
@@ -109,7 +110,10 @@ pub fn init() -> Result<(), Error> {
         Ok(())
     } else {
         while !LWIP_LOCK_READY.load(Ordering::Acquire) {
-            core::hint::spin_loop();
+            if !INIT_CLAIM.load(Ordering::Acquire) {
+                return Err(Error::NotInitialized);
+            }
+            crate::os::Task::sleep_ms(5).map_err(|e| Error::Os(e.code()))?;
         }
         Ok(())
     }
@@ -283,6 +287,48 @@ pub(crate) fn bind_fd(fd: i32, addr: SocketAddrV4) -> Result<(), Error> {
     } else {
         Ok(())
     }
+}
+
+/// Enable incoming connections. BETA0905 narrows the backlog to a byte.
+pub(crate) fn listen_fd(fd: i32, backlog: u8) -> Result<(), Error> {
+    let _g = guard()?;
+    match unsafe { lwip_listen(fd, i32::from(backlog)) } {
+        0 => Ok(()),
+        rc if rc < 0 => Err(Error::Socket(errno())),
+        rc => Err(Error::Socket(rc)),
+    }
+}
+
+/// One accept attempt on a non-blocking IPv4 listener. Only a retryable
+/// failure of accept itself should arm the listener for another read event.
+pub(crate) fn accept_nonblock(fd: i32) -> Result<(i32, SocketAddrV4), Error> {
+    let mut addr = [0u8; 16];
+    let mut len = addr.len() as u32;
+    let child = {
+        let _g = guard()?;
+        // SAFETY: OSLO copies at most *len bytes, returning a BSD sockaddr
+        // with a one-byte length and family. Both outputs live until return.
+        let child = unsafe { lwip_accept(fd, addr.as_mut_ptr(), &mut len) };
+        if child < 0 {
+            return Err(match errno() {
+                EAGAIN | EINTR => Error::WouldBlock,
+                e => Error::Socket(e),
+            });
+        }
+        child
+    };
+
+    // Both helpers acquire the same non-recursive lock. A child owns a new
+    // netconn, so set O_NONBLOCK explicitly before giving it to either API.
+    let Some(peer) = decode_sockaddr(&addr).filter(|_| len == 16 && addr[0] == 16) else {
+        close_fd(child);
+        return Err(Error::InvalidArg);
+    };
+    if let Err(e) = set_nonblocking(child) {
+        close_fd(child);
+        return Err(e);
+    }
+    Ok((child, peer))
 }
 
 /// Result of starting a non-blocking connect.

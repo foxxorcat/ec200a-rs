@@ -4,9 +4,8 @@
 //! ## Design (zero allocation)
 //! * [`init`] creates a static `Mutex<SlotTable>` (8 slots) and spawns the
 //!   `net_reactor` ThreadX thread (`crate::os::Task::spawn`, 12 KiB stack).
-//! * Each async socket owns one slot (`fd` + read/write `Waker`s + armed
-//!   flags).  A [`ReadyFuture`] registers the current task's waker in the
-//!   slot for the wanted direction and returns `Pending`.
+//! * Each socket uses one slot and one direction at a time. Listeners arm
+//!   for read readiness. Each accepted stream gets its own slot.
 //! * The reactor loop snapshots the armed slots into `fd_set` bitmaps, calls
 //!   `lwip_select` with a 20 ms `timeval` (releasing the global lwIP lock
 //!   between slices), and for every ready fd marks the slot ready and wakes
@@ -18,9 +17,9 @@
 //! * `AsyncTcpStream::connect` uses a non-blocking connect (`EINPROGRESS`)
 //!   + write-readiness; [`ReadyFuture`] carries an optional `embassy_time::
 //!   Timer` deadline for the connect timeout.
-//! * `Drop` clears the slot's wakers/flags and closes the fd (`lwip_close`);
-//!   the reactor tolerates concurrent close (`EBADF` / fd-reuse guarded by
-//!   the snapshot `fd` comparison) and never blocks on a dead slot.
+//! * Cancellation disarms the slot. The reactor checks the registration
+//!   generation so it can discard snapshots taken before cancellation,
+//!   close, or fd reuse. The socket owner closes its fd on drop.
 //!
 //! ## Coexistence with the sync API
 //! Every lwIP call (reactor's `select`, socket ops, sync API) goes through
@@ -29,10 +28,11 @@
 //! and embassy tasks using [`AsyncTcpStream`] run concurrently.
 //!
 //! ## Waker lifetime
-//! The reactor only wakes wakers registered by a currently awaited
-//! [`ReadyFuture`]; `ReadyFuture::drop` unregisters them, so stale wakes are
-//! avoided.  One socket slot must only be awaited by one operation at a time
-//! (enforced by `&mut self` on socket methods).
+//! Socket operations require exclusive access. ReadyFuture::drop removes
+//! its registration. An executor may see one spurious wake if the reactor
+//! has already collected its Waker. All waker vtable calls run unlocked.
+//! Use an executor supporting delayed wakes, such as Embassy. The stack
+//! waker of [`crate::os::block_on`] cannot outlive that call.
 
 use core::cell::UnsafeCell;
 use core::future::Future;
@@ -48,7 +48,7 @@ use embassy_time::Timer;
 use super::error::Error;
 use super::lwip;
 use super::lwip::{MASK_READ, MASK_WRITE};
-use super::sync::DEFAULT_CONNECT_TIMEOUT_MS;
+use super::sync::{DEFAULT_CONNECT_TIMEOUT_MS, TcpListener};
 
 /// Fixed number of concurrent async sockets (read + write share one slot per
 /// socket; a socket has at most one active wait at a time).
@@ -84,28 +84,31 @@ pub fn reactor_ticks() -> u32 {
 // ---------------------------------------------------------------------------
 
 struct Slot {
-    used: bool,
     fd: i32,
-    armed_read: bool,
-    armed_write: bool,
-    ready_read: bool,
-    ready_write: bool,
-    read_waker: Option<Waker>,
-    write_waker: Option<Waker>,
+    generation: u32,
+    armed: u8,
+    ready: bool,
+    waker: Option<Waker>,
 }
 
 impl Slot {
     const fn empty() -> Self {
         Self {
-            used: false,
             fd: -1,
-            armed_read: false,
-            armed_write: false,
-            ready_read: false,
-            ready_write: false,
-            read_waker: None,
-            write_waker: None,
+            generation: 0,
+            armed: 0,
+            ready: false,
+            waker: None,
         }
+    }
+
+    // Invalidate any select snapshot still in flight. Drop the returned
+    // waker only after releasing the slot table lock.
+    fn disarm(&mut self) -> Option<Waker> {
+        self.generation = self.generation.wrapping_add(1);
+        self.armed = 0;
+        self.ready = false;
+        self.waker.take()
     }
 }
 
@@ -165,7 +168,6 @@ pub fn init() -> Result<(), Error> {
         unsafe {
             (*REACTOR.0.get()).write(table);
         }
-        REACTOR_READY.store(true, Ordering::Release);
         // Spawn the reactor thread once; it runs forever, so the handle is
         // intentionally never dropped (dropping would request task deletion).
         match Task::spawn(
@@ -177,15 +179,23 @@ pub fn init() -> Result<(), Error> {
         ) {
             Ok(task) => core::mem::forget(task),
             Err(e) => {
-                REACTOR_READY.store(false, Ordering::Release);
+                // SAFETY: this attempt initialized the table but never
+                // published it. Release its OS mutex before allowing retry.
+                unsafe { (*REACTOR.0.get()).assume_init_drop() };
                 REACTOR_CLAIM.store(false, Ordering::Release);
                 return Err(Error::Os(e.code()));
             }
         }
+        // A listener must never reserve a slot before spawn succeeds. If the
+        // reactor runs first, its uninitialized-table path sleeps one slice.
+        REACTOR_READY.store(true, Ordering::Release);
         Ok(())
     } else {
         while !REACTOR_READY.load(Ordering::Acquire) {
-            core::hint::spin_loop();
+            if !REACTOR_CLAIM.load(Ordering::Acquire) {
+                return Err(Error::NotInitialized);
+            }
+            Task::sleep_ms(REACTOR_YIELD_MS).map_err(|e| Error::Os(e.code()))?;
         }
         Ok(())
     }
@@ -200,12 +210,8 @@ pub fn is_initialized() -> bool {
 fn alloc_slot(fd: i32) -> Result<usize, Error> {
     let mut t = lock_slots()?;
     for (i, s) in t.slots.iter_mut().enumerate() {
-        if !s.used {
-            *s = Slot {
-                used: true,
-                fd,
-                ..Slot::empty()
-            };
+        if s.fd == -1 {
+            s.fd = fd;
             return Ok(i);
         }
     }
@@ -213,13 +219,16 @@ fn alloc_slot(fd: i32) -> Result<usize, Error> {
 }
 
 fn release_slot(slot: usize, fd: i32) {
-    if let Ok(mut t) = lock_slots() {
-        if let Some(s) = t.slots.get_mut(slot) {
-            if s.used && s.fd == fd {
-                *s = Slot::empty();
-            }
+    let old = {
+        let Ok(mut t) = lock_slots() else { return };
+        let s = &mut t.slots[slot];
+        if s.fd != fd {
+            return;
         }
-    }
+        s.fd = -1;
+        s.disarm()
+    };
+    drop(old);
 }
 
 // ---------------------------------------------------------------------------
@@ -228,43 +237,30 @@ fn release_slot(slot: usize, fd: i32) {
 
 struct ReadyFuture {
     slot: usize,
-    read: bool,
-    write: bool,
+    direction: u8,
     timeout_ms: Option<u32>,
     timer: Option<Timer>,
     registered: bool,
 }
 
 impl ReadyFuture {
-    fn new(slot: usize, read: bool, write: bool, timeout_ms: Option<u32>) -> Self {
+    fn new(slot: usize, direction: u8, timeout_ms: Option<u32>) -> Self {
         Self {
             slot,
-            read,
-            write,
+            direction,
             timeout_ms,
             timer: None,
             registered: false,
         }
     }
 
-    /// Clear this future's waker/armed/ready state in its slot.
     fn unregister(&mut self) {
-        if !self.registered {
-            return;
-        }
-        self.registered = false;
-        if let Ok(mut t) = lock_slots() {
-            if let Some(s) = t.slots.get_mut(self.slot) {
-                if self.read {
-                    s.armed_read = false;
-                    s.read_waker = None;
-                    s.ready_read = false;
-                }
-                if self.write {
-                    s.armed_write = false;
-                    s.write_waker = None;
-                    s.ready_write = false;
-                }
+        if self.registered {
+            if let Ok(mut t) = lock_slots() {
+                let old = t.slots[self.slot].disarm();
+                self.registered = false;
+                drop(t);
+                drop(old);
             }
         }
     }
@@ -277,56 +273,38 @@ impl Future for ReadyFuture {
         let this = self.get_mut();
 
         // 1) An already-created timeout timer.
-        if let Some(t) = this.timer.as_mut() {
-            if Pin::new(t).poll(cx).is_ready() {
-                this.unregister();
-                return Poll::Ready(Err(Error::Timeout));
-            }
+        if this.timeout_ms == Some(0)
+            || this
+                .timer
+                .as_mut()
+                .is_some_and(|t| Pin::new(t).poll(cx).is_ready())
+        {
+            this.unregister();
+            return Poll::Ready(Err(Error::Timeout));
         }
 
-        // 2) Check the slot for readiness / register the waker.
-        {
-            let mut t = match lock_slots() {
-                Ok(t) => t,
-                Err(e) => return Poll::Ready(Err(e)),
-            };
-            let Some(s) = t.slots.get_mut(this.slot) else {
-                this.registered = false;
-                return Poll::Ready(Err(Error::InvalidArg));
-            };
-            if !s.used {
+        // 2) Move wakers only while locked. In particular neither cloning a
+        // caller's waker nor dropping a replaced one may re-enter the lock.
+        let next = cx.waker().clone();
+        let old = {
+            let mut t = lock_slots()?;
+            let s = &mut t.slots[this.slot];
+            if s.fd < 0 {
                 this.registered = false;
                 return Poll::Ready(Err(Error::InvalidArg));
             }
-            let ready = (this.read && s.ready_read) || (this.write && s.ready_write);
-            if ready {
-                if this.read {
-                    s.armed_read = false;
-                    s.read_waker = None;
-                    s.ready_read = false;
-                }
-                if this.write {
-                    s.armed_write = false;
-                    s.write_waker = None;
-                    s.ready_write = false;
-                }
+            if s.ready {
+                // The reactor took the waker and disarmed the slot when it
+                // published readiness. Consume it before the next operation.
+                s.ready = false;
                 this.registered = false;
                 return Poll::Ready(Ok(()));
             }
-            if this.timeout_ms == Some(0) {
-                this.registered = false;
-                return Poll::Ready(Err(Error::Timeout));
-            }
-            if this.read {
-                s.armed_read = true;
-                s.read_waker = Some(cx.waker().clone());
-            }
-            if this.write {
-                s.armed_write = true;
-                s.write_waker = Some(cx.waker().clone());
-            }
+            s.armed = this.direction;
             this.registered = true;
-        }
+            s.waker.replace(next)
+        };
+        drop(old);
 
         // 3) Lazily create + poll the timeout timer so the time driver wakes
         //    this task when the deadline expires.
@@ -357,15 +335,13 @@ impl Drop for ReadyFuture {
 #[derive(Copy, Clone)]
 struct Snap {
     fd: i32,
-    rd: bool,
-    wr: bool,
+    generation: u32,
 }
 
 impl Snap {
     const NONE: Snap = Snap {
         fd: -1,
-        rd: false,
-        wr: false,
+        generation: 0,
     };
 }
 
@@ -401,29 +377,20 @@ pub unsafe extern "C" fn net_reactor_entry(_arg: usize) {
         match lock_slots() {
             Ok(t) => {
                 for (i, s) in t.slots.iter().enumerate() {
-                    if !s.used || s.fd < 0 || (!s.armed_read && !s.armed_write) {
+                    if s.fd < 0 || s.armed == 0 {
                         continue;
                     }
                     any = true;
-                    let mut mask = 0u8;
-                    // `fds[2*i]` is the read entry and `fds[2*i+1]` the
-                    // write entry; keep both indices fixed even when only one
-                    // direction is armed.  The old `k` offset put a write-only
-                    // fd in the read entry, so select_fds discarded it and the
-                    // reactor spun without ever waking the connect waiter.
-                    if s.armed_read {
-                        mask |= MASK_READ;
+                    // Fixed positions even when a socket only waits to write.
+                    if s.armed == MASK_READ {
                         fds[2 * i] = s.fd;
-                    }
-                    if s.armed_write {
-                        mask |= MASK_WRITE;
+                    } else {
                         fds[2 * i + 1] = s.fd;
                     }
-                    masks[i] = mask;
+                    masks[i] = s.armed;
                     snaps[i] = Snap {
                         fd: s.fd,
-                        rd: s.armed_read,
-                        wr: s.armed_write,
+                        generation: s.generation,
                     };
                 }
             }
@@ -440,54 +407,31 @@ pub unsafe extern "C" fn net_reactor_entry(_arg: usize) {
             continue;
         }
 
-        // 2) One pass over the armed fds (single 20 ms select slice, lock held
-        //    only inside `select_any`).
-        let res = match lwip::select_fds(&fds, REACTOR_SELECT_MS, &mut masks) {
-            Ok(_) => Ok(()),
-            Err(e) => Err(e),
-        };
-        match res {
-            Ok(()) => {}
-            Err(_) => {
-                // A failed select must not become a tight retry loop.
-                let _ = Task::sleep_ms(REACTOR_YIELD_MS);
-                continue;
-            }
+        // 2) One 20 ms slice. The lwIP lock is held inside select_fds only.
+        if lwip::select_fds(&fds, REACTOR_SELECT_MS, &mut masks).is_err() {
+            // A failed select must not become a tight retry loop.
+            let _ = Task::sleep_ms(REACTOR_YIELD_MS);
+            continue;
         }
 
         // 3) Re-check each armed slot under the slot lock and collect wakers.
-        let mut wake_items: [Option<Waker>; MAX_SLOTS * 2] = core::array::from_fn(|_| None);
-        match lock_slots() {
-            Ok(mut t) => {
-                for (i, s) in t.slots.iter_mut().enumerate() {
-                    let sn = snaps[i];
-                    if sn.fd < 0 || !s.used || s.fd != sn.fd {
-                        continue;
-                    }
-                    let mask = masks[i];
-                    let fd = s.fd;
-                    if sn.rd && (mask & MASK_READ) != 0 {
-                        s.armed_read = false;
-                        s.ready_read = true;
-                        wake_items[2 * i] = s.read_waker.take();
-                    }
-                    if sn.wr && (mask & MASK_WRITE) != 0 {
-                        s.armed_write = false;
-                        s.ready_write = true;
-                        wake_items[2 * i + 1] = s.write_waker.take();
-                    }
-                    let _ = fd;
+        let mut wake_items: [Option<Waker>; MAX_SLOTS] = core::array::from_fn(|_| None);
+        if let Ok(mut t) = lock_slots() {
+            for (i, s) in t.slots.iter_mut().enumerate() {
+                let sn = snaps[i];
+                if sn.fd < 0 || s.fd != sn.fd || s.generation != sn.generation {
+                    continue;
+                }
+                if s.armed & masks[i] != 0 {
+                    s.armed = 0;
+                    s.ready = true;
+                    wake_items[i] = s.waker.take();
                 }
             }
-            Err(_) => {}
         }
-        for item in wake_items {
-            if let Some(w) = item {
-                // Wakers are invoked only after SLOTS_LOCK and LWIP_LOCK have
-                // both been released; waking an executor task must never
-                // re-enter either lock from this thread.
-                w.wake();
-            }
+        // Both the slot lock and the lwIP lock have been released.
+        for w in wake_items.into_iter().flatten() {
+            w.wake();
         }
 
         // Always yield after the select slice, including timeout/zero-ready
@@ -498,8 +442,54 @@ pub unsafe extern "C" fn net_reactor_entry(_arg: usize) {
 }
 
 // ---------------------------------------------------------------------------
-// AsyncTcpStream
+// AsyncTcpListener and AsyncTcpStream
 // ---------------------------------------------------------------------------
+
+/// IPv4 TCP listener sharing the reactor with all other async sockets.
+/// The listener owns one slot and each accepted stream needs another.
+pub struct AsyncTcpListener {
+    listener: TcpListener,
+    slot: usize,
+}
+
+impl AsyncTcpListener {
+    /// Bind an explicit local address. Call listen once before accepting.
+    pub fn bind(addr: SocketAddrV4) -> Result<Self, Error> {
+        let listener = TcpListener::bind(addr)?;
+        let slot = alloc_slot(listener.fd())?;
+        Ok(Self { listener, slot })
+    }
+
+    /// Start listening with the requested OSLO backlog.
+    pub fn listen(&mut self, backlog: u8) -> Result<(), Error> {
+        self.listener.listen(backlog)
+    }
+
+    /// Raw lwIP socket descriptor (diagnostics only).
+    pub fn fd(&self) -> i32 {
+        self.listener.fd()
+    }
+
+    /// Wait for one incoming connection. Cancelling this wait leaves the
+    /// listener open. If all slots are occupied, the new fd is closed before
+    /// returning [`Error::NoSlot`].
+    pub async fn accept(&mut self) -> Result<(AsyncTcpStream, SocketAddrV4), Error> {
+        loop {
+            match self.listener.try_accept_fd() {
+                Ok((fd, peer)) => return Ok((AsyncTcpStream::from_fd(fd)?, peer)),
+                Err(Error::WouldBlock) => ReadyFuture::new(self.slot, MASK_READ, None).await?,
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for AsyncTcpListener {
+    fn drop(&mut self) {
+        release_slot(self.slot, self.fd());
+        // The listener field closes the fd after the slot lock is released.
+    }
+}
 
 /// Asynchronous TCP stream driven by the `net_reactor` thread.
 ///
@@ -527,19 +517,17 @@ impl AsyncTcpStream {
         } else {
             timeout_ms
         };
-        let fd = lwip::socket(lwip::SOCK_STREAM)?;
-        let slot = match alloc_slot(fd) {
-            Ok(s) => s,
+        // Own both resources before the first await. Cancelling the connect
+        // future now runs the same cleanup as dropping an established stream.
+        let stream = Self::from_fd(lwip::socket(lwip::SOCK_STREAM)?)?;
+        Self::connect_inner(stream.fd, stream.slot, addr, timeout).await?;
+        Ok(stream)
+    }
+
+    fn from_fd(fd: i32) -> Result<Self, Error> {
+        match alloc_slot(fd) {
+            Ok(slot) => Ok(Self { fd, slot }),
             Err(e) => {
-                lwip::close_fd(fd);
-                return Err(e);
-            }
-        };
-        let res = Self::connect_inner(fd, slot, addr, timeout).await;
-        match res {
-            Ok(()) => Ok(Self { fd, slot }),
-            Err(e) => {
-                release_slot(slot, fd);
                 lwip::close_fd(fd);
                 Err(e)
             }
@@ -563,7 +551,7 @@ impl AsyncTcpStream {
                         return Err(Error::Timeout);
                     }
                     let remain = timeout_ms - elapsed;
-                    ReadyFuture::new(slot, false, true, Some(remain)).await?;
+                    ReadyFuture::new(slot, MASK_WRITE, Some(remain)).await?;
                     if lwip::connect_check(fd)? {
                         return Ok(());
                     }
@@ -578,6 +566,17 @@ impl AsyncTcpStream {
         self.fd
     }
 
+    /// Suspend a TLS BIO retry using the existing socket's reactor slot.
+    #[cfg(feature = "tls")]
+    pub(super) async fn wait_ready(
+        &mut self,
+        for_write: bool,
+        timeout_ms: Option<u32>,
+    ) -> Result<(), Error> {
+        let direction = if for_write { MASK_WRITE } else { MASK_READ };
+        ReadyFuture::new(self.slot, direction, timeout_ms).await
+    }
+
     /// Read up to `buf.len()` bytes; `Ok(0)` = peer closed (EOF).
     /// Waits (asynchronously) until readable.
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
@@ -588,7 +587,7 @@ impl AsyncTcpStream {
             match lwip::recv_nonblock(self.fd, buf) {
                 Ok(n) => return Ok(n),
                 Err(e) if lwip::is_eagain(&e) => {
-                    ReadyFuture::new(self.slot, true, false, None).await?;
+                    ReadyFuture::new(self.slot, MASK_READ, None).await?;
                 }
                 Err(e) if lwip::is_eintr(&e) => continue,
                 Err(e) => return Err(e),
@@ -605,7 +604,7 @@ impl AsyncTcpStream {
             match lwip::send_nonblock(self.fd, buf) {
                 Ok(n) => return Ok(n),
                 Err(e) if lwip::is_eagain(&e) => {
-                    ReadyFuture::new(self.slot, false, true, None).await?;
+                    ReadyFuture::new(self.slot, MASK_WRITE, None).await?;
                 }
                 Err(e) if lwip::is_eintr(&e) => continue,
                 Err(e) => return Err(e),
@@ -698,7 +697,7 @@ impl AsyncUdpSocket {
             match lwip::sendto_nonblock(self.fd, buf, remote) {
                 Ok(n) => return Ok(n),
                 Err(e) if lwip::is_eagain(&e) => {
-                    ReadyFuture::new(self.slot, false, true, None).await?;
+                    ReadyFuture::new(self.slot, MASK_WRITE, None).await?;
                 }
                 Err(e) if lwip::is_eintr(&e) => continue,
                 Err(e) => return Err(e),
@@ -712,7 +711,7 @@ impl AsyncUdpSocket {
             match lwip::recvfrom_nonblock(self.fd, buf) {
                 Ok(v) => return Ok(v),
                 Err(e) if lwip::is_eagain(&e) => {
-                    ReadyFuture::new(self.slot, true, false, None).await?;
+                    ReadyFuture::new(self.slot, MASK_READ, None).await?;
                 }
                 Err(e) if lwip::is_eintr(&e) => continue,
                 Err(e) => return Err(e),

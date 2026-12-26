@@ -13,6 +13,77 @@ use super::lwip;
 /// Default connect timeout when [`TcpStream::connect`] is passed `0` ms.
 pub const DEFAULT_CONNECT_TIMEOUT_MS: u32 = 10_000;
 
+/// IPv4 TCP listener. Bind an explicit local address, call [`listen`](Self::listen)
+/// once and then [`accept`](Self::accept) as many connections as needed.
+/// Use [`Ipv4Addr::UNSPECIFIED`] only to listen on every local interface.
+pub struct TcpListener {
+    fd: i32,
+    listening: bool,
+    accept_timeout: Option<u32>,
+}
+
+impl TcpListener {
+    /// Create a non-blocking socket and bind it without starting the listener.
+    pub fn bind(addr: SocketAddrV4) -> Result<Self, Error> {
+        let listener = Self {
+            fd: lwip::socket(lwip::SOCK_STREAM)?,
+            listening: false,
+            accept_timeout: None,
+        };
+        lwip::set_nonblocking(listener.fd)?;
+        lwip::bind_fd(listener.fd, addr)?;
+        Ok(listener)
+    }
+
+    /// Request an OSLO backlog. Actual capacity depends on OSLO resources.
+    pub fn listen(&mut self, backlog: u8) -> Result<(), Error> {
+        if self.listening {
+            return Err(Error::InvalidArg);
+        }
+        lwip::listen_fd(self.fd, backlog)?;
+        self.listening = true;
+        Ok(())
+    }
+
+    /// Set the accept timeout. None waits indefinitely, Some(0) tries once.
+    pub fn set_accept_timeout(&mut self, timeout_ms: Option<u32>) {
+        self.accept_timeout = timeout_ms;
+    }
+
+    /// Raw lwIP socket descriptor (diagnostics only).
+    pub fn fd(&self) -> i32 {
+        self.fd
+    }
+
+    pub(super) fn try_accept_fd(&mut self) -> Result<(i32, SocketAddrV4), Error> {
+        if !self.listening {
+            return Err(Error::InvalidArg);
+        }
+        lwip::accept_nonblock(self.fd)
+    }
+
+    /// Accept one connection and return its independently owned stream and
+    /// peer address. The stream starts with no read or write timeout.
+    pub fn accept(&mut self) -> Result<(TcpStream, SocketAddrV4), Error> {
+        let start = crate::os::systicks();
+        loop {
+            match self.try_accept_fd() {
+                Ok((fd, peer)) => return Ok((TcpStream::from_connected(fd), peer)),
+                Err(Error::WouldBlock) if self.accept_timeout != Some(0) => {
+                    lwip::wait_ready_since(self.fd, false, self.accept_timeout, start)?;
+                }
+                Err(e) => return Err(e),
+            }
+        }
+    }
+}
+
+impl Drop for TcpListener {
+    fn drop(&mut self) {
+        lwip::close_fd(self.fd);
+    }
+}
+
 /// Synchronous TCP stream (`embedded_io::Read` + `embedded_io::Write`).
 ///
 /// * `connect(addr, timeout_ms)` uses a non-blocking connect + select on
@@ -31,6 +102,14 @@ pub struct TcpStream {
 }
 
 impl TcpStream {
+    fn from_connected(fd: i32) -> Self {
+        Self {
+            fd,
+            read_timeout: None,
+            write_timeout: None,
+        }
+    }
+
     /// Connect to `addr:port` over IPv4 TCP.
     pub fn connect(addr: SocketAddrV4, timeout_ms: u32) -> Result<Self, Error> {
         let timeout = if timeout_ms == 0 {
@@ -66,11 +145,7 @@ impl TcpStream {
             }
         })();
         match res {
-            Ok(()) => Ok(Self {
-                fd,
-                read_timeout: None,
-                write_timeout: None,
-            }),
+            Ok(()) => Ok(Self::from_connected(fd)),
             Err(e) => {
                 lwip::close_fd(fd);
                 Err(e)

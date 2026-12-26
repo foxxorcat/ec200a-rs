@@ -13,13 +13,15 @@
 //!   byte order).  `Ipv4Addr` conversions below read the 4 bytes directly as
 //!   address octets (no extra byte swap).
 //!
-//! Zero allocation: all buffers are stack arrays (`[u8; 84]`, `[u8; 48]`,
-//! `[u8; 128]`), no `alloc`.
+//! Identity, CSQ and signal diagnostics use OSLO's active modem/SIM, independent
+//! of the data-call slot selected by `sim_id`. See `docs/cellular_abi.md`.
+//! All storage is fixed capacity. Call from task context with IRQs enabled.
 
 use core::net::Ipv4Addr;
 
 use ec200a_sys::ffi::{
-    ql_get_data_call_info, ql_nw_get_apn, ql_nw_get_reg_status, ql_sim_get_card_status,
+    ql_dev_get_imei, ql_get_data_call_info, ql_nw_get_apn, ql_nw_get_csq, ql_nw_get_reg_status,
+    ql_nw_get_signal_strength, ql_sim_get_card_status, ql_sim_get_iccid, ql_sim_get_imsi,
     ql_start_data_call, ql_stop_data_call,
 };
 
@@ -34,6 +36,94 @@ pub const IP_VERSION_IPV4: u8 = 0;
 pub const IP_VERSION_IPV6: u8 = 1;
 /// Both address families (used when querying info; the APP passes `2`).
 pub const IP_VERSION_BOTH: u8 = 2;
+
+/// A checked ASCII identifier. No implicit `Debug` or `Display` to avoid
+/// logging subscriber data as part of routine modem diagnostics.
+#[derive(PartialEq, Eq)]
+pub struct Identifier {
+    buf: [u8; 32],
+    len: u8,
+}
+
+enum IdKind {
+    Imei,
+    Iccid,
+    Imsi,
+}
+
+impl Identifier {
+    /// Full text, excluding any C terminator. ICCID retains a final BCD filler F.
+    pub fn as_bytes(&self) -> &[u8] {
+        &self.buf[..self.len as usize]
+    }
+
+    fn read(kind: IdKind) -> Result<Self, Error> {
+        let mut buf = [0u8; 32];
+        let out = buf.as_mut_ptr();
+        let len = buf.len() as u32;
+        // SAFETY: all three getters copy at most the supplied capacity during
+        // the call. Pre-zeroed space supplies any missing terminator. Reject
+        // a full buffer, because the SIM getters can silently truncate.
+        let rc = unsafe {
+            match kind {
+                IdKind::Imei => ql_dev_get_imei(out, len),
+                IdKind::Iccid => ql_sim_get_iccid(out, len),
+                IdKind::Imsi => ql_sim_get_imsi(out, len),
+            }
+        };
+        if rc != 0 {
+            return Err(Error::Os(rc));
+        }
+        let n = buf.iter().position(|&b| b == 0).ok_or(Error::InvalidArg)?;
+        // The vendor returns all 20 hexadecimal nibbles (including filler).
+        let valid = match kind {
+            IdKind::Iccid => n == 20 && buf[..n].iter().all(u8::is_ascii_hexdigit),
+            _ => n > 0 && buf[..n].iter().all(u8::is_ascii_digit),
+        };
+        if !valid {
+            return Err(Error::InvalidArg);
+        }
+        Ok(Self { buf, len: n as u8 })
+    }
+}
+
+/// BETA0905 signal cache snapshot. All nine words have already been converted
+/// by OSLO. An all-zero snapshot is possible before the first radio event.
+#[repr(transparent)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SignalStrength([i32; 9]);
+
+const _: () = assert!(core::mem::size_of::<SignalStrength>() == 36);
+const _: () = assert!(core::mem::align_of::<SignalStrength>() == 4);
+
+impl SignalStrength {
+    /// BETA0905 word order: RSSI, BER, RSCP, Ec/No, LTE RSSI, RSRP, RSRQ,
+    /// reserved (255 on the observed path), signed SINR. Includes sentinels.
+    pub fn raw(&self) -> &[i32; 9] {
+        &self.0
+    }
+
+    /// LTE RSRP in dBm. The firmware already subtracted 141 from CESQ.
+    pub fn rsrp_dbm(&self) -> Option<i32> {
+        let v = self.0[5];
+        (-141..=-44).contains(&v).then_some(v)
+    }
+
+    /// LTE RSRQ in whole dB, rounded towards zero by the firmware.
+    pub fn rsrq_db(&self) -> Option<i32> {
+        let v = self.0[6];
+        (-20..=-3).contains(&v).then_some(v)
+    }
+
+    /// Signed SINR as printed by OSLO's extended CESQ query. A zero or −1
+    /// can be valid. Require in-range LTE RSRP and RSRQ before interpreting it.
+    pub fn sinr_raw(&self) -> Option<i32> {
+        self.rsrp_dbm()?;
+        self.rsrq_db()?;
+        let v = self.0[8];
+        (-23..=40).contains(&v).then_some(v)
+    }
+}
 
 // ---------------------------------------------------------------------------
 // SIM card status
@@ -215,6 +305,50 @@ impl Modem {
     #[inline]
     pub fn sim_id(&self) -> u8 {
         self.sim_id
+    }
+
+    /// Read the modem IMEI on demand. Do not include it in routine logs.
+    pub fn imei(&self) -> Result<Identifier, Error> {
+        Identifier::read(IdKind::Imei)
+    }
+
+    /// Read the active SIM's ICCID. OSLO requires card status 1.
+    pub fn iccid(&self) -> Result<Identifier, Error> {
+        Identifier::read(IdKind::Iccid)
+    }
+
+    /// Read the active SIM's IMSI. OSLO requires card status 1.
+    pub fn imsi(&self) -> Result<Identifier, Error> {
+        Identifier::read(IdKind::Imsi)
+    }
+
+    /// First `AT+CSQ` field (0..=31). Code 99 means unknown. This waits on
+    /// the internal AT channel and belongs on a worker, outside all locks.
+    pub fn csq(&self) -> Result<Option<u8>, Error> {
+        let mut value = 99u32;
+        // SAFETY: #191 writes one aligned 32-bit word synchronously.
+        let rc = unsafe { ql_nw_get_csq(&mut value) };
+        if rc != 0 {
+            return Err(Error::Os(rc));
+        }
+        match value {
+            0..=31 => Ok(Some(value as u8)),
+            99 => Ok(None),
+            _ => Err(Error::InvalidArg),
+        }
+    }
+
+    /// Snapshot the active radio's 36-byte signal cache. This does not
+    /// request a fresh measurement or establish network registration.
+    pub fn signal_strength(&self) -> Result<SignalStrength, Error> {
+        let mut signal = SignalStrength([0; 9]);
+        // SAFETY: #188 copies exactly nine aligned words, without retaining
+        // the pointer. The Rust object contains no invalid bit patterns.
+        let rc = unsafe { ql_nw_get_signal_strength(signal.0.as_mut_ptr()) };
+        if rc != 0 {
+            return Err(Error::Os(rc));
+        }
+        Ok(signal)
     }
 
     /// Query the SIM card status (`ql_sim_get_card_status`).

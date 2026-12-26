@@ -9,7 +9,7 @@ Generic (any app):
     below the OSLO data at 0x07480000)
   * APP header: `[entry0_stub|1, entry4_stub|1, entry8_stub|1, 0]`
   * Thumb stubs: entry stubs -> `entry0/4/8`; `rust_task_stub` -> `rust_main`;
-    13 OSLO FFI stubs -> fixed BETA0905 addresses of `ec200a_sys::addr`
+    OSLO FFI stubs -> fixed BETA0905 addresses of `ec200a_sys::addr`
   * `entry0_body`: `.bss` clear + save `r0` (no calls, no retained-RAM writes)
   * `entry8_body`: base guard (0x06B51BBC / 0x06BF2F84 / 0x06ACB071), diagnostic
     block 0x07C7F100, task args (0x4000 / 100 / "rust_main" / stub|1), only
@@ -174,6 +174,51 @@ FFI = {
     'lwip_freeaddrinfo': 0x0664EF2F,
     'lwip_getTcpState': 0x06600979,
     'netif_get_default_nw': 0x06ACB0A7,
+    'ql_rtos_get_free_heap_size': 0x06A53F11,
+    'ql_rtc_set_time': 0x06AB6787,
+    'ql_rtc_get_time': 0x06AB6775,
+    'ql_machine_wdt_init': 0x06ADA2F7,
+    'ql_machine_wdt_feed': 0x06ADA365,
+    'ql_machine_wdt_stop': 0x06ADA391,
+    'ql_dev_get_imei': 0x06AC9EA5,
+    'ql_sim_get_imsi': 0x06A562C7,
+    'ql_sim_get_iccid': 0x06A56313,
+    'ql_nw_get_signal_strength': 0x06AB2151,
+    'ql_nw_get_csq': 0x06AB1E37,
+    'lwip_accept': 0x065FB663,
+    'lwip_listen': 0x065FC4C7,
+    'ql_adc_init': 0x06AD9D21,
+    'ql_adc_read': 0x06AD9DCB,
+    'ql_adc_deinit': 0x06AD9D3B,
+    'mbedtls_x509_crt_free': 0x06AC7F81,
+    'mbedtls_ssl_free': 0x06A7AAF1,
+    'mbedtls_ssl_config_free': 0x06A7AC9B,
+    'mbedtls_ctr_drbg_free': 0x06AC2685,
+    'mbedtls_entropy_free': 0x06AC27F5,
+    'mbedtls_ssl_init': 0x06A79B67,
+    'mbedtls_ssl_config_init': 0x06A7ABB7,
+    'mbedtls_ctr_drbg_init': 0x06AC238D,
+    'mbedtls_x509_crt_init': 0x06AC832D,
+    'mbedtls_entropy_init': 0x06AC27B3,
+    'mbedtls_ctr_drbg_seed': 0x06AC266D,
+    'mbedtls_x509_crt_parse': 0x06AC83C3,
+    'mbedtls_ssl_config_defaults': 0x06A7ABBD,
+    'mbedtls_ssl_conf_authmode': 0x06A79D75,
+    'mbedtls_ssl_conf_rng': 0x06A79D87,
+    'mbedtls_ssl_conf_ca_chain': 0x06A79E39,
+    'mbedtls_ssl_setup': 0x06A79BA9,
+    'mbedtls_ssl_set_hostname': 0x06A79F45,
+    'mbedtls_ssl_set_bio': 0x06A79D9F,
+    'mbedtls_ssl_handshake': 0x06A7A125,
+    'mbedtls_ssl_get_verify_result': 0x06A7A047,
+    'mbedtls_ssl_close_notify': 0x06A7A8DF,
+    'mbedtls_ssl_write': 0x06A7A847,
+    'mbedtls_ssl_read': 0x06A7A2EF,
+    'mbedtls_entropy_func': 0x06AC290F,
+    'mbedtls_ctr_drbg_random': 0x06AC2773,
+    'mbedtls_ssl_conf_max_version': 0x06A79FEB,
+    'mbedtls_ssl_conf_min_version': 0x06A79FF3,
+    'mbedtls_x509_crt_parse_der': 0x06AC8335,
     'cache_clean_invalidate': 0x0694763C,
 }
 
@@ -848,7 +893,8 @@ def check_irq_calls(img, ck):
         name = names.get(a, '')
         if 'ql_rtos_get_systicks' in name:
             continue
-        if name.startswith(('ql_', 'lwip_', '__pender')) or 'Thunk_ql_' in name or 'Thunk_lwip_' in name:
+        if (name.startswith(('ql_', 'lwip_', 'mbedtls_', 'netif_', '__pender'))
+                or any(('Thunk_' + p) in name for p in ('ql_', 'lwip_', 'mbedtls_', 'netif_'))):
             bad.append('%#x %s' % (a, name))
             continue
         i = code.get(a)
@@ -1446,7 +1492,8 @@ def checks_periph_demo(img, ck):
     boot_touch = [n for n in (
         'ql_gpio_init', 'ql_gpio_set_level', 'ql_eint_register',
         'ql_spi_init', 'ql_i2c_init', 'ql_fopen', 'ql_autosleep_enable_safty',
-        'ql_sleep_flags_create') if n in syms and (img.addr(n) in rm_all)]
+        'ql_sleep_flags_create', 'ql_adc_init', 'ql_rtc_set_time', 'ql_machine_wdt_init')
+        if any(k in syms and img.addr(k) in rm_all for k in (n, '__ARMv7ABSLongThunk_' + n))]
     wiring = (img.addr('ql_uart_open') in rm_all and GATE_ADDR in rm_vals
               and run_name is not None and img.addr(run_name) in rm_all
               and init_ok)
@@ -1512,7 +1559,8 @@ def checks_periph_demo(img, ck):
 
     # P9: command_task polls the REPL port and dispatch is reachable
     cp = img.find('command_task', 'poll')
-    disp = img.find('periph_demo', '8dispatch')
+    disp = next((n for n in syms if 'periph_demo8dispatch' in n and 'drop_glue' not in n
+                 and syms[n][2] in 'tT'), None)
     ins = img.disasm(cp)
     ts = set(t for (_, _, t) in img.calls(ins))
     timerish = [n for n in syms if 'embassy_time' in n and 'timer' in n]
@@ -1567,6 +1615,19 @@ def checks_periph_demo(img, ck):
                  for i, _, reg, _, val in literals),
              'P12 ASSERT 首次压栈前切换到 8 字节对齐的独立栈')
 
+    # Check the dispatch body, not just linked stubs or async drop glue.
+    services = ['ql_adc_init', 'ql_adc_read', 'ql_adc_deinit', 'ql_rtc_set_time',
+                'ql_rtc_get_time', 'ql_machine_wdt_init', 'ql_machine_wdt_feed',
+                'ql_machine_wdt_stop']
+    targets = img.call_targets(img.disasm(disp)) if disp else set()
+    absent = [n for n in services if not any(k in syms and img.addr(k) in targets
+              for k in (n, '__ARMv7ABSLongThunk_' + n))]
+    markers = [b'usage ADC [0|1]', b'invalid calendar', b'once per boot',
+               b'init and feed OK, stop requested']
+    ck.check(not absent and all(m in raw for m in markers),
+             'P13 ADC init/read/deinit、RTC 读写与校验、软件 WDT init/feed/stop 和单次保护',
+             'missing=%s' % absent)
+
 
 def checks_net_demo(img, ck):
     ck.emit('')
@@ -1618,6 +1679,16 @@ def checks_net_demo(img, ck):
     def has(names, sub):
         return any(sub in c for c in names)
 
+    def with_helpers(ins, *fragments):
+        # LTO can outline helpers. Follow only named direct edges from this
+        # caller, never unrelated copies of the helper or async drop glue.
+        names = cnames(ins)
+        for _, _, t in Image.calls(ins) + Image.branches(ins):
+            name = a2n.get(t, '')
+            if 'drop_glue' not in name and any(k in name for k in fragments):
+                names.update(cnames(full(name)))
+        return names
+
     # N0: shared cross-thread timer wake protocol (ARMED_WAIT; same runtime as
     # embassy_demo/os_demo; net_demo's heartbeat/shell/with_timeout rely on it)
     checks_rt_wake(img, ck, 'N0')
@@ -1663,22 +1734,24 @@ def checks_net_demo(img, ck):
              ' + ql_nw_wait_register + 2×Task::spawn（net_bg / net_reactor）+ embassy::run',
              'missing=%s lits=%s spawn_calls=%d' % (miss_rm, lit_ok, spawn_calls))
 
-    # N3: Task::spawn clone; net_bg is priority 100 and net_reactor is 101.
-    sp = find1('4Task5spawn')
-    sp_txt = ''
-    sp_calls = set()
-    if sp:
-        spi = full(sp)
-        sp_txt = ' '.join('%s %s' % (i.mnem, i.op) for i in spi)
-        sp_calls = cnames(spi)
-    ck.check(sp is not None and '#0x3000' in sp_txt
-             and has(sp_calls, 'ql_rtos_task_create'),
-             'N3 Task::spawn: stack=0x3000 + ql_rtos_task_create；优先级由调用方 r2 传入（worker=100、reactor=101）',
-             'stack=%s create=%s' % ('#0x3000' in sp_txt, has(sp_calls, 'ql_rtos_task_create')))
+    # N3: both stacks are now explicit arguments to the same spawn helper.
+    tasks = set()
+    for k, _, t in Image.calls(rm):
+        name = a2n.get(t, '')
+        if '4Task5spawn' not in name or not has(cnames(full(name)), 'ql_rtos_task_create'):
+            continue
+        args = rm[max(0, k - 8):k]
+        entry = [v for _, _, r, _, v in img.ldr_literals(args) if r == 'r0']
+        imm = {r: v for _, r, v in Image.mov_imms(args)}
+        if entry:
+            tasks.add((entry[-1], imm.get('r1'), imm.get('r2')))
+    ck.check(tasks == {(want['bg_entry'], 0x8000, 100), (want['reactor_entry'], 0x3000, 101)},
+             'N3 Task::spawn → ql_rtos_task_create，net_bg 32 KiB/prio 100，reactor 12 KiB/prio 101',
+             'tasks=%s' % tasks)
 
     # N4: background ThreadX worker: resolve + blocking sync TCP GET + dial retry
     bg = full('net_bg_worker')
-    bg_calls = cnames(bg)
+    bg_calls = with_helpers(bg, '9TcpStream7connect')
     need_bg = ['Modem16read_default_apn', 'Modem14stop_data_call', 'Modem15start_data_call',
                'sync10resolve_v4', 'lwip6socket', 'lwip15set_nonblocking', 'lwip13connect_start',
                'lwip13connect_check', 'lwip13send_nonblock', 'lwip13recv_nonblock',
@@ -1692,11 +1765,11 @@ def checks_net_demo(img, ck):
 
     # N5: async reactor + async TCP path
     reactor_ok = 'net_reactor_entry' in syms
-    rcalls = cnames(full('net_reactor_entry')) if reactor_ok else set()
+    rcalls = with_helpers(full('net_reactor_entry'), '4Task8sleep_ms') if reactor_ok else set()
     need_r = ['lwip_select', 'ql_get_soc_errno', 'ql_rtos_task_sleep_ms', 'lock_slots']
     miss_r = [k for k in need_r if not has(rcalls, k)]
     disp = find1('dispatch_line0B3_')
-    dcalls = cnames(full(disp)) if disp else set()
+    dcalls = with_helpers(full(disp), '14AsyncTcpStream7connect', '14AsyncTcpStream13connect_inner') if disp else set()
     dtxt = ' '.join(sorted(dcalls))
     async_ev = {
         'connect': 'AsyncTcpStream7connect' in dtxt or 'AsyncTcpStream13connect_inner' in dtxt,
@@ -1712,7 +1785,7 @@ def checks_net_demo(img, ck):
     async_ok = all(async_ev.values())
     ck.check(reactor_ok and not miss_r and disp is not None and async_ok,
              'N5 异步路径: net_reactor_entry 调 lwip_select/ql_get_soc_errno（20 ms 分片 + 槽锁）；'
-             'dispatch_line 内联 AsyncTcpStream connect/read/write_all + with_timeout + ReadyFuture + lwip connect/recv/send',
+             'dispatch_line → AsyncTcpStream connect/read/write_all + with_timeout + ReadyFuture + lwip connect/recv/send',
              'reactor=%s missing=%s async=%s' % (reactor_ok, miss_r, {k: v for k, v in async_ev.items() if not v}))
 
     # N6: heartbeat + shell tasks, strings of the full command set
@@ -1727,7 +1800,9 @@ def checks_net_demo(img, ck):
                b'net: registration wait timeout', b'net: dial apn="', b'net: dial ok ip=',
                b'net: dial failed rc=', b'net: shell ready', b'net alive #', b'net status: ',
                b'reg_a=', b'reg_b=', b'dns ', b' -> ', b'sync ', b'async ', b'resp="', b'PONG\r\n',
-               b'ERR commands: PING|STATUS|DNS [host]|SYNC [host]|ASYNC [host]|DIAL|BOOT',
+               b'ERR commands: PING|STATUS|INFO|DNS [host]|SYNC [host]|ASYNC [host]|HTTPS [host]|LISTEN|DIAL|BOOT',
+               b'INFO IMEI=', b' ICCID=', b' IMSI=', b' CSQ=', b' RSRP(dBm)=', b' RSRQ(dB)=', b' SINR(raw)=',
+               b'LISTEN sync OK', b'LISTEN async OK', b':443 heap_before=', b' heap_after=', b'TLS1.2 verified ',
                b'GET / HTTP/1.0\r\nHost: ', b'\r\nUser-Agent: ec200a-net/1\r\n\r\n',
                b'example.com', b'net_bg\x00', b'net_reactor\x00']
     miss_s = [s for s in strings if s not in raw]
@@ -1782,6 +1857,88 @@ def checks_net_demo(img, ck):
              'N8 ASYNC 诊断与 reactor 活性：1:parse→8:done 阶段日志 + net alive 的 reactor= 计数；'
              'reactor 每次 select 后显式 sleep 让出（写等待 fd 不错位）',
              'missing=%s sleep=%s' % (diag_missing, has(rcalls, 'ql_rtos_task_sleep_ms')))
+
+    # N9: follow both listener paths to a shared nonblocking accept helper.
+    info = with_helpers(bg, '10Identifier4read')
+    async_accept = with_helpers(full(disp), '16AsyncTcpListener6accept') if disp else set()
+    accept = find1('11TcpListener13try_accept_fd')
+    acalls = cnames(full(accept)) if accept else set()
+    missing = [k for k in ('ql_dev_get_imei', 'ql_sim_get_iccid', 'ql_sim_get_imsi',
+                            'ql_nw_get_csq', 'ql_nw_get_signal_strength') if not has(info, k)]
+    for path in (bg_calls, async_accept):
+        missing.extend(k for k in ('11TcpListener4bind', '11TcpListener6listen',
+                                    '11TcpListener13try_accept_fd') if not has(path, k))
+    missing.extend(k for k in ('16AsyncTcpListener6accept', '14AsyncTcpStream7from_fd',
+                                'ReadyFuture10unregister') if not has(async_accept, k))
+    missing.extend(k for k in ('lwip_accept', 'ql_get_soc_errno', 'lwip15set_nonblocking',
+                                'lwip8close_fd') if not has(acalls, k))
+    for helper, stub in [('11TcpListener4bind', 'lwip_bind'), ('11TcpListener6listen', 'lwip_listen')]:
+        name = find1(helper)
+        if not name or not has(cnames(full(name)), stub):
+            missing.append(stub)
+    ck.check(not missing, 'N9 INFO 五项查询、同步/异步 bind/listen/accept、非阻塞子连接与取消清理',
+             'missing=%s' % missing)
+
+    # N10: check the verified HTTPS client, actual BIO pointers and bracketing
+    # heap samples. Keep callback addresses distinct from direct BL targets.
+    https = find1('9https_get')
+    hi = full(https) if https else []
+    hc = with_helpers(hi, '9TlsStream5drive')
+    need = ['mbedtls_' + k for k in (
+        'entropy_init', 'ctr_drbg_init', 'ctr_drbg_seed', 'x509_crt_init', 'x509_crt_parse',
+        'ssl_config_init', 'ssl_init', 'ssl_config_defaults', 'ssl_conf_min_version',
+        'ssl_conf_max_version', 'ssl_conf_rng', 'ssl_conf_authmode', 'ssl_conf_ca_chain',
+        'ssl_setup', 'ssl_set_hostname', 'ssl_set_bio', 'ssl_handshake', 'ssl_get_verify_result',
+        'ssl_write', 'ssl_read')]
+    missing = [k for k in need + ['lwip16wait_ready_since', '9TcpStream7connect', '13build_request']
+               if not has(hc, k)]
+    # Guard the demo against accidentally disabling certificate verification
+    # or changing the TLS version at either end of the range.
+    config = {'mbedtls_ssl_conf_min_version': {'r1': 3, 'r2': 3},
+              'mbedtls_ssl_conf_max_version': {'r1': 3, 'r2': 3},
+              'mbedtls_ssl_conf_authmode': {'r1': 2}}
+    for fn, required in config.items():
+        sites = [k for k, _, t in Image.calls(hi) if a2n.get(t, '').split('Thunk_')[-1] == fn]
+        if len(sites) != 1:
+            missing.append(fn + ' call site')
+            continue
+        k = sites[0]
+        args = {r: v for _, r, v in Image.mov_imms(hi[max(0, k - 3):k])}
+        if any(args.get(r) != v for r, v in required.items()):
+            missing.append(fn + ' args')
+    refs = {v for _, _, _, _, v in img.ldr_literals(hi)}
+    for name in ('mbedtls_entropy_func', 'mbedtls_ctr_drbg_random'):
+        if name not in syms or (img.addr(name) | 1) not in refs:  # Thumb stub
+            missing.append(name)
+    for sub, call in [('3tls8bio_send', 'lwip13send_nonblock'), ('3tls8bio_recv', 'lwip13recv_nonblock')]:
+        name = find1(sub)
+        if not name or img.addr(name) not in refs or not has(cnames(full(name)), call):
+            missing.append(sub)
+    samples = [a2n.get(t, '').split('Thunk_')[-1] for _, _, t in Image.calls(bg)]
+    heap = 'ql_rtos_get_free_heap_size'
+    order = [n for n in samples if n in (heap, https)]
+    ck.check(not missing and order == [heap, https, heap] and b'-----BEGIN CERTIFICATE-----' in raw,
+             'N10 HTTPS 两次堆采样包围 TLS 认证握手与读写，含 CA/SNI、随机源、非阻塞 BIO',
+             'missing=%s order=%s' % (missing, order))
+
+    # N11: include tail calls (the last free can jump via a linker thunk).
+    def callees(name):
+        if not name:
+            return []
+        ins = full(name)
+        return [a2n[t].split('Thunk_')[-1] for _, _, t in sorted(Image.calls(ins) + Image.branches(ins))
+                if t in a2n]
+
+    drop = img.find('3tls', '7Session', '4Drop4drop')
+    stream_drop = img.find('drop_glue', '3tls9TlsStream')
+    teardown = [k for k in callees(drop) if k.startswith('mbedtls_')]
+    expected = ['mbedtls_' + k for k in ('ssl_close_notify', 'ssl_free', 'ssl_config_free',
+                                          'x509_crt_free', 'ctr_drbg_free', 'entropy_free')]
+    release = callees(stream_drop)
+    ck.check(teardown == expected and drop in callees(https) and stream_drop in callees(https)
+             and drop in release and has(release[release.index(drop)+1:], 'lwip8close_fd'),
+             'N11 HTTPS 错误回滚与正常 Drop 共用五个逆序 free，随后关闭 TCP',
+             'teardown=%s stream_drop=%s' % (teardown, release))
 
 
 # ===========================================================================

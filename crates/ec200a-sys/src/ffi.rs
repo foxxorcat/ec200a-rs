@@ -17,6 +17,145 @@
 
 use core::arch::global_asm;
 
+// Thumb interworking stubs. The assembler immediates come exclusively from
+// addr.rs. Use a section per stub so optional features cost nothing when dead.
+macro_rules! oslo_binding {
+    ($name:ident, $address:ident) => {
+        global_asm!(concat!(
+            ".syntax unified\n.section .text.oslo_ffi.", stringify!($name), ",\"ax\"\n",
+            ".p2align 2\n.thumb\n.global ", stringify!($name), "\n.thumb_func\n.type ",
+            stringify!($name), ", %function\n", stringify!($name), ":\n",
+            "movw r12, #{lo}\nmovt r12, #{hi}\nbx r12\n.arm\n"
+        ), lo = const crate::addr::$address & 0xffff, hi = const crate::addr::$address >> 16);
+    };
+}
+
+oslo_binding!(ql_rtos_get_free_heap_size, QL_RTOS_GET_FREE_HEAP_SIZE);
+oslo_binding!(ql_rtc_set_time, QL_RTC_SET_TIME);
+oslo_binding!(ql_rtc_get_time, QL_RTC_GET_TIME);
+oslo_binding!(ql_machine_wdt_init, QL_MACHINE_WDT_INIT);
+oslo_binding!(ql_machine_wdt_feed, QL_MACHINE_WDT_FEED);
+oslo_binding!(ql_machine_wdt_stop, QL_MACHINE_WDT_STOP);
+oslo_binding!(ql_dev_get_imei, QL_DEV_GET_IMEI);
+oslo_binding!(ql_sim_get_imsi, QL_SIM_GET_IMSI);
+oslo_binding!(ql_sim_get_iccid, QL_SIM_GET_ICCID);
+oslo_binding!(ql_nw_get_signal_strength, QL_NW_GET_SIGNAL_STRENGTH);
+oslo_binding!(ql_nw_get_csq, QL_NW_GET_CSQ);
+oslo_binding!(lwip_accept, LWIP_ACCEPT);
+oslo_binding!(lwip_listen, LWIP_LISTEN);
+oslo_binding!(ql_adc_init, QL_ADC_INIT);
+oslo_binding!(ql_adc_read, QL_ADC_READ);
+oslo_binding!(ql_adc_deinit, QL_ADC_DEINIT);
+oslo_binding!(mbedtls_x509_crt_free, MBEDTLS_X509_CRT_FREE);
+oslo_binding!(mbedtls_ssl_free, MBEDTLS_SSL_FREE);
+oslo_binding!(mbedtls_ssl_config_free, MBEDTLS_SSL_CONFIG_FREE);
+oslo_binding!(mbedtls_ctr_drbg_free, MBEDTLS_CTR_DRBG_FREE);
+oslo_binding!(mbedtls_entropy_free, MBEDTLS_ENTROPY_FREE);
+oslo_binding!(mbedtls_ssl_init, MBEDTLS_SSL_INIT);
+oslo_binding!(mbedtls_ssl_config_init, MBEDTLS_SSL_CONFIG_INIT);
+oslo_binding!(mbedtls_ctr_drbg_init, MBEDTLS_CTR_DRBG_INIT);
+oslo_binding!(mbedtls_x509_crt_init, MBEDTLS_X509_CRT_INIT);
+oslo_binding!(mbedtls_entropy_init, MBEDTLS_ENTROPY_INIT);
+oslo_binding!(mbedtls_ctr_drbg_seed, MBEDTLS_CTR_DRBG_SEED);
+oslo_binding!(mbedtls_x509_crt_parse, MBEDTLS_X509_CRT_PARSE);
+oslo_binding!(mbedtls_ssl_config_defaults, MBEDTLS_SSL_CONFIG_DEFAULTS);
+oslo_binding!(mbedtls_ssl_conf_authmode, MBEDTLS_SSL_CONF_AUTHMODE);
+oslo_binding!(mbedtls_ssl_conf_rng, MBEDTLS_SSL_CONF_RNG);
+oslo_binding!(mbedtls_ssl_conf_ca_chain, MBEDTLS_SSL_CONF_CA_CHAIN);
+oslo_binding!(mbedtls_ssl_setup, MBEDTLS_SSL_SETUP);
+oslo_binding!(mbedtls_ssl_set_hostname, MBEDTLS_SSL_SET_HOSTNAME);
+oslo_binding!(mbedtls_ssl_set_bio, MBEDTLS_SSL_SET_BIO);
+oslo_binding!(mbedtls_ssl_handshake, MBEDTLS_SSL_HANDSHAKE);
+oslo_binding!(mbedtls_ssl_get_verify_result, MBEDTLS_SSL_GET_VERIFY_RESULT);
+oslo_binding!(mbedtls_ssl_close_notify, MBEDTLS_SSL_CLOSE_NOTIFY);
+oslo_binding!(mbedtls_ssl_write, MBEDTLS_SSL_WRITE);
+oslo_binding!(mbedtls_ssl_read, MBEDTLS_SSL_READ);
+oslo_binding!(mbedtls_entropy_func, MBEDTLS_ENTROPY_FUNC);
+oslo_binding!(mbedtls_ctr_drbg_random, MBEDTLS_CTR_DRBG_RANDOM);
+oslo_binding!(mbedtls_ssl_conf_max_version, MBEDTLS_SSL_CONF_MAX_VERSION);
+oslo_binding!(mbedtls_ssl_conf_min_version, MBEDTLS_SSL_CONF_MIN_VERSION);
+oslo_binding!(mbedtls_x509_crt_parse_der, MBEDTLS_X509_CRT_PARSE_DER);
+
+// See docs/{cellular_abi,pinout_periph,net_abi}.md. Only use in tasks with
+// IRQ enabled. Signal output is nine aligned i32 words. ADC read returns 1
+// for success. WDT init requires a live three-word config, not an enable bit.
+unsafe extern "C" {
+    pub fn ql_rtos_get_free_heap_size() -> u32;
+    pub fn ql_rtc_set_time(time: *const [i32; 7]) -> i32;
+    pub fn ql_rtc_get_time(time: *mut [i32; 7]) -> i32;
+    pub fn ql_machine_wdt_init(config: *const [i32; 3]) -> i32;
+    pub fn ql_machine_wdt_feed() -> i32;
+    pub fn ql_machine_wdt_stop() -> i32;
+    pub fn ql_dev_get_imei(out: *mut u8, len: u32) -> i32;
+    pub fn ql_sim_get_imsi(out: *mut u8, len: u32) -> i32;
+    pub fn ql_sim_get_iccid(out: *mut u8, len: u32) -> i32;
+    pub fn ql_nw_get_signal_strength(out: *mut i32) -> i32;
+    pub fn ql_nw_get_csq(out: *mut u32) -> i32;
+    pub fn lwip_accept(s: i32, addr: *mut u8, addrlen: *mut u32) -> i32;
+    pub fn lwip_listen(s: i32, backlog: i32) -> i32;
+    pub fn ql_adc_init() -> i32;
+    pub fn ql_adc_read(channel: u32, mv: *mut u16) -> i32;
+    pub fn ql_adc_deinit() -> i32;
+}
+
+/// Private-to-firmware layouts and C callback contracts are in docs/tls_abi.md.
+/// All objects must be independent, initialized and stable until matching free.
+pub mod tls {
+    pub type Rng = unsafe extern "C" fn(*mut u8, *mut u8, u32) -> i32;
+    pub type BioSend = unsafe extern "C" fn(*mut u8, *const u8, u32) -> i32;
+    pub type BioRecv = unsafe extern "C" fn(*mut u8, *mut u8, u32) -> i32;
+    pub type BioTimeout = unsafe extern "C" fn(*mut u8, *mut u8, u32, u32) -> i32;
+
+    unsafe extern "C" {
+        pub fn mbedtls_x509_crt_free(crt: *mut u8);
+        pub fn mbedtls_ssl_free(ssl: *mut u8);
+        pub fn mbedtls_ssl_config_free(conf: *mut u8);
+        pub fn mbedtls_ctr_drbg_free(drbg: *mut u8);
+        pub fn mbedtls_entropy_free(entropy: *mut u8);
+        pub fn mbedtls_ssl_init(ssl: *mut u8);
+        pub fn mbedtls_ssl_config_init(conf: *mut u8);
+        pub fn mbedtls_ctr_drbg_init(drbg: *mut u8);
+        pub fn mbedtls_x509_crt_init(crt: *mut u8);
+        pub fn mbedtls_entropy_init(entropy: *mut u8);
+        pub fn mbedtls_ctr_drbg_seed(
+            drbg: *mut u8,
+            entropy: Rng,
+            ctx: *mut u8,
+            custom: *const u8,
+            len: u32,
+        ) -> i32;
+        pub fn mbedtls_x509_crt_parse(chain: *mut u8, data: *const u8, len: u32) -> i32;
+        pub fn mbedtls_ssl_config_defaults(
+            conf: *mut u8,
+            endpoint: i32,
+            transport: i32,
+            preset: i32,
+        ) -> i32;
+        pub fn mbedtls_ssl_conf_authmode(conf: *mut u8, mode: i32);
+        pub fn mbedtls_ssl_conf_rng(conf: *mut u8, rng: Rng, ctx: *mut u8);
+        pub fn mbedtls_ssl_conf_ca_chain(conf: *mut u8, ca: *mut u8, crl: *mut u8);
+        pub fn mbedtls_ssl_setup(ssl: *mut u8, conf: *const u8) -> i32;
+        pub fn mbedtls_ssl_set_hostname(ssl: *mut u8, host: *const u8) -> i32;
+        pub fn mbedtls_ssl_set_bio(
+            ssl: *mut u8,
+            bio: *mut u8,
+            send: BioSend,
+            recv: BioRecv,
+            recv_timeout: Option<BioTimeout>,
+        );
+        pub fn mbedtls_ssl_handshake(ssl: *mut u8) -> i32;
+        pub fn mbedtls_ssl_get_verify_result(ssl: *const u8) -> u32;
+        pub fn mbedtls_ssl_close_notify(ssl: *mut u8) -> i32;
+        pub fn mbedtls_ssl_write(ssl: *mut u8, data: *const u8, len: u32) -> i32;
+        pub fn mbedtls_ssl_read(ssl: *mut u8, data: *mut u8, len: u32) -> i32;
+        pub fn mbedtls_entropy_func(ctx: *mut u8, out: *mut u8, len: u32) -> i32;
+        pub fn mbedtls_ctr_drbg_random(ctx: *mut u8, out: *mut u8, len: u32) -> i32;
+        pub fn mbedtls_ssl_conf_max_version(conf: *mut u8, major: i32, minor: i32);
+        pub fn mbedtls_ssl_conf_min_version(conf: *mut u8, major: i32, minor: i32);
+        pub fn mbedtls_x509_crt_parse_der(chain: *mut u8, data: *const u8, len: u32) -> i32;
+    }
+}
+
 global_asm!(
     r#"
     .syntax unified
