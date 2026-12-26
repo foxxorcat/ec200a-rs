@@ -127,12 +127,15 @@ apps/net_demo/        零分配 4G/lwIP 验证（SIM→驻网→显式拨号→I
 tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 --app 专属断言）/
                       pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）
 docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md / pinout_periph.md /
-                      oslo_exports.md / oslo_exports.csv / ql_symbols.csv
+                      oslo_capabilities.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
 vendor/               BETA0001 布局参考包 + BETA0002 源包（gitignore，本地必备）
 dist/                 构建产物（gitignore）
 ```
 
 ## 文档
+
+* [OSLO 能力与封装路线](docs/oslo_capabilities.md) — BETA0905 的 475 项导出、HAL 接入基线、RTU 转发与防火墙、
+  PHY、TLS、外设、内存及升级边界，按证据等级标注已核实的实现和待验证项。
 
 * [`docs/memory_map.md`](docs/memory_map.md) — Flash 分区、RAM 布局（APP 安全上限 0x07470000、heap 区）、
   MPU 属性、保留 RAM、时间基准（`ql_rtos_get_systicks` 5 ms tick；`0xD4014090` ≈3 MHz 计数未采用）

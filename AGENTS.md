@@ -104,7 +104,7 @@ tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
-                            pinout_periph.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
+                            pinout_periph.md / oslo_capabilities.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
 vendor/                     BETA0001 布局参考包 + BETA0002 源包（gitignore；本地必备）
 dist/<App>/                 构建产物（gitignore）
 ```
@@ -135,7 +135,8 @@ dist/<App>/                 构建产物（gitignore）
   `cargo test`，而是 `tools/check_image.py` + ZIP 校验（由 `tools/build.ps1` 串起）。
   edition 2024 写法：`unsafe fn` 内的 unsafe 操作也要显式 `unsafe { }` 块；`extern` 块写 `unsafe extern`；
   属性写 `#[unsafe(no_mangle)]` / `#[unsafe(link_section = ...)]` / `#[unsafe(naked)]`。
-* **文档**：`docs/memory_map.md`（Flash/RAM/MPU、APP 安全上限 0x07470000 + heap 区、时间基准）、
+* **文档**　[OSLO 能力与封装路线](docs/oslo_capabilities.md)（475 项导出、内部调用前提、风险与验收边界）、
+  `docs/memory_map.md`（Flash/RAM/MPU、APP 安全上限 0x07470000 + heap 区、时间基准）、
   `docs/boot_abi.md`（LOGO 解压、OSLO 交接、软进下载与 USB 枚举超时（≈0.9 s）、RTOS 信号量/mutex/queue/
   flag/task/时间基准/resolver/critical-section/embassy 运行时）、`docs/usb_port3.md`（port 3、TX 门控、
   错误码、诊断块）、`docs/net_abi.md`（4G 驻网/PDP 责任 + lwIP 最小闭环调研；`apps/net_demo` 的 4G 驻网+显式拨号
