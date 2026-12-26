@@ -233,10 +233,33 @@ async fn cmd_uart1(p: &mut Peripherals) {
 }
 
 // ---------------------------------------------------------------------------
-// SPI0 async loopback
+// SPI0 async loopback + blocking bisection
 // ---------------------------------------------------------------------------
 
+async fn spi_stage(step: u32, text: &[u8]) {
+    Line::new()
+        .s(b"[spi] ")
+        .u(step)
+        .s(b":")
+        .s(text)
+        .s(b"\r\n")
+        .send();
+    Timer::after_millis(20).await;
+}
+
+async fn i2c_stage(step: u32, text: &[u8]) {
+    Line::new()
+        .s(b"[i2c] ")
+        .u(step)
+        .s(b":")
+        .s(text)
+        .s(b"\r\n")
+        .send();
+    Timer::after_millis(20).await;
+}
+
 async fn cmd_spi0(p: &mut Peripherals) {
+    spi_stage(1, b"init").await;
     put_line(
         b"SPI0",
         b"mode0 812.5kHz; 1k wire pin38(MOSI)<->pin39(MISO)",
@@ -263,6 +286,7 @@ async fn cmd_spi0(p: &mut Peripherals) {
         i += 1;
     }
     let mut rx = [0u8; 16];
+    spi_stage(2, b"xfer").await;
     match with_timeout(Duration::from_millis(800), spi.transfer(&mut rx, &tx)).await {
         Ok(Ok(())) => {
             Line::new()
@@ -278,10 +302,53 @@ async fn cmd_spi0(p: &mut Peripherals) {
         Ok(Err(e)) => put_err(b"spi0 transfer", e.code()),
         Err(_) => put_line(b"SPI0", b"TIMEOUT"),
     }
+    spi_stage(3, b"done").await;
+}
+
+async fn cmd_spi0_blk(p: &mut Peripherals) {
+    spi_stage(1, b"init_blk").await;
+    let mut spi = match Spi::new_blocking(
+        p.spi0.reborrow(),
+        p.gpio10.reborrow(),
+        p.gpio12.reborrow(),
+        p.gpio13.reborrow(),
+        p.gpio11.reborrow(),
+        0,
+        0,
+    ) {
+        Ok(v) => v,
+        Err(e) => {
+            put_err(b"spi0 blk init", e.code());
+            return;
+        }
+    };
+    let mut tx = [0u8; 16];
+    let mut i = 0;
+    while i < tx.len() {
+        tx[i] = 0xa0u8.wrapping_add(i as u8);
+        i += 1;
+    }
+    let mut rx = [0u8; 16];
+    spi_stage(2, b"xfer_blk").await;
+    match spi.transfer_bytes(&mut rx, &tx) {
+        Ok(()) => {
+            Line::new()
+                .s(b"blk tx=")
+                .s(&tx)
+                .s(b" rx=")
+                .s(&rx)
+                .s(b" ")
+                .s(if rx == tx { b"OK" } else { b"CHECK" })
+                .s(b"\r\n")
+                .send();
+        }
+        Err(e) => put_err(b"spi0 blk transfer", e.code()),
+    }
+    spi_stage(3, b"done_blk").await;
 }
 
 // ---------------------------------------------------------------------------
-// I2C0 async scan/read
+// I2C0 async scan/read + blocking bisection
 // ---------------------------------------------------------------------------
 
 fn parse_u8(s: &[u8]) -> Option<u8> {
@@ -313,6 +380,7 @@ fn parse_u8(s: &[u8]) -> Option<u8> {
 }
 
 async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
+    i2c_stage(1, b"init").await;
     put_line(b"I2C", b"I2C0 SCL=41 SDA=42; external 1.8V pull-ups");
     let mut i2c = match I2c0::new_async(p.i2c0.reborrow(), p.gpio35.reborrow(), I2cMode::Standard) {
         Ok(v) => v,
@@ -321,6 +389,7 @@ async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
             return;
         }
     };
+    i2c_stage(2, b"read").await;
     if !arg.is_empty() {
         let addr = match parse_u8(arg) {
             Some(a) => a,
@@ -359,12 +428,87 @@ async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
             Ok(Err(_)) | Err(_) => {}
         }
         addr += 1;
+        if addr & 0x0f == 0 {
+            Line::new()
+                .s(b"I2C scan addr=")
+                .x(addr as u32, 2)
+                .s(b" found=")
+                .u(found)
+                .s(b"\r\n")
+                .send();
+            Timer::after_millis(20).await;
+        }
     }
+    i2c_stage(3, b"done").await;
     Line::new()
         .s(b"I2C scan done found=")
         .u(found)
         .s(b"\r\n")
         .send();
+}
+
+async fn cmd_i2c_blk(p: &mut Peripherals, arg: &[u8]) {
+    i2c_stage(1, b"init_blk").await;
+    let mut i2c =
+        match I2c0::new_blocking(p.i2c0.reborrow(), p.gpio35.reborrow(), I2cMode::Standard) {
+            Ok(v) => v,
+            Err(e) => {
+                put_err(b"i2c blk init", e.code());
+                return;
+            }
+        };
+    i2c_stage(2, b"read_blk").await;
+    if !arg.is_empty() {
+        let addr = match parse_u8(arg) {
+            Some(a) => a,
+            None => {
+                put_line(b"I2C_BLK", b"bad address");
+                return;
+            }
+        };
+        let mut b = [0u8; 1];
+        match i2c.read(addr, &mut b) {
+            Ok(()) => Line::new()
+                .s(b"blk read addr=")
+                .x(addr as u32, 2)
+                .s(b" ACK value=")
+                .x(b[0] as u32, 2)
+                .s(b"\r\n")
+                .send(),
+            Err(e) => put_err(b"i2c blk read", e.code()),
+        }
+    } else {
+        let mut found = 0u32;
+        let mut addr = 0x08u8;
+        while addr <= 0x77 {
+            let mut b = [0u8; 1];
+            if i2c.read(addr, &mut b).is_ok() {
+                found += 1;
+                Line::new()
+                    .s(b"blk ACK addr=")
+                    .x(addr as u32, 2)
+                    .s(b"\r\n")
+                    .send();
+            }
+            addr += 1;
+            if addr & 0x0f == 0 {
+                Line::new()
+                    .s(b"I2C_BLK scan addr=")
+                    .x(addr as u32, 2)
+                    .s(b" found=")
+                    .u(found)
+                    .s(b"\r\n")
+                    .send();
+                Timer::after_millis(20).await;
+            }
+        }
+        Line::new()
+            .s(b"I2C_BLK done found=")
+            .u(found)
+            .s(b"\r\n")
+            .send();
+    }
+    i2c_stage(3, b"done_blk").await;
 }
 
 // ---------------------------------------------------------------------------
@@ -499,7 +643,9 @@ fn is_token(c: &[u8]) -> bool {
             | b"GPIO"
             | b"UART1"
             | b"SPI0"
+            | b"SPI0_BLK"
             | b"I2C"
+            | b"I2C_BLK"
             | b"FS"
             | b"FS_KEEP"
             | b"FS_READ"
@@ -536,7 +682,9 @@ async fn dispatch(p: &mut Peripherals, line: &[u8]) {
         b"GPIO" => cmd_gpio(p).await,
         b"UART1" => cmd_uart1(p).await,
         b"SPI0" => cmd_spi0(p).await,
+        b"SPI0_BLK" => cmd_spi0_blk(p).await,
         b"I2C" => cmd_i2c(p, arg).await,
+        b"I2C_BLK" => cmd_i2c_blk(p, arg).await,
         b"FS" => cmd_fs(p),
         b"FS_KEEP" => cmd_fs_keep(p),
         b"FS_READ" => cmd_fs_read(p),

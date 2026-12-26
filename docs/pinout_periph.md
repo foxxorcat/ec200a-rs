@@ -314,6 +314,12 @@ OSLO 内部另有 28 B/端口配置（`0x6C03C1C+28*port`：`+4` baud、`+8` dat
 `0xD4050008`/`0xD4050044`/`0xD401501C` 等；数据寄存器 `0xD401B010`/状态 `0xD401B014`；默认 DMA 路径
 `sub_6ADB75E/0x6ADB9BC/0x6ADBB9E`，轮询路径 `0x6ADC2B8/0x6ADC336/0x6ADC3C0/0x6ADC0D6` [核]。
 **非 bit-bang**：硬件 SSP + DMA [核]。
+**DMA 对齐/Cache（IDA/raw 复核）**：`ql_spi_write_read` 确为 4 参 `(port,out_rx,in_tx,len)`，前 4 参在 R0-R3；
+公开 API 没有栈传参。`mode/clk` 是索引，不是 Hz 值。SSP0 先把用户 TX 复制到内部 `0x079D0000`，再从
+`0x079D0410` 复制到用户 RX；内部缓冲在 MPU Normal Non-cacheable Shareable 区，复制例程处理非 4B 对齐，
+所以调用方不需要额外 cache 操作或 32B 对齐；但用户缓冲必须在整个阻塞调用期间有效 [核]。
+**复位诊断**：`SPI0_BLK` 为绕过 worker 的同步对照，`SPI0` 保留异步路径；两者都打印 init/xfer/done 并延时
+20 ms 输出，以便区分 OSLO FFI 与 worker 路径问题 [核]。
 
 ### 3.4 I2C
 
@@ -333,6 +339,15 @@ OSLO 内部另有 28 B/端口配置（`0x6C03C1C+28*port`：`+4` baud、`+8` dat
 | `ql_i2c_read` | `0x06AD96F3` | `void ql_i2c_read(...)` | 旧式；app 未用 |
 | `ql_i2c_write_ext` | `0x06AD999D` | `int ql_i2c_write_ext(u32 port, u32 slave, const u8 *cmd, u32 cmdlen, const u8 *data, u32 datalen)` | 0 成功；失败返回 `[0x6BF4120]`（`0xFFFFFECC`=-308）；写 cmd→`2*slave` 写数据 |
 | `ql_i2c_read_ext_delay` | `0x06AD9A71` | `int ql_i2c_read_ext_delay(u32 port, u32 slave, const u8 *cmd, u32 cmdlen, u8 *rbuf, u32 rdlen, u32 delay_ms)` | 0 成功；失败返回 `[0x6BF4120]`；写 cmd→`2*slave+1` 读请求→读 rdlen；delay 为 ms 轮询 |
+
+**ABI / 空指针 / NACK（IDA/raw 复核）**：前 4 参在 R0-R3，`write_ext` 第 6 参在调用者 `[SP+4]`，
+`read_ext_delay` 第 6/7 参在 `[SP+4]/[SP+8]`；slave 是未左移的 7-bit 地址 [核]。
+`cmd==NULL` 或 `cmdlen==0` 在读函数中跳过 cmd，不解引用；`rdlen==0` 不读 rbuf，但仍发读地址。
+**`ql_i2c_write_ext` 的空写必须避免**：有效 cmd 长度+datalen==0 时计算 `0-1=0xFFFFFFFF` 并继续访问
+data；HAL 对空 write 返回 `-22`，不进入 OSLO。`rbuf==NULL && rdlen>0` 会在成功后写 NULL，禁止调用 [核]。
+状态等待函数发现总线错误或超时后重新初始化并返回错误；没有 NACK 专用 assert/reset，无上拉/NACK
+不能直接断言会复位 [核]。`I2C_BLK` 为同步对照，`I2C` 为异步 worker 对照；两者 init/read/done 分步输出，
+扫描每 16 个地址打印进度，单地址异步超时 20 ms [核]。
 
 **无 deinit/close 导出**；I2C 为轮询 TWSI（`sub_6AD95AE` <0 即失败）[核]。
 **上拉**：手册 Table 15：`I2C_SCL 41`/`I2C_SDA 42` 为 **OD**，“需外部 1.8 V 上拉”；图 23 参考设计为
