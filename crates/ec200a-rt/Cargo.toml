@@ -18,6 +18,8 @@ embassy-time-queue-utils = { version = "0.3", optional = true, features = ["gene
 
 [features]
 default = []
+# Optional OSLO fatal-output black box (no effect unless explicitly enabled).
+crash = []
 # ThreadX-backed embassy runtime:
 #   * embassy-executor raw::Executor with __pender -> ql_rtos_semaphore_release,
 #     main loop waits in ql_rtos_semaphore_wait for the next time-driver deadline

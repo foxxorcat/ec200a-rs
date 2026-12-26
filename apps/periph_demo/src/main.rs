@@ -20,7 +20,7 @@ use ec200a_hal::pm::Pm;
 use ec200a_hal::port3::{self, Port3};
 use ec200a_hal::spi::Spi;
 use ec200a_hal::uart::Uart;
-use ec200a_rt::embassy;
+use ec200a_rt::{crash, embassy};
 use ec200a_sys::{diag, ffi};
 use embassy_time::{Duration, Timer, with_timeout};
 use embedded_hal_async::i2c::I2c as AsyncI2c;
@@ -106,6 +106,59 @@ fn put_err(tag: &[u8], rc: i32) {
         .i(rc)
         .s(b"\r\n")
         .send();
+}
+
+fn print_crash_record() {
+    match crash::record() {
+        Some(r) => {
+            Line::new()
+                .s(b"CRASH generation=")
+                .u(r.generation)
+                .s(b" text_len=")
+                .u(r.text_len)
+                .s(b"\r\n")
+                .send();
+            Line::new()
+                .s(b"PC=")
+                .x(r.frame[15], 8)
+                .s(b" LR=")
+                .x(r.frame[14], 8)
+                .s(b" SP=")
+                .x(r.frame[13], 8)
+                .s(b"\r\n")
+                .send();
+            Line::new()
+                .s(b"SPSR=")
+                .x(r.frame[16], 8)
+                .s(b" DFSR=")
+                .x(r.frame[17], 8)
+                .s(b" DFAR=")
+                .x(r.frame[18], 8)
+                .s(b"\r\n")
+                .send();
+            Line::new()
+                .s(b"R0=")
+                .x(r.frame[0], 8)
+                .s(b" R1=")
+                .x(r.frame[1], 8)
+                .s(b" R2=")
+                .x(r.frame[2], 8)
+                .s(b" R3=")
+                .x(r.frame[3], 8)
+                .s(b"\r\n")
+                .send();
+            if crash::has_text(r) {
+                Line::new()
+                    .s(b"FATAL text: ")
+                    .s(crash::text(r))
+                    .s(b"\r\n")
+                    .send();
+            } else {
+                put_line(b"CRASH", b"no fatal text");
+            }
+        }
+        None => put_line(b"CRASH", b"no record"),
+    }
 }
 
 async fn log_ffi(tag: &[u8], function: usize) {
@@ -708,6 +761,8 @@ fn is_token(c: &[u8]) -> bool {
             | b"FS_READ"
             | b"PM"
             | b"BOOT"
+            | b"CRASH"
+            | b"DBG_MAIN"
     )
 }
 
@@ -747,6 +802,21 @@ async fn dispatch(p: &mut Peripherals, line: &[u8]) {
         b"FS_READ" => cmd_fs_read(p),
         b"PM" => cmd_pm(p),
         b"BOOT" => unsafe { download::enter_download() },
+        b"CRASH" => {
+            if arg == b"CLR" {
+                crash::clear();
+                put_line(b"CRASH", b"cleared");
+            } else {
+                print_crash_record();
+            }
+        }
+        b"DBG_MAIN" => {
+            crash::debug_main();
+            put_line(
+                b"DBG_MAIN",
+                b"0xDEAFBEED set; fatal output now uses main UART/AT",
+            );
+        }
         _ => put_line(
             b"periph",
             b"commands: PING GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM BOOT",
@@ -842,8 +912,13 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
         }
         put_line(
             b"periph_demo",
-            b"ready; PING GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM BOOT",
+            b"ready; PING GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM BOOT CRASH DBG_MAIN",
         );
+        let hook_rc = crash::install_crash_hook();
+        if hook_rc != 0 {
+            put_err(b"crash hook", hook_rc);
+        }
+        print_crash_record();
         embassy::run();
     }
 }

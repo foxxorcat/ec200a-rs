@@ -289,6 +289,27 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
 故其 `size` 校验、ISR 错误码与 `flag_wait` 的 `a2..a4` 角色只能按 ThreadX 形状推断；`[0x06B546CC]` 任务命令队列的
 创建点与消费 worker 未定位；`ref+44 <= 2` 字段含义未定（按"系统任务"推断）。
 
+### 6.7 可选 fatal 黑匣子（`ec200a-rt` feature `crash`）
+
+* `0x0676E490` 位于 OSLO 只读代码区，不 patch；实际截获点是 **`0x0683DAFA` 的 post-format
+  Thumb 路径**。它位于 MPU region4（`0x06800000` 起， privileged RW、可执行），此处 R4 指向
+  256 B 完整 NUL 结尾 fatal 文本。前 10 字节为 `LDR R0,=0x06B21780`、`LDR R1,=0x21504113`、
+  `LDR R0,[R0]`、`ADDS R0,R0,R1`、`BNE ...`。trampoline 保存这 5 个半字和全部 `r0-r12,lr`，
+  先 `MOV R0,R4` 再记录，返回 `0x0683DB05`（指令地址 `0x0683DB04` 的 Thumb 指针），原 UART
+  输出与复位继续。`blx` 调 ARM `crash_capture_str`，返回后用绝对 `movw/movt r12 + bx r12` 回跳；
+  安装时执行 `dsb sy` + `cache_clean_invalidate`（`0x0694763C`）+ `dsb sy` + `isb sy`。
+* 记录位于保留 RAM **`0x07C7F200`**（不在 APP `.bss` 清零范围），含 `"CRSH"`、length、checksum、
+  generation、19 个帧字和最多 256 B fatal 文本。源帧 **`0x06C05124`** 连续复制：
+  R0..R14（`+0x00..+0x38`）、PC=`+0x3C`（`0x06C05160`）、SPSR=`+0x40`、DFSR=`+0x44`
+  （`0x06C05168`）、DFAR=`+0x48`（`0x06C0516C`）。记录校验通过才由 `crash::record()` 返回。
+  普通 ASSERT 不保证刷新该帧，可能是旧帧；只有硬异常向量路径能把它当作本次异常现场。
+* `apps/periph_demo` 启动横幅后安装 hook 并回放；`CRASH` 重放，`CRASH CLR` 清除，
+  `DBG_MAIN` 将 `*(u32*)0x06B21780` 置为 `0xDEAFBEED`（fatal 改走主 UART/AT 脚67）。
+  普通 fatal 仍由 UART0（脚12）输出；`EE@Exception` 文本不含 DFSR/DFAR，需直接读帧。
+* 不启用 feature `crash` 的 app（包括 `bringup`）不包含 trampoline/记录逻辑，零 alloc、无全局分配器。
+  `0x079A6020` 增强 crash 区会在 phase2 回放后清区，不能替代本保留记录；普通帧和复位标记也不能
+  依赖 pure_app 下次启动读取。详见 `tools/scratch/crash_hook_path.md`、`crash_output_channel.md`。
+
 ## 7. 真机验证记录与构建检查
 
 * **BETA0002 底座 + `bringup` 结构**（旧 `4117db09…`，行为等价于当前 `bringup`）：

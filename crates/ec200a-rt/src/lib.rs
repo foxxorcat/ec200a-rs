@@ -31,6 +31,8 @@
 
 #![no_std]
 
+#[cfg(feature = "crash")]
+pub mod crash;
 #[cfg(feature = "embassy")]
 pub mod embassy;
 
