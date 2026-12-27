@@ -1,11 +1,14 @@
 //! BETA0905 ACK-driven YModem. A second C after a header would desynchronize
 //! this sender. Complete the batch before reading it back for validation.
 use crate::{
-    Args, Path, Result, create,
+    Path, PathBuf, create,
     dump::{CORE, Image},
     fs, io, safe_name, sha256,
     windows::{self, Device},
 };
+use anyhow::{Context, Result, ensure};
+use serde::Serialize;
+use serialport::SerialPort;
 use std::{
     collections::HashSet,
     io::{Read, Write},
@@ -30,27 +33,44 @@ fn select(devices: &[Device], requested: Option<&str>) -> Result<Option<String>>
     }
     Ok(matched)
 }
-pub fn run(a: Args) -> Result<()> {
-    let requested = a.get("--port");
-    ensure!(
-        requested.is_none_or(windows::valid_port),
-        "invalid COM port"
-    );
-    let wait = Duration::from_secs(a.seconds("--wait", 0)?.into());
-    let timeout = a.seconds("--timeout", 5)?;
-    let block = a.seconds("--block-timeout", 4)?;
-    let out = Path::new(a.need("--out")?);
+#[derive(clap::Args)]
+pub struct Options {
+    /// A new or empty directory. Interrupted transfers retain .part files.
+    #[arg(long, value_name = "DIR")]
+    out: PathBuf,
+    /// Select a specific 2C7C:6000 Dump port.
+    #[arg(long, value_name = "COMx", value_parser = windows::parse_port)]
+    port: Option<String>,
+    /// Wait for Dump enumeration.
+    #[arg(long, default_value_t = 0, value_name = "SEC",
+        value_parser = clap::value_parser!(u32).range(0..=86400))]
+    wait: u32,
+    /// First YModem header timeout.
+    #[arg(long, default_value_t = 5, value_name = "SEC",
+        value_parser = clap::value_parser!(u32).range(1..=86400))]
+    timeout: u32,
+    /// Read timeout after the first header.
+    #[arg(long, default_value_t = 4, value_name = "SEC",
+        value_parser = clap::value_parser!(u32).range(1..=86400))]
+    block_timeout: u32,
+}
+pub fn run(a: Options) -> Result<()> {
+    let wait = Duration::from_secs(a.wait.into());
+    let out = a.out.as_path();
     empty(out)?;
     let start = Instant::now();
     let port = loop {
-        if let Some(p) = select(&windows::devices()?, requested)? {
+        if let Some(p) = select(&windows::devices()?, a.port.as_deref())? {
             break p;
         }
         ensure!(start.elapsed() < wait, "no matching 2C7C:6000 Dump port");
         std::thread::sleep(Duration::from_millis(250));
     };
     eprintln!("Opening {port} (2C7C:6000)");
-    let mut rx = Receiver::new(windows::serial(&port, timeout * 1000, true)?, block)?;
+    let mut rx = Receiver::new(
+        windows::serial(&port, a.timeout * 1000, true)?,
+        a.block_timeout,
+    )?;
     let files = rx.receive(out)?;
     println!(
         "{} files, {} bytes, retries={}, EE OK",
@@ -76,7 +96,7 @@ fn header(b: &[u8]) -> Result<(&str, usize)> {
         name.len() <= 96 && safe_name(name),
         "unsafe or missing filename"
     );
-    let digits = std::str::from_utf8(parts.next().ok_or("missing length")?)?;
+    let digits = std::str::from_utf8(parts.next().context("missing length")?)?;
     ensure!(
         parts.next().is_some()
             && (1..=10).contains(&digits.len())
@@ -118,9 +138,10 @@ fn crc16(data: &[u8]) -> u16 {
 trait Port: Read + Write {
     fn block_timeout(&mut self, ms: u32) -> io::Result<()>;
 }
-impl Port for fs::File {
+impl Port for serialport::COMPort {
     fn block_timeout(&mut self, ms: u32) -> io::Result<()> {
-        windows::timeout(self, ms)
+        self.set_timeout(Duration::from_millis(ms.into()))
+            .map_err(Into::into)
     }
 }
 #[derive(PartialEq)]
@@ -133,7 +154,7 @@ enum Frame {
 }
 fn read_frame(p: &mut impl Port) -> io::Result<Frame> {
     let mut marker = [0];
-    if p.read(&mut marker)? == 0 {
+    if windows::read_serial(p, &mut marker)? == 0 {
         return Ok(Frame::Timeout);
     }
     let size = match marker[0] {
@@ -145,7 +166,7 @@ fn read_frame(p: &mut impl Port) -> io::Result<Frame> {
     let mut buf = [0; 1028];
     let mut have = 0;
     while have < size + 4 {
-        let n = p.read(&mut buf[have..size + 4])?;
+        let n = windows::read_serial(p, &mut buf[have..size + 4])?;
         if n == 0 {
             return Ok(Frame::Bad);
         }
@@ -157,6 +178,7 @@ fn read_frame(p: &mut impl Port) -> io::Result<Frame> {
     }
     Ok(Frame::Data(Packet(buf[0], data.to_vec())))
 }
+#[derive(Serialize)]
 struct Entry {
     source: String,
     file: String,
@@ -164,6 +186,28 @@ struct Entry {
     expected: Option<usize>,
     payload: usize,
     saved: usize,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    sha256: String,
+}
+#[derive(Serialize)]
+struct Manifest<'a> {
+    files: &'a [Entry],
+    total: usize,
+    retries: usize,
+    #[serde(flatten)]
+    validation: Validation,
+}
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Validation {
+    Valid {
+        ee_type: u16,
+        checksum: u16,
+        warnings: Vec<String>,
+    },
+    Failed {
+        error: String,
+    },
 }
 struct Receiver<P> {
     port: P,
@@ -264,6 +308,7 @@ impl<P: Port> Receiver<P> {
             expected,
             payload,
             saved,
+            sha256: String::new(),
         })
     }
     fn batch(&mut self, out: &Path) -> Result<Vec<Entry>> {
@@ -273,7 +318,7 @@ impl<P: Port> Receiver<P> {
         loop {
             let head = self
                 .get(None, files.is_empty(), false)?
-                .ok_or("missing header")?;
+                .context("missing header")?;
             ensure!(head.1.len() == 128, "expected SOH header");
             if head.1.iter().all(|&b| b == 0) {
                 self.send(ACK)?;
@@ -293,29 +338,14 @@ impl<P: Port> Receiver<P> {
     fn receive(&mut self, out: &Path) -> Result<Vec<Entry>> {
         fs::create_dir_all(out)?;
         empty(out)?;
-        let files = self.batch(out)?;
-        // Delay disk readback and CNG hashing until the final ACK is on the wire.
-        let mut rows = Vec::new();
+        let mut files = self.batch(out)?;
+        // Delay disk readback and hashing until the final ACK is on the wire.
         let mut verify = || -> Result<Image> {
-            for e in &files {
-                let bytes = fs::read(out.join(&e.file))?;
+            for e in &mut files {
+                let bytes = fs::read(out.join(&e.file))
+                    .with_context(|| format!("reading back {}", e.file))?;
                 ensure!(bytes.len() == e.saved, "batch size mismatch");
-                let expected = e
-                    .expected
-                    .map_or_else(|| "null".to_owned(), |v| v.to_string());
-                rows.push(format!(
-                    concat!(
-                        r#"    {{"source": {}, "file": {}, "declared": {}, "expected": {}, "#,
-                        r#""payload": {}, "saved": {}, "sha256": "{}"}}"#
-                    ),
-                    quote(&e.source),
-                    quote(&e.file),
-                    e.declared,
-                    expected,
-                    e.payload,
-                    e.saved,
-                    sha256(&bytes)?
-                ));
+                e.sha256 = sha256(&bytes);
             }
             for (name, size) in CORE {
                 ensure!(
@@ -328,7 +358,7 @@ impl<P: Port> Receiver<P> {
             Image::load(out)
         };
         let result = verify();
-        let extra = match &result {
+        let validation = match &result {
             Ok(img) => {
                 let mut warnings = img.warnings.clone();
                 if files.iter().any(|e| e.expected.is_none()) {
@@ -338,40 +368,27 @@ impl<P: Port> Receiver<P> {
                     eprintln!("WARNING: {w}")
                 }
                 println!("EE type={} checksum={:#06x}", img.kind, img.checksum);
-                format!(
-                    r#""ee_type": {}, "checksum": {}, "warnings": [{}]"#,
-                    img.kind,
-                    img.checksum,
-                    warnings
-                        .iter()
-                        .map(|w| quote(w))
-                        .collect::<Vec<_>>()
-                        .join(", ")
-                )
+                Validation::Valid {
+                    ee_type: img.kind,
+                    checksum: img.checksum,
+                    warnings,
+                }
             }
-            Err(e) => format!("\"error\": {}", quote(&e.to_string())),
+            Err(e) => Validation::Failed {
+                error: format!("{e:#}"),
+            },
         };
-        let manifest = format!(
-            "{{\n  \"files\": [\n{}\n  ],\n  \"total\": {}, \"retries\": {},\n  {extra}\n}}\n",
-            rows.join(",\n"),
-            self.total,
-            self.retries
-        );
-        create(&out.join("manifest.json"), manifest.as_bytes())?;
+        let manifest = Manifest {
+            files: &files,
+            total: self.total,
+            retries: self.retries,
+            validation,
+        };
+        create(
+            &out.join("manifest.json"),
+            &serde_json::to_vec_pretty(&manifest)?,
+        )?;
         result?;
         Ok(files)
     }
-}
-fn quote(s: &str) -> String {
-    let mut out = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            c if c < ' ' => out.push_str(&format!("\\u{:04x}", c as u32)),
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }

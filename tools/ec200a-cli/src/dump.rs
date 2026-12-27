@@ -1,5 +1,6 @@
 //! Immutable BETA0905 memory and ThreadX contexts. See dev_debug_toolchain §3.5.
 use crate::{Path, Result, fs, half, word};
+use anyhow::{Context, ensure};
 use std::{
     collections::{BTreeMap, HashSet},
     io::Read,
@@ -62,7 +63,7 @@ fn region(dir: &Path, index: usize) -> Result<Vec<u8>> {
     if index == 1 && path.is_none() {
         return Ok(vec![]);
     }
-    let f = fs::File::open(path.ok_or_else(|| format!("missing {name}"))?)?;
+    let f = fs::File::open(path.with_context(|| format!("missing {name}"))?)?;
     let mut data = Vec::with_capacity(size + 1);
     f.take(size as u64 + 1).read_to_end(&mut data)?;
     ensure!(data.len() == size, "{name}: expected {size} bytes");
@@ -91,7 +92,7 @@ impl Image {
         ensure!(addr.is_multiple_of(4), "unaligned {addr:#x}");
         Ok(words(
             self.read(addr, N * 4)
-                .ok_or_else(|| format!("unmapped {addr:#x}"))?,
+                .with_context(|| format!("unmapped {addr:#x}"))?,
         ))
     }
     pub fn load(dir: &Path) -> Result<Self> {
@@ -131,7 +132,7 @@ impl Image {
         let label = match img.kind {
             350 => "EE ASSERT handler",
             450 => "EE exception",
-            _ => return Err(format!("unsupported EE type {}", img.kind).into()),
+            _ => anyhow::bail!("unsupported EE type {}", img.kind),
         };
         img.fatal = String::from_utf8_lossy(cstr(&body[12..112])).into_owned();
         let regs = words::<17>(&body[112..]);

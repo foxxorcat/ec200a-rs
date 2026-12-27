@@ -129,3 +129,12 @@ pub fn fixture(dir: &Path, kind: u16) {
     }
     fs::write(dir.join(FILE), b).unwrap();
 }
+
+pub fn test_dir(prefix: &str) -> tempfile::TempDir {
+    let scratch = repo().join("tools/scratch");
+    fs::create_dir_all(&scratch).unwrap();
+    tempfile::Builder::new()
+        .prefix(prefix)
+        .tempdir_in(scratch)
+        .unwrap()
+}

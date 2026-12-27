@@ -3,9 +3,11 @@ mod plan;
 #[cfg(test)]
 mod tests;
 use crate::{
-    Args, Path, PathBuf, Result, Temp, create, env, fs, io, root, sha256,
+    Path, PathBuf, create, env, fs, io, root, scratch, sha256,
     windows::{self, Device},
 };
+use anyhow::{Context, Result, bail, ensure};
+use serialport::{ClearBuffer, SerialPort};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     os::windows::process::CommandExt,
@@ -36,32 +38,52 @@ fn stage_engine(blf: &Path, stage: &Path, engine: &Path, bundled: bool) -> Resul
     let copy = stage.join("SWDConsole.exe");
     create(&copy, &fs::read(engine)?)?;
     ensure!(
-        sha256(&fs::read(&copy)?)? == ENGINE,
+        sha256(&fs::read(&copy)?) == ENGINE,
         "Staged SWDConsole hash mismatch"
     );
     println!("Staged SWDConsole SHA256 OK: {}", copy.display());
     Ok(copy)
 }
-pub fn run(a: Args) -> Result<()> {
-    let app = a.need("--app")?;
-    ensure!(
-        matches!(
-            app,
-            "bringup" | "embassy_demo" | "os_demo" | "net_demo" | "periph_demo"
-        ),
-        "invalid app"
-    );
-    let skip = a.has("--skip-boot");
-    let ping = a.has("--ping");
-    let port = a.get("--repl-port");
-    let timeout = a.seconds("--timeout", 180)?;
-    ensure!(
-        port.is_none_or(|p| !skip && windows::valid_port(p)),
-        "invalid --repl-port or combined with --skip-boot"
-    );
-    ensure!(!ping || app != "bringup", "bringup does not support PING");
+#[derive(clap::Args)]
+pub struct Options {
+    #[arg(long, value_parser=["bringup", "embassy_demo", "os_demo", "net_demo", "periph_demo"])]
+    app: String,
+    /// Run tools/build.ps1 before checking the package.
+    #[arg(long)]
+    build: bool,
+    /// Validate and stage only. No USB enumeration, serial I/O or engine launch.
+    #[arg(long)]
+    pub(crate) dry_run: bool,
+    /// Require this MI_20 REPL port on the single detected device.
+    #[arg(long, conflicts_with = "skip_boot", value_parser = windows::parse_port, value_name = "COMx")]
+    repl_port: Option<String>,
+    /// Override the bundled SWDConsole.exe.
+    #[arg(long, value_name = "PATH")]
+    swd_console: Option<PathBuf>,
+    /// Vendor download timeout. An active burn is never killed.
+    #[arg(long, default_value_t = 180, value_parser = clap::value_parser!(u32).range(1..=86400), value_name = "SEC")]
+    pub(crate) timeout: u32,
+    /// Require a single target already in download mode.
+    #[arg(long)]
+    skip_boot: bool,
+    /// Check REPL after re-enumeration (except bringup).
+    #[arg(long)]
+    ping: bool,
+}
+
+fn cleanup(stage: tempfile::TempDir) -> Result<()> {
+    if !windows::ordinary_directory(stage.path())? {
+        bail!("staging directory replaced: {}", stage.keep().display());
+    }
+    stage.close().context("clean up flash staging directory")
+}
+
+pub fn run(a: Options) -> Result<()> {
+    let app = a.app.as_str();
+    let timeout = a.timeout;
+    ensure!(!a.ping || app != "bringup", "bringup does not support PING");
     let root = root()?;
-    if a.has("--build") {
+    if a.build {
         ensure!(
             Command::new("pwsh")
                 .current_dir(&root)
@@ -72,7 +94,7 @@ pub fn run(a: Args) -> Result<()> {
         );
     }
     let bundled = root.join("tools").join("swdconsole").join("SWDConsole.exe");
-    let engine = if let Some(path) = a.get("--swd-console") {
+    let engine = if let Some(path) = a.swd_console {
         std::path::absolute(path)?
     } else if bundled.is_file() {
         bundled.clone()
@@ -90,7 +112,7 @@ pub fn run(a: Args) -> Result<()> {
         engine.display()
     );
     let builtin = bundled.is_file() && engine.canonicalize()? == bundled.canonicalize()?;
-    let hash = sha256(&fs::read(&engine)?)?;
+    let hash = sha256(&fs::read(&engine)?);
     ensure!(
         !builtin || hash == ENGINE,
         "bundled SWDConsole hash mismatch"
@@ -99,25 +121,35 @@ pub fn run(a: Args) -> Result<()> {
         "BETA0905 FULL BLF app={app} timeout={timeout}s\nEngine: {} SHA256={hash}",
         engine.display()
     );
-    let mut stage = Temp::new(&env::temp_dir(), "ec200a-flash").or_else(|e| {
-        eprintln!("TEMP unavailable ({e}), staging in tools/scratch");
-        Temp::new(&root.join("tools").join("scratch"), "fw")
-    })?;
-    let blf = plan::stage(&root, app, &stage.0)?;
-    let exe = stage_engine(&blf, &stage.0, &engine, builtin)?;
+    let stage = tempfile::Builder::new()
+        .prefix("ec200a-flash-")
+        .tempdir()
+        .or_else(|e| {
+            eprintln!("TEMP unavailable ({e}), staging in tools/scratch");
+            scratch(&root, "fw-")
+        })?;
+    let blf = plan::stage(&root, app, stage.path()).context("checking package and erase plan")?;
+    let exe = stage_engine(&blf, stage.path(), &engine, builtin).context("preparing SWDConsole")?;
     println!(
         "Command: \"{}\" -f \"{}\" -n 1 -t {timeout}",
         exe.display(),
         blf.display()
     );
-    if a.has("--dry-run") {
-        stage.clean()?;
+    if a.dry_run {
+        cleanup(stage)?;
         println!("DRY RUN PASS app={app} (offline only)");
         return Ok(());
     }
-    download(&exe, &blf, &stage.0, timeout, skip, port)?;
-    stage.clean()?;
-    wait_repl(ping)
+    download(
+        &exe,
+        &blf,
+        stage.path(),
+        timeout,
+        a.skip_boot,
+        a.repl_port.as_deref(),
+    )?;
+    cleanup(stage)?;
+    wait_repl(a.ping)
 }
 
 #[derive(Default)]
@@ -302,7 +334,7 @@ fn download(
                 let _ = writeln!(io::stdout(), "{}", line.trim_end());
                 if progress.line(&line, skip) {
                     let mut send = || -> Result<()> {
-                        let mut file = serial.take().ok_or("no REPL")?;
+                        let mut file = serial.take().context("no REPL")?;
                         let now = Inventory::from(windows::devices()?);
                         now.target(false, Some(target))?;
                         ensure!(
@@ -357,13 +389,13 @@ fn wait_repl(ping: bool) -> Result<()> {
                 return Ok(());
             }
             let mut f = windows::serial(port, 100, false)?;
-            windows::discard_rx(&f)?;
+            f.clear(ClearBuffer::Input)?;
             ensure!(f.write(b"PING\r\n")? == 6, "short PING write");
             let start = Instant::now();
             let mut reply = Vec::new();
             let mut buf = [0; 512];
             while start.elapsed() < Duration::from_secs(5) {
-                let n = f.read(&mut buf)?;
+                let n = windows::read_serial(&mut f, &mut buf)?;
                 reply.extend_from_slice(&buf[..n]);
                 if reply
                     .split(|b| !b.is_ascii_alphanumeric() && *b != b'_')
@@ -373,8 +405,8 @@ fn wait_repl(ping: bool) -> Result<()> {
                     return Ok(());
                 }
             }
-            return Err("no PONG in 5 s".into());
+            bail!("no PONG in 5 s");
         }
     }
-    Err("no REPL in 60 s, do not automatically reflash".into())
+    bail!("no REPL in 60 s, do not automatically reflash")
 }

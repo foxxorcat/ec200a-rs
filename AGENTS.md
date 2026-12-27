@@ -111,7 +111,7 @@ tools/lzma_alone.py         raw → LZMA-alone app.bin
 tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI/防呆/heap/LZMA + 按 --app 专属断言）
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
-tools/ec200a-cli/           Windows 独立主机包，flash / ramdump / gdb，独立锁文件，零外部 crate
+tools/ec200a-cli/           Windows 独立主机包，flash / ramdump / gdb，独立依赖和锁文件
 tools/flash.ps1             保留的全包下载对照入口，-DryRun 仅预检（flash_plan.py），测试用 test_flash.ps1
 tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/dev_debug_toolchain.md
 tools/crash_gdb.py          主机离线 CRASH / 原厂 Dump 回放（回环 TCP / stdio），--ramdump 配合 --elf 一键启动 ARM GDB
@@ -145,10 +145,14 @@ dist/<App>/                 构建产物（gitignore）
 
 ## 约定
 
-* **主机 CLI** 使用 `tools/ec200a-cli/` 内的锁文件和 `.cargo/config.toml`。保持根 `workspace.exclude`，
-  固件的目标和依赖图不引入主机包。在该目录执行 `cargo test --offline --locked`，或从仓库根指定
-  `--manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple`。先准备五套 dist 和 GNU ARM GDB/readelf。
-  仅在本机有配对的 20261227 样本时加 `-- --include-ignored`。主机测试只运行模拟串口、离线回放与
+* **主机 CLI** 在 `tools/ec200a-cli/` 内使用独立的 `Cargo.toml`、`Cargo.lock` 和 `.cargo/config.toml`。
+  保持根 `workspace.exclude`，固件依赖图和目标与主机工具隔离。主机通用能力使用成熟 crate，
+  依赖变动一起提交主机锁文件。只为设备实例和进程检查启用所需 `windows-sys` 功能，串口使用 `serialport`。
+  在该目录中，若缺少缓存，先在联网环境执行 `cargo fetch --target host-tuple --locked`。从仓库根运行
+  主机 Cargo 构建和测试时显式传 `--manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple`。
+  先准备五套 dist 和 GNU ARM GDB/readelf。在主机包目录运行 `cargo fmt --check`、
+  `cargo clippy --all-targets --offline --locked -- -D warnings` 和 `cargo test --offline --locked`。
+  有配对的 20261227 样本时加 `-- --include-ignored`。主机测试只运行模拟串口、离线回放与
   `flash --dry-run`，不枚举或打开设备。临时文件放独占目录，构建缓存 `tools/ec200a-cli/target/` 忽略。
   Rust CLI 完成真机实刷验收前保留 PowerShell / Python 对照实现及其测试。操作边界见[工具链 §1](docs/dev_debug_toolchain.md)。
 * **固件工具链 / edition** 使用 Rust **edition 2024**（workspace `resolver = "3"`，需 rustc ≥ 1.85，本机 1.97.1）。

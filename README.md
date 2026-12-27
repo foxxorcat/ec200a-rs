@@ -108,7 +108,9 @@ pwsh -File tools/build.ps1 -App bringup        # 或 embassy_demo / os_demo / ne
 
 ## 主机预检与离线调试
 
-Windows 10/11 上使用独立的 [ec200a-cli](tools/ec200a-cli/)。主机包使用自己的 `Cargo.lock`，零外部 crate。固件工作区继续使用 `armv7r-none-eabi`。从仓库根执行下例，`--target host-tuple` 让 Cargo 选择本机 Windows 目标。进入 `tools/ec200a-cli/` 后也可直接运行 `cargo build --release --offline --locked`。
+Windows 10/11 上使用独立的 [ec200a-cli](tools/ec200a-cli/)。主机依赖由 [CLI 的 Cargo.lock](tools/ec200a-cli/Cargo.lock) 单独锁定。`clap` 生成命令帮助，`zip`、`crc32fast`、`sha2` 校验刷机包，`serde` 和 `serde_json` 写 Dump 清单，`serialport`、`windows-sys`、`tempfile` 和 `anyhow` 负责串口、Windows 检查、临时目录和错误上下文。根工作区通过 `workspace.exclude` 隔离主机包，固件继续使用 `armv7r-none-eabi`。
+
+首次在缺少缓存的 Windows 主机上构建时，可先在联网环境运行 `cargo fetch --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --locked`。缓存齐备后，从仓库根执行以下离线命令。进入 `tools/ec200a-cli/` 后，该目录的 Cargo 配置会选择主机目标，可直接运行 `cargo build --release --offline --locked`。
 
 ```powershell
 cargo build --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --release --offline --locked

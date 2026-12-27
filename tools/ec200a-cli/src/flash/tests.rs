@@ -89,8 +89,8 @@ fn vendor_log_and_single_edge() {
 }
 #[test]
 fn probe_and_copy() {
-    let tmp = Temp::new(&root().unwrap().join("tools/scratch"), "stage").unwrap();
-    let folder = &tmp.0;
+    let tmp = crate::common::test_dir("stage");
+    let folder = tmp.path();
     let probe = folder.join(PROBE);
     let blf = folder.join("synthetic.blf");
     let engine = folder.join("fixture.exe");

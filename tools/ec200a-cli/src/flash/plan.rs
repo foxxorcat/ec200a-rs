@@ -1,6 +1,11 @@
 //! Verify the exact bytes that will be staged, before any device enumeration.
-use crate::{Path, PathBuf, Result, create, fs, sha256, word, zip};
-use std::collections::BTreeMap;
+use crate::{Path, PathBuf, create, fs, safe_name, sha256, word};
+use anyhow::{Context, Result, ensure};
+use std::{
+    collections::{BTreeMap, HashSet},
+    io::{Cursor, Read},
+};
+use zip::{CompressionMethod, ZipArchive};
 const TOP: &str = "QPY_OCPU_BETA0002_EC200A_CNHA_FW";
 const PREFIX: &str = "EC200ACNHAR01A01M16_OCPU_QPY_BETA0905";
 const REFERENCE: &str = "98e13a8feb52ff34896277ff57b6d9cafad404cd3b3561faa56a68645961b4a0";
@@ -15,11 +20,11 @@ fn xor32(bytes: &[u8]) -> u32 {
 }
 fn verify_fbf(mut expected: Vec<u8>, fbf: &[u8], app: &[u8]) -> Result<()> {
     ensure!(
-        expected.len() == 9534100 && sha256(&expected)? == FBF,
+        expected.len() == 9534100 && sha256(&expected) == FBF,
         "invalid vendor FBF"
     );
     ensure!(
-        (14..=WINDOW).contains(&app.len()) && sha256(app)? != APP_ORIG,
+        (14..=WINDOW).contains(&app.len()) && sha256(app) != APP_ORIG,
         "invalid or roundtrip APP"
     );
     // Build an independent comparison image only. Never write a generated descriptor to disk.
@@ -37,7 +42,7 @@ fn images(dist: &Path, app: &str) -> Result<[Vec<u8>; 3]> {
     let text = fs::read_to_string(dist.join("SHA256SUMS.txt"))?;
     let mut hashes = BTreeMap::new();
     for line in text.lines() {
-        let (hash, name) = line.split_once("  ").ok_or("bad SHA256SUMS")?;
+        let (hash, name) = line.split_once("  ").context("bad SHA256SUMS")?;
         ensure!(
             hash.len() == 64
                 && hash.bytes().all(|b| b.is_ascii_hexdigit())
@@ -48,7 +53,7 @@ fn images(dist: &Path, app: &str) -> Result<[Vec<u8>; 3]> {
     }
     let load = |name: String| -> Result<Vec<u8>> {
         let bytes = fs::read(dist.join(&name))?;
-        let hash = sha256(&bytes)?;
+        let hash = sha256(&bytes);
         ensure!(
             hashes.get(name.as_str()) == Some(&hash),
             "missing or mismatched SHA-256: {name}"
@@ -76,54 +81,124 @@ fn images(dist: &Path, app: &str) -> Result<[Vec<u8>; 3]> {
         load("app.bin".into())?,
     ])
 }
+type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
+
+// Only the two BETA0905 archive layouts are admissible. zip checks the
+// local/central headers and overlaps. Also require contiguous, ordered entries.
+fn archive(bytes: &[u8]) -> Result<Archive<'_>> {
+    ensure!(
+        (22..=64 << 20).contains(&bytes.len()),
+        "unexpected ZIP size"
+    );
+    // The factory footer is single-disk ZIP32 with no comment or trailing data.
+    let footer = &bytes[bytes.len() - 22..];
+    ensure!(
+        footer.starts_with(b"PK\x05\x06\0\0\0\0") && crate::half(footer, 10) <= 64,
+        "unexpected ZIP footer"
+    );
+    let mut zip = ZipArchive::new(Cursor::new(bytes))?;
+    ensure!(
+        zip.len() <= 64
+            && zip.offset() == 0
+            && zip.comment().is_empty()
+            && zip.raw_zip64_extensible_data_sector().is_none()
+            && zip.decompressed_size().is_some_and(|n| n <= 48 << 20),
+        "unexpected ZIP directory"
+    );
+    zip.validate_header_consistency()?;
+    let mut names = HashSet::new();
+    let mut next = 0;
+    for i in 0..zip.len() {
+        let file = zip.by_index_raw(i)?;
+        let name = std::str::from_utf8(file.name_raw())?;
+        ensure!(
+            file.enclosed_name().is_some()
+                && !file.is_symlink()
+                && name
+                    .strip_suffix('/')
+                    .unwrap_or(name)
+                    .split('/')
+                    .all(safe_name)
+                && names.insert(name.to_ascii_lowercase()),
+            "unsafe or duplicate ZIP path"
+        );
+        ensure!(
+            file.header_start() == next
+                && file.flags() == 0.into()
+                && file.size() <= 16 << 20
+                && matches!(
+                    file.compression(),
+                    CompressionMethod::Stored | CompressionMethod::Deflated
+                ),
+            "unsupported ZIP entry: {name}"
+        );
+        next = file
+            .data_start()
+            .context("missing ZIP data")?
+            .checked_add(file.compressed_size())
+            .context("ZIP offset overflow")?;
+    }
+    ensure!(next == zip.central_directory_start(), "ZIP gap or overlap");
+    Ok(zip)
+}
+fn member(zip: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
+    let file = zip.by_name(name)?;
+    let (size, crc) = (file.size(), file.crc32());
+    let mut data = Vec::with_capacity(size as usize);
+    file.take(size + 1)
+        .read_to_end(&mut data)
+        .with_context(|| format!("decoding {name}"))?;
+    ensure!(
+        data.len() as u64 == size && crc32fast::hash(&data) == crc,
+        "bad size or CRC32: {name}"
+    );
+    Ok(data)
+}
+
 pub(super) fn stage(root: &Path, app: &str, out: &Path) -> Result<PathBuf> {
     ensure!(fs::read_dir(out)?.next().is_none(), "stage must be empty");
     let [package, fbf, app_bin] =
-        images(&root.join("dist").join(app), app).map_err(|e| format!("dist/{app}: {e}"))?;
+        images(&root.join("dist").join(app), app).with_context(|| format!("dist/{app}"))?;
     let vendor = fs::read(root.join(format!("vendor/{TOP}.zip")))?;
-    ensure!(sha256(&vendor)? == REFERENCE, "wrong BETA0002 vendor ZIP");
+    ensure!(sha256(&vendor) == REFERENCE, "wrong BETA0002 vendor ZIP");
     let excluded = format!("{TOP}/{TOP}.bin");
-    let reference: Vec<_> = zip::entries(&vendor)?
-        .into_iter()
-        .filter(|e| e.name != excluded)
+    let mut reference = archive(&vendor).context("vendor ZIP")?;
+    let mut files = archive(&package).context("application ZIP")?;
+    let names: Vec<_> = reference
+        .file_names_raw()
+        .filter(|&n| n != excluded.as_bytes())
+        .map(<[u8]>::to_vec)
         .collect();
-    let files = zip::entries(&package)?;
-    ensure!(
-        files
-            .iter()
-            .map(|e| e.name)
-            .eq(reference.iter().map(|e| e.name)),
-        "unexpected ZIP layout"
-    );
+    ensure!(files.file_names_raw().eq(&names), "unexpected ZIP layout");
     let inner = format!("{TOP}/{TOP}/");
     let mut blf = None;
-    for (item, original) in files.iter().zip(reference) {
-        let name = item.name;
-        let bytes = item.decode()?;
+    for raw in &names {
+        let name = std::str::from_utf8(raw)?;
+        let bytes = member(&mut files, name)?;
         if name == format!("{inner}{PREFIX}_fbf.bin") {
-            verify_fbf(original.decode()?, &fbf, &app_bin)?;
+            verify_fbf(member(&mut reference, name)?, &fbf, &app_bin)?;
             ensure!(bytes == fbf, "ZIP FBF mismatch");
         } else if name == format!("{inner}app.bin") {
             ensure!(bytes == app_bin, "ZIP APP mismatch");
         } else {
-            ensure!(bytes == original.decode()?, "vendor image differs: {name}");
+            ensure!(
+                bytes == member(&mut reference, name)?,
+                "vendor image differs: {name}"
+            );
         }
         if name.ends_with('/') {
             continue;
         }
         // Construct native paths exclusively from the authenticated reference.
-        let path = original
-            .name
-            .split('/')
-            .fold(out.to_owned(), |p, s| p.join(s));
+        let path = out.join(name.split('/').collect::<PathBuf>());
         fs::create_dir_all(path.parent().unwrap())?;
         create(&path, &bytes)?;
         if name.ends_with(".blf") {
-            ensure!(blf.is_none() && sha256(&bytes)? == BLF, "unexpected BLF");
+            ensure!(blf.is_none() && sha256(&bytes) == BLF, "unexpected BLF");
             blf = Some(path)
         }
     }
-    let path = blf.ok_or("missing BLF")?;
+    let path = blf.context("missing BLF")?;
     describe(&path, &fbf)?;
     Ok(path)
 }
@@ -136,7 +211,7 @@ fn number(s: &str) -> Result<u32> {
 }
 fn describe(blf: &Path, fbf: &[u8]) -> Result<()> {
     let text = fs::read_to_string(blf)?;
-    ensure!(sha256(text.as_bytes())? == BLF, "staged BLF changed");
+    ensure!(sha256(text.as_bytes()) == BLF, "staged BLF changed");
     let fields: BTreeMap<_, _> = text
         .lines()
         .filter_map(|l| l.split_once('='))
@@ -147,7 +222,7 @@ fn describe(blf: &Path, fbf: &[u8]) -> Result<()> {
         let d = &fbf[TABLE + i * 0x34..];
         let off = 0x1a6a0 + word(d, 20) as usize * 4096;
         let len = word(d, 24) as usize;
-        let data = fbf.get(off..off + len).ok_or("FBF range")?;
+        let data = fbf.get(off..off + len).context("FBF range")?;
         ensure!(
             xor32(data) == word(d, 48)
                 && descriptors
@@ -208,13 +283,63 @@ fn describe(blf: &Path, fbf: &[u8]) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{Temp, common::repo};
+    use crate::common::{repo, test_dir};
+
+    fn package(names: &[&str], method: CompressionMethod) -> Vec<u8> {
+        use std::io::Write;
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default().compression_method(method);
+        for &name in names {
+            writer.start_file(name, options).unwrap();
+            writer.write_all(b"fixture").unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn bounded_zip_members() {
+        assert!(archive(&[0; 22]).is_err());
+        for method in [CompressionMethod::Stored, CompressionMethod::Deflated] {
+            let mut z = package(&["app.bin"], method);
+            let mut a = archive(&z).unwrap();
+            assert_eq!(member(&mut a, "app.bin").unwrap(), b"fixture");
+            let off = a.by_index_raw(0).unwrap().data_start().unwrap() as usize;
+            z[off] ^= 0xff;
+            assert!(member(&mut archive(&z).unwrap(), "app.bin").is_err());
+            assert!(archive(&z[..z.len() - 1]).is_err());
+            z.push(0);
+            assert!(archive(&z).is_err());
+        }
+    }
+    #[test]
+    fn reject_untrusted_entries() {
+        let z = package(&["app.bin", "APP.BIN"], CompressionMethod::Stored);
+        assert!(archive(&z).is_err());
+        // Rewrite both names in a valid archive to create duplicate entries.
+        let mut z = package(&["app.bin", "dup.bin"], CompressionMethod::Stored);
+        while let Some(i) = z.windows(7).position(|w| w == b"dup.bin") {
+            z[i..i + 3].copy_from_slice(b"app");
+        }
+        assert!(archive(&z).is_err());
+        let z = package(&["dir/app.bin"], CompressionMethod::Stored);
+        let cd = archive(&z).unwrap().central_directory_start() as usize;
+        let mut bad = z.clone();
+        bad[30] = b'!';
+        assert!(archive(&bad).is_err());
+        let mut bad = z.clone();
+        bad[cd + 8] = 1;
+        assert!(archive(&bad).is_err());
+        let mut bad = z;
+        bad[30..33].copy_from_slice(b"../");
+        bad[cd + 46..cd + 49].copy_from_slice(b"../");
+        assert!(archive(&bad).is_err());
+    }
 
     #[test]
     fn authenticated_images_only() {
         // Copy only text and synthetic payloads. Keep dist untouched.
-        let tmp = Temp::new(&repo().join("tools/scratch"), "hash").unwrap();
-        let dir = &tmp.0;
+        let tmp = test_dir("hash");
+        let dir = tmp.path();
         for name in ["check.txt", "verify.txt", "verify_orig_roundtrip.txt"] {
             create(
                 &dir.join(name),
@@ -227,7 +352,7 @@ mod tests {
             format!("{PREFIX}_net_demo_fbf.bin"),
             "app.bin".into(),
         ];
-        let hash = sha256(b"fixture").unwrap();
+        let hash = sha256(b"fixture");
         let mut lines = String::new();
         for n in &names {
             create(&dir.join(n), b"fixture").unwrap();
@@ -256,17 +381,11 @@ mod tests {
     #[test]
     fn altered_descriptor_and_original_app_rejected() {
         let vendor = fs::read(repo().join(format!("vendor/{TOP}.zip"))).unwrap();
-        let reference = zip::entries(&vendor).unwrap();
-        let original = |suffix: &str| {
-            reference
-                .iter()
-                .find(|e| e.name.ends_with(suffix))
-                .unwrap()
-                .decode()
-                .unwrap()
-        };
-        let base = original("_fbf.bin");
-        assert!(verify_fbf(base.clone(), &base, &original("/app.bin")).is_err());
+        let mut reference = archive(&vendor).unwrap();
+        let mut original =
+            |suffix: &str| member(&mut reference, &format!("{TOP}/{TOP}/{suffix}")).unwrap();
+        let base = original(&format!("{PREFIX}_fbf.bin"));
+        assert!(verify_fbf(base.clone(), &base, &original("app.bin")).is_err());
         let [_, mut fbf, app] = images(&repo().join("dist/net_demo"), "net_demo").unwrap();
         fbf[TABLE + 4] ^= 1;
         assert!(verify_fbf(base, &fbf, &app).is_err());

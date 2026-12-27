@@ -1,8 +1,6 @@
 use super::*;
-use crate::{
-    Temp,
-    common::{fixture, repo},
-};
+use crate::common::{fixture, test_dir};
+use serde_json::{Value, json};
 use std::collections::VecDeque;
 fn block(n: u8, data: &[u8]) -> Vec<u8> {
     let mut b = vec![
@@ -63,7 +61,10 @@ struct Sender {
 impl Read for Sender {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = buf.len().min(171);
-        self.pending.read(&mut buf[..n])
+        match self.pending.read(&mut buf[..n])? {
+            0 => Err(io::ErrorKind::TimedOut.into()),
+            n => Ok(n),
+        }
     }
 }
 impl Write for Sender {
@@ -102,51 +103,54 @@ fn sender(script: Vec<(u8, Vec<u8>)>) -> Sender {
 fn rx(script: Vec<(u8, Vec<u8>)>) -> Receiver<Sender> {
     Receiver::new(sender(script), 4).unwrap()
 }
-fn temp() -> Temp {
-    Temp::new(&repo().join("tools/scratch"), "ymodem").unwrap()
+fn temp() -> tempfile::TempDir {
+    test_dir("ymodem")
+}
+fn report(out: &Path) -> Value {
+    serde_json::from_slice(&fs::read(out.join("manifest.json")).unwrap()).unwrap()
 }
 #[test]
 fn full_batch() {
     let tmp = temp();
-    let out = tmp.0.join("out");
-    fixture(&tmp.0, 350);
-    let mut r = Receiver::new(sender(batch(&tmp.0)), 3).unwrap();
+    let out = tmp.path().join("out");
+    fixture(tmp.path(), 350);
+    let mut r = Receiver::new(sender(batch(tmp.path())), 3).unwrap();
     let files = r.receive(&out).unwrap();
     assert_eq!(r.port.timeout, 3000);
     assert!(r.port.script.is_empty());
     assert_eq!((r.total, r.retries), (33587976, 0));
-    let report = fs::read_to_string(out.join("manifest.json")).unwrap();
-    let rows = [0,2,1].map(|i| {
-        let (file,n)=CORE[i];
-        let hash=sha256(&fs::read(tmp.0.join(file)).unwrap()).unwrap();
-        let payload=n.next_multiple_of(128);
-        format!(r#"    {{"source": "{file}", "file": "{file}", "declared": {n}, "expected": {n}, "payload": {payload}, "saved": {n}, "sha256": "{hash}"}}"#)
+    let rows = [0, 2, 1].map(|i| {
+        let (file, n) = CORE[i];
+        let hash = sha256(&fs::read(tmp.path().join(file)).unwrap());
+        json!({"source": file, "file": file, "declared": n, "expected": n,
+            "payload": n.next_multiple_of(128), "saved": n, "sha256": hash})
     });
     let sum = Image::load(&out).unwrap().checksum;
-    let expected = format!(
-        "{{\n  \"files\": [\n{}\n  ],\n  \"total\": 33587976, \"retries\": 0,\n  \"ee_type\": 350, \"checksum\": {sum}, \"warnings\": []\n}}\n",
-        rows.join(",\n")
+    assert_eq!(
+        report(&out),
+        json!({"files": rows, "total":33587976, "retries":0,
+        "ee_type":350, "checksum":sum, "warnings":[]})
     );
-    assert_eq!(report, expected);
-    assert!(report.contains("\"warnings\": []"));
-    assert!(report.contains("\"total\": 33587976"));
     assert!(
         Image::load(&out).unwrap().tasks[0]
             .label
             .ends_with("ASSERT handler")
     );
     for e in files {
-        assert!(report.contains(&sha256(&fs::read(tmp.0.join(&e.file)).unwrap()).unwrap()));
+        assert_eq!(
+            e.sha256,
+            sha256(&fs::read(tmp.path().join(&e.file)).unwrap())
+        );
         assert_eq!(e.declared, e.saved)
     }
 }
 #[test]
 fn bad_ee_after_transfer() {
     let tmp = temp();
-    let out = tmp.0.join("out");
-    fixture(&tmp.0, 450);
-    fs::write(tmp.0.join(CORE[2].0), [0; 780]).unwrap();
-    let mut r = rx(batch(&tmp.0));
+    let out = tmp.path().join("out");
+    fixture(tmp.path(), 450);
+    fs::write(tmp.path().join(CORE[2].0), [0; 780]).unwrap();
+    let mut r = rx(batch(tmp.path()));
     assert!(
         r.receive(&out)
             .err()
@@ -155,11 +159,10 @@ fn bad_ee_after_transfer() {
             .contains("checksum")
     );
     assert!(r.port.script.is_empty());
-    assert!(
-        fs::read_to_string(out.join("manifest.json"))
-            .unwrap()
-            .contains("checksum")
-    );
+    let doc = report(&out);
+    assert!(doc["error"].as_str().unwrap().contains("checksum"));
+    assert_eq!(doc["files"].as_array().unwrap().len(), 3);
+    assert!(doc.get("ee_type").is_none());
 }
 #[test]
 fn timeout_at_646() {
@@ -174,11 +177,11 @@ fn timeout_at_646() {
     }
     v.extend([(ACK, vec![4]), (ACK, vec![]), (NAK, end()), (ACK, vec![])]);
     let mut r = rx(v);
-    let files = r.batch(&tmp.0).unwrap();
+    let files = r.batch(tmp.path()).unwrap();
     assert_eq!(r.port.timeout, 4000);
     assert!(r.port.script.is_empty());
     assert_eq!((r.retries, files[0].saved), (4, 647 * 1024));
-    let b = fs::read(tmp.0.join("stall.bin")).unwrap();
+    let b = fs::read(tmp.path().join("stall.bin")).unwrap();
     assert_eq!(&b[645 * 1024..], &[[0x86; 1024], [0x87; 1024]].concat());
     assert!(Receiver::new(sender(vec![]), 0).is_err());
 }
@@ -216,15 +219,17 @@ fn handshake() {
         (ACK, end()),
         (ACK, vec![]),
     ]);
-    let files = r.batch(&tmp.0).unwrap();
+    let files = r.batch(tmp.path()).unwrap();
     assert!(r.port.script.is_empty());
     assert_eq!((files.len(), r.retries), (3, 6));
     assert!(files[2].expected.is_none());
+    let rti = serde_json::to_value(&files[2]).unwrap();
+    assert_eq!(rti.get("expected"), Some(&Value::Null));
     for f in ["com_errlog.bin", "com_errlog.2.bin"] {
-        assert_eq!(fs::read(tmp.0.join(f)).unwrap(), b"X\x1a")
+        assert_eq!(fs::read(tmp.path().join(f)).unwrap(), b"X\x1a")
     }
     assert_eq!(
-        fs::read(tmp.0.join("com_rti.bin")).unwrap(),
+        fs::read(tmp.path().join("com_rti.bin")).unwrap(),
         [data, raw].concat()
     );
 }
@@ -242,7 +247,7 @@ fn callback_and_retransmit() {
     v.extend(chunks(&vec![0; 0x100000]));
     v.extend([(ACK, end()), (ACK, vec![])]);
     let mut r = rx(v);
-    let files = r.batch(&tmp.0).unwrap();
+    let files = r.batch(tmp.path()).unwrap();
     assert_eq!(
         (files[0].declared, files[0].saved, r.retries),
         (0xa00000, 0x1008, 2)
@@ -250,7 +255,7 @@ fn callback_and_retransmit() {
     assert_eq!(files[1].saved, 0x100000);
     assert!(r.port.script.is_empty());
     assert_eq!(
-        fs::read(tmp.0.join("com_IPCDump.bin")).unwrap(),
+        fs::read(tmp.path().join("com_IPCDump.bin")).unwrap(),
         vec![0; 0x1008]
     );
 }
@@ -265,7 +270,7 @@ fn rejects() {
         assert!(header(format!("ok.bin\0{size}\0").as_bytes()).is_err())
     }
     let tmp = temp();
-    let dir = &tmp.0;
+    let dir = tmp.path();
     let check = |script, why: &str| {
         assert!(
             rx(script)
@@ -318,4 +323,19 @@ fn port_filter() {
     ports.push(dev(99, 6000));
     assert!(select(&ports, None).is_err());
     assert_eq!(select(&ports, Some("com99")).unwrap().unwrap(), "COM99");
+}
+#[test]
+fn disconnect_is_not_a_timeout() {
+    struct Disconnect;
+    impl Read for Disconnect {
+        fn read(&mut self, _: &mut [u8]) -> io::Result<usize> {
+            Err(io::ErrorKind::BrokenPipe.into())
+        }
+    }
+    assert_eq!(
+        windows::read_serial(&mut Disconnect, &mut [0])
+            .unwrap_err()
+            .kind(),
+        io::ErrorKind::BrokenPipe
+    );
 }

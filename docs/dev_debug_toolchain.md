@@ -20,7 +20,17 @@
 
 [核] [独立 Cargo 包](../tools/ec200a-cli/) 从 `d0cdb64` 迁入三条主机路径。`workspace.exclude` 隔离固件的八个包，根工作区继续使用 `armv7r-none-eabi`。主机包自带锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从仓库根执行时需显式传 `--target host-tuple`，因为 Cargo 按当前目录向上查找配置。主机测试和缓存只进已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。
 
-[核] 本机使用 Rust/Cargo 1.97.1 和 `x86_64-pc-windows-gnu`。检查了 `CARGO_HOME` 缓存，已有 `miniz_oxide`、`sha2`、`windows-sys` 等可选依赖。最终 `cargo tree --offline --locked` 只有本包。SHA-256 由 Windows BCrypt 实现，ZIP 解码、YModem、ThreadX、RSP 和 CFI 都使用 Rust 标准库。设备枚举、串口和进程检查的 FFI 集中在 [windows.rs](../tools/ec200a-cli/src/windows.rs)。本机 release EXE 的 PE 导入只见 Windows 系统与 UCRT 组件。`flash --build` 沿用固件的 PowerShell、Python 与 LLVM 工具链。实际下载仍调用仓库 SWDConsole，交互回放调用 GNU ARM GDB。
+[核] Windows 主机使用 Rust/Cargo 1.97.1 和 `x86_64-pc-windows-gnu`。以下版本取自[独立锁文件](../tools/ec200a-cli/Cargo.lock)，在本机用已有的 crates.io 缓存和 `--offline --locked` 构建。`flash --build` 沿用固件的 PowerShell、Python 与 LLVM 工具链。实际下载调用仓库 SWDConsole，交互回放调用 GNU ARM GDB。
+
+| 直接依赖 | 主机端职责 |
+|---|---|
+| `clap` 4.6.10、`anyhow` 1.0.105 | derive 生成命令帮助，检查参数范围和互斥关系，保留 GDB 可重复的 `-ex` 写法和失败上下文 |
+| `zip` 9.9.0、`crc32fast` 1.5.6、`sha2` 0.11.2 | Store 和 Deflate 读取，成员 CRC32 与包、引擎、镜像和 CFI 指纹的 SHA-256。`zip` 关闭默认功能，仅选 `deflate-flate2-zlib-rs` |
+| `serde` 1.0.229、`serde_json` 1.0.154 | 由文件记录和校验结果序列化 `manifest.json`。保留成功与失败字段及 RTI 的 `expected: null` |
+| `serialport` 4.10.1、`windows-sys` 0.52.0 | 前者负责串口和超时。后者在 [windows.rs](../tools/ec200a-cli/src/windows.rs) 中供 SetupAPI 实例筛选和 Toolhelp 进程冲突检查使用，与 `serialport` 共享该版绑定 |
+| `tempfile` 3.27.0 | 创建独占刷机暂存目录、GDB 临时命令文件与 CFI 所在目录以及测试目录 |
+
+首次在没有缓存的主机上准备离线环境时，在可联网的 Windows 主机从仓库根执行 `cargo fetch --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --locked`。随后可在包目录用 `cargo tree --depth 1 --offline --locked` 查看实际版本。
 
 **离线使用。** 在仓库根运行以下命令。`--dry-run` 会在设备枚举和启动厂商引擎之前退出。第三行使用已构建包，加 `--build` 可先按 §1.3 重建。
 
@@ -33,13 +43,13 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 
 | 子命令与对照实现 | [核] 实现范围 | 仍需实机验证的部分 |
 |---|---|---|
-| [flash](../tools/ec200a-cli/src/flash.rs) 对应 `flash.ps1` 和 `flash_plan.py` | [计划解析](../tools/ec200a-cli/src/flash/plan.rs) 与 [ZIP32 解码](../tools/ec200a-cli/src/zip.rs) 核对构建报告、三份摘要、原厂文件、APP 填充、13 项校验字及擦除区。准备独占探针和引擎副本 | [未] Rust 的真实驱动枚举、单次切换、实际擦写、重枚举和 `--ping`。§1.4.4 是迁移前的隔离准备试验 |
-| [ramdump](../tools/ec200a-cli/src/ymodem.rs) 对应 `pull_ramdump.py` | 仅收 `2C7C:6000`，用 §4.3.4 的单字节握手、CRC16、重复帧处理和特殊长度。空终帧 ACK 后回读文件计算摘要，校验 EE 并写 `manifest.json` | [未] 新 Win32 串口接收。§4.3.4 的 21 个文件由 Python 采集 |
+| [flash](../tools/ec200a-cli/src/flash.rs) 对应 `flash.ps1` 和 `flash_plan.py` | [计划解析](../tools/ec200a-cli/src/flash/plan.rs) 使用 `zip` 读取成员，核对构建报告、三份摘要、原厂文件、APP 填充、13 项校验字及擦除区。准备独占探针和引擎副本 | [未] Rust 的真实驱动枚举、单次切换、实际擦写、重枚举和 `--ping`。§1.4.4 是迁移前的隔离准备试验 |
+| [ramdump](../tools/ec200a-cli/src/ymodem.rs) 对应 `pull_ramdump.py` | 仅收 `2C7C:6000`，用 §4.3.4 的单字节握手、CRC16、重复帧处理和特殊长度。空终帧 ACK 后回读文件计算摘要，校验 EE 并写 `manifest.json` | [未] `serialport` 真机收包。§4.3.4 的 21 个文件由 Python 采集 |
 | [gdb](../tools/ec200a-cli/src/gdb.rs) 对应 `crash_gdb.py`、`ramdump.py`、`oslo_cfi.py` | [只读 RSP](../tools/ec200a-cli/src/rsp.rs)、[EE/ThreadX](../tools/ec200a-cli/src/dump.rs) 与 [CFI](../tools/ec200a-cli/src/cfi.rs) 在本机真实样本上完成回放 | 纯离线。仅对 §3.5.2 中七处指令提供额外展开规则 |
 
 **下载边界。** `flash --app <name>` 可加 `--build`、`--dry-run`、`--repl-port COMx`、`--swd-console <path>`、`--timeout <秒>`（默认 180）、`--skip-boot` 或 `--ping`。工作目录优先用系统临时目录。本次本机 Rust 进程创建该目录收到 Win32 错误 5，回退到 `tools/scratch/fw-*/` 后五包全部预检通过，探针和引擎副本均已清理。该错误发生在创建临时目录时，本轮未启动厂商程序，不能据此推断 §1.4 的旧探针报错。外部引擎覆盖路径按 §1.3 保留同目录依赖。
 
-[核] Rust 预检固定 `vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip` 的完整 SHA-256 为 `98e13a8feb52ff34896277ff57b6d9cafad404cd3b3561faa56a68645961b4a0`。只接受当前形状的 ZIP32 Store/Deflate，核对本地头和目录、顺序、边界、CRC32 与成员内容。重新压缩的原厂参考包也会被拒绝。仅依据原厂成员名创建普通文件，原厂 BLF、FBF 和擦写参数不落地修改。
+[核] Rust 预检固定 `vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip` 的完整 SHA-256 为 `98e13a8feb52ff34896277ff57b6d9cafad404cd3b3561faa56a68645961b4a0`。仅接受当前布局的 ZIP32 Store/Deflate。压缩包上限 64 MiB、最多 64 项、单项解压上限 16 MiB、总解压上限 48 MiB。`validate_header_consistency` 检查本地头与中央目录及重叠。另核对连续偏移、路径、重复项（含大小写别名）、顺序、实际长度、CRC32 和成员内容。重新压缩的原厂参考包也会被拒绝。仅依据原厂成员名创建普通文件，原厂 BLF、FBF 和擦写参数不落地修改。
 
 [核] 去掉 `--dry-run` 会运行下载路径。普通模式要求唯一正常父设备和唯一 MI_20，且无下载或 Dump 候选。`--skip-boot` 要求唯一已识别的 Quectel 下载口，与 `--repl-port` 互斥。普通模式仅在厂商初始化及等待标记均出现、首次失败尚未发生、父设备和串口复核一致、进程存活且未超过 `min(15, timeout)` 秒时尝试写一次切换命令。短写不重试，发生错误后继续排空输出并等引擎退出。成功要求退出码 0、下载完成标记且无失败日志。`bringup` 不接受 `--ping`。详见 §1.3 的全包风险。保留对照脚本及测试，待 Rust CLI 真机实刷验收后再评估清理。
 
@@ -50,13 +60,13 @@ Push-Location tools/ec200a-cli
 cargo fmt --check
 cargo clippy --all-targets --offline --locked -- -D warnings
 cargo test --offline --locked
-cargo test --offline --locked --test offline real_net_demo -- --ignored
+cargo test --offline --locked -- --include-ignored
 Pop-Location
 ```
 
-[核] 本次用 `flash --app <name> --build --dry-run` 分别构建并预检五个应用。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `33 / 42 / 36 / 45 / 41`，各含 `IRQ1`。每包 23 项 ZIP 检查、22 项原包回环通过。根包 `cargo check --all-targets --offline --locked` 和 `cargo test --offline --locked` 通过，根锁文件未变。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。
+[核] 本次用 `flash --app <name> --build --dry-run` 分别构建并预检五个应用。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `33 / 42 / 36 / 45 / 41`，各含 `IRQ1`。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --offline --locked`、`cargo check --all-targets --offline --locked` 和 `cargo test --offline --locked` 通过，根锁文件未变。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。
 
-[核] Rust 主机回归包含 24 个单元测试和 5 个进程级测试（含私有样本）。覆盖 14 组设备清单和额外 ID、厂商超时退出 0、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
+[核] Rust 主机回归包含 25 个单元测试和 6 个进程级测试（含私有样本）。测试覆盖临时目录不可用时的回退与清理、超时与断线的区别、14 组设备清单和额外 ID、厂商超时退出 0、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
 
 ### 1.1 本机引擎和实际参数
 
@@ -753,7 +763,7 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 
 [核] `0x0676C9F8 → 0x0676CAAC` 对回调输出统一填写 **`0xA00000` 占位长度**。`0x06850F70 / 0x06851FA0` 经 `0x067E725C` 包装打开的 `com_IPCDump.bin` 和 `com_GBDump.bin` 分别单次写 `0x1008 / 0x100000` B。`0x0676301C` 的 `com_rti.bin` 多次调用 `0x0676C96E → 0x067D7DB8`。`0x067D7E36..38` 在每次调用的最后一块直接返回，下一片可复用同一序号，各片还有独立填充。RTI 不能按 10 MiB 截取或仅按同号去重。
 
-**主机接收。** [Rust 接收器](../tools/ec200a-cli/src/ymodem.rs) 使用 Win32 同步串口，115200、8N1、无流控。可加 `--port COMx`。以下示例仅用于获准的实际采集，会向 Dump 设备发送协议控制字节。使用新的私有目录或空目录，不能复用已有采集目录。对照 [pull_ramdump.py](../tools/pull_ramdump.py) 使用相同参数，依赖 pyserial。
+**主机接收。** [Rust 接收器](../tools/ec200a-cli/src/ymodem.rs) 使用 `serialport` 独占打开 Windows 串口，115200、8N1、无流控。仅 Dump 口拉高 DTR/RTS。`TimedOut` 交给协议按首包或帧内超时处理，其他读错误直接返回并保留现场。可加 `--port COMx`。以下示例仅用于获准的实际采集，会向 Dump 设备发送协议控制字节。使用新的私有目录或空目录，不能复用已有采集目录。对照 [pull_ramdump.py](../tools/pull_ramdump.py) 使用相同参数，依赖 pyserial。
 
 ```powershell
 & $cli ramdump --wait 60 --timeout 15 --block-timeout 4 --out tools/scratch/capture
@@ -876,7 +886,7 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 
 | 优先级 | 交付范围 | 验收条件与停止条件 |
 |---|---|---|
-| P0 已交付 | Rust CLI 离线预检、模拟接收和只读回放 | 24 个单元测试、5 个集成测试通过，包含留存的私有样本。实际设备操作仍待授权验证。见 §1、§3.5 |
+| P0 已交付 | Rust CLI 离线预检、模拟接收和只读回放 | 25 个单元测试、6 个集成测试通过，包含留存的私有样本。实际设备操作仍待授权验证。见 §1、§3.5 |
 | P0 已交付 | 原厂批接收器和离线多线程导入器 | 7 项内存串口、8 项合成镜像与 GDB、5 项既有文本回放测试通过。范围见 §3.5.1、§4.3.4 |
 | P0 已验收 | 本板原厂 Dump 与多线程回放 | §4.3.4 的 21 个文件、自动复位、联网和三项回读均核对。§3.5.2 列出 187 个任务，一键模式完成三个 APP 线程的源码回溯 |
 | P0 已验收 | BLF 主机准备阶段 | 原目录内生成 TIM，`ReadBLF` 成功。设备访问被隔离。等待超时并自行退出，未发 BOOT，详见 §1.4.4 |

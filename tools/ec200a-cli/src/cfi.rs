@@ -1,6 +1,7 @@
 //! Fixed-address, symbol-only ELF32. No PT_LOAD. Rules are local to the seven
 //! verified wait / ASSERT sites documented in dev_debug_toolchain §3.5.2.
 use crate::{Result, dump::Image, half, sha256, word};
+use anyhow::{Context, ensure};
 struct Site {
     name: &'static str,
     entry: u32,
@@ -224,8 +225,8 @@ pub fn build(img: &Image) -> Result<Option<Vec<u8>>> {
         };
         let data = img
             .read(src, (s.pc + 4 - s.entry) as usize)
-            .ok_or("CFI range")?;
-        if sha256(data)? != s.digest {
+            .context("CFI range")?;
+        if sha256(data) != s.digest {
             eprintln!(
                 "WARNING: skipping {} CFI: BETA0905 mismatch at {src:#x}",
                 s.name

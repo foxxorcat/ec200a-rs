@@ -4,6 +4,7 @@ use crate::{
     dump::{Image, Regs, Task},
     hex,
 };
+use anyhow::{Context, ensure};
 use std::{
     collections::BTreeMap,
     io::{self, BufReader, Read, Write},
@@ -65,7 +66,7 @@ pub fn crash(text: &str) -> Result<Image> {
         if let Some((_, row)) = line.split_once("[SP+")
             && let Some((offset, data)) = row.split_once(']')
         {
-            let mut offset = value(offset).ok_or("invalid stack offset")?;
+            let mut offset = value(offset).context("invalid stack offset")?;
             ensure!(offset % 4 == 0, "unaligned stack offset");
             for token in data.split_ascii_whitespace() {
                 let digits = token.strip_prefix("0X").unwrap_or(token);
@@ -77,7 +78,7 @@ pub fn crash(text: &str) -> Result<Image> {
                     words.insert(offset, v).is_none_or(|x| x == v),
                     "conflicting stack data"
                 );
-                offset = offset.checked_add(4).ok_or("stack offset overflow")?;
+                offset = offset.checked_add(4).context("stack offset overflow")?;
             }
             continue;
         }
@@ -111,7 +112,7 @@ pub fn crash(text: &str) -> Result<Image> {
     };
     for (off, v) in words {
         ensure!(sp != 0 && sp.is_multiple_of(4), "invalid stack base");
-        let addr = sp.checked_add(off).ok_or("stack address overflow")?;
+        let addr = sp.checked_add(off).context("stack address overflow")?;
         for (i, b) in v.to_le_bytes().into_iter().enumerate() {
             img.sparse.insert(addr + i as u32, b);
         }

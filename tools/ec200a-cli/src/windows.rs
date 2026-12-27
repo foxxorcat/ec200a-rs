@@ -1,13 +1,19 @@
-//! Windows 10+ API boundary. No device or process enumeration on offline paths.
-use crate::{Result, hex};
+//! Windows inventory checks. No device or process enumeration on offline paths.
+use anyhow::{Context, Result, ensure};
+use serialport::{COMPort, SerialPort};
 use std::{
-    fs::{File, OpenOptions},
     io,
     os::windows::{
-        fs::{MetadataExt, OpenOptionsExt},
-        io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle},
+        fs::MetadataExt,
+        io::{FromRawHandle, OwnedHandle},
     },
     ptr::null,
+    time::Duration,
+};
+use windows_sys::Win32::{
+    Devices::DeviceAndDriverInstallation::*,
+    Foundation::{ERROR_INVALID_DATA, ERROR_NO_MORE_ITEMS, INVALID_HANDLE_VALUE},
+    System::Diagnostics::ToolHelp::*,
 };
 
 pub fn ordinary_directory(path: &std::path::Path) -> io::Result<bool> {
@@ -15,77 +21,7 @@ pub fn ordinary_directory(path: &std::path::Path) -> io::Result<bool> {
     Ok(m.is_dir() && m.file_attributes() & 0x400 == 0) // FILE_ATTRIBUTE_REPARSE_POINT
 }
 
-#[link(name = "bcrypt")]
-unsafe extern "system" {
-    fn BCryptOpenAlgorithmProvider(
-        out: *mut usize,
-        name: *const u16,
-        implementation: *const u16,
-        flags: u32,
-    ) -> i32;
-    fn BCryptHash(
-        alg: usize,
-        key: *const u8,
-        key_len: u32,
-        input: *const u8,
-        len: u32,
-        out: *mut u8,
-        size: u32,
-    ) -> i32;
-    fn BCryptCloseAlgorithmProvider(alg: usize, flags: u32) -> i32;
-}
-pub fn sha256(bytes: &[u8]) -> Result<String> {
-    let mut alg = 0;
-    let mut digest = [0; 32];
-    let n = bytes.len().try_into()?;
-    let name: Vec<_> = "SHA256\0".encode_utf16().collect();
-    // SAFETY: NUL-terminated provider name and valid buffers for synchronous CNG calls.
-    unsafe {
-        let rc = BCryptOpenAlgorithmProvider(&mut alg, name.as_ptr(), null(), 0);
-        ensure!(rc >= 0, "CNG SHA256 open {rc:x}");
-        let rc = BCryptHash(alg, null(), 0, bytes.as_ptr(), n, digest.as_mut_ptr(), 32);
-        BCryptCloseAlgorithmProvider(alg, 0);
-        ensure!(rc >= 0, "CNG SHA256 hash {rc:x}");
-    }
-    Ok(hex(&digest))
-}
-
-#[repr(C)]
-#[derive(Default)]
-struct DeviceInfo {
-    size: u32,
-    guid: [u32; 4],
-    devinst: u32,
-    reserved: usize,
-}
-#[link(name = "setupapi")]
-unsafe extern "system" {
-    fn SetupDiGetClassDevsW(
-        class: *const u8,
-        enumerator: *const u16,
-        window: usize,
-        flags: u32,
-    ) -> isize;
-    fn SetupDiDestroyDeviceInfoList(list: isize) -> i32;
-    fn SetupDiEnumDeviceInfo(list: isize, index: u32, info: *mut DeviceInfo) -> i32;
-    fn SetupDiGetDeviceInstanceIdW(
-        list: isize,
-        info: *mut DeviceInfo,
-        id: *mut u16,
-        size: u32,
-        need: *mut u32,
-    ) -> i32;
-    fn SetupDiGetDeviceRegistryPropertyW(
-        list: isize,
-        info: *mut DeviceInfo,
-        key: u32,
-        kind: *mut u32,
-        buf: *mut u8,
-        len: u32,
-        need: *mut u32,
-    ) -> i32;
-}
-struct List(isize);
+struct List(HDEVINFO);
 impl Drop for List {
     fn drop(&mut self) {
         unsafe {
@@ -105,7 +41,7 @@ fn ok(rc: i32) -> io::Result<()> {
 }
 fn end_of_list() -> io::Result<()> {
     let e = io::Error::last_os_error();
-    if e.raw_os_error() == Some(259) {
+    if e.raw_os_error() == Some(ERROR_NO_MORE_ITEMS as i32) {
         Ok(())
     } else {
         Err(e)
@@ -123,7 +59,7 @@ impl Device {
         valid_port(s).then_some(s)
     }
 }
-pub fn valid_port(s: &str) -> bool {
+fn valid_port(s: &str) -> bool {
     s.to_ascii_uppercase().strip_prefix("COM").is_some_and(|n| {
         !n.is_empty() && !n.starts_with('0') && n.bytes().all(|b| b.is_ascii_digit())
     })
@@ -133,17 +69,15 @@ pub fn devices() -> Result<Vec<Device>> {
     // SAFETY: use a fresh, owned DIGCF_PRESENT | DIGCF_ALLCLASSES set, cbSize
     // initialized for every index. Instance ID counts WCHARs, SPDRP uses bytes.
     unsafe {
-        let raw = SetupDiGetClassDevsW(null(), null(), 0, 6);
-        if raw == -1 {
+        let raw = SetupDiGetClassDevsW(null(), null(), 0, DIGCF_PRESENT | DIGCF_ALLCLASSES);
+        if raw == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error().into());
         }
         let list = List(raw);
         let mut result = Vec::new();
         for i in 0.. {
-            let mut info = DeviceInfo {
-                size: size_of::<DeviceInfo>() as u32,
-                ..Default::default()
-            };
+            let mut info: SP_DEVINFO_DATA = std::mem::zeroed();
+            info.cbSize = size_of::<SP_DEVINFO_DATA>() as u32;
             if SetupDiEnumDeviceInfo(list.0, i, &mut info) == 0 {
                 end_of_list()?;
                 break;
@@ -152,20 +86,20 @@ pub fn devices() -> Result<Vec<Device>> {
             let mut need = 0;
             ok(SetupDiGetDeviceInstanceIdW(
                 list.0,
-                &mut info,
+                &info,
                 buf.as_mut_ptr(),
                 buf.len() as u32,
                 &mut need,
             ))?;
             let id = from_wide(&buf).to_ascii_uppercase();
             let mut name = String::new();
-            for prop in [12, 0] {
+            for prop in [SPDRP_FRIENDLYNAME, SPDRP_DEVICEDESC] {
                 // friendly name, then device description
                 buf.fill(0);
                 let mut kind = 0;
                 if SetupDiGetDeviceRegistryPropertyW(
                     list.0,
-                    &mut info,
+                    &info,
                     prop,
                     &mut kind,
                     buf.as_mut_ptr().cast(),
@@ -178,7 +112,7 @@ pub fn devices() -> Result<Vec<Device>> {
                     break;
                 }
                 let e = io::Error::last_os_error();
-                if e.raw_os_error() != Some(13) {
+                if e.raw_os_error() != Some(ERROR_INVALID_DATA as i32) {
                     return Err(e.into());
                 }
             }
@@ -188,63 +122,24 @@ pub fn devices() -> Result<Vec<Device>> {
     }
 }
 
-#[repr(C)]
-struct ProcessEntry {
-    size: u32,
-    usage: u32,
-    pid: u32,
-    heap: usize,
-    module: u32,
-    threads: u32,
-    parent: u32,
-    priority: i32,
-    flags: u32,
-    name: [u16; 260],
-}
-#[repr(C)]
-#[derive(Default)]
-struct Dcb {
-    size: u32,
-    baud: u32,
-    flags: u32,
-    reserved: u16,
-    xon_limit: u16,
-    xoff_limit: u16,
-    bits: u8,
-    parity: u8,
-    stop: u8,
-    chars: [u8; 5],
-    reserved2: u16,
-}
-const _: () = assert!(size_of::<Dcb>() == 28);
-#[link(name = "kernel32")]
-unsafe extern "system" {
-    fn CreateToolhelp32Snapshot(flags: u32, pid: u32) -> RawHandle;
-    fn Process32FirstW(list: RawHandle, entry: *mut ProcessEntry) -> i32;
-    fn Process32NextW(list: RawHandle, entry: *mut ProcessEntry) -> i32;
-    fn GetCommState(h: RawHandle, dcb: *mut Dcb) -> i32;
-    fn SetCommState(h: RawHandle, dcb: *const Dcb) -> i32;
-    fn SetCommTimeouts(h: RawHandle, timeouts: *const [u32; 5]) -> i32;
-    fn PurgeComm(h: RawHandle, flags: u32) -> i32;
-}
 pub fn check_download_tools() -> Result<()> {
     // SAFETY: snapshot is a CloseHandle-owned kernel object. POD struct uses SDK layout.
     unsafe {
-        let h = CreateToolhelp32Snapshot(2, 0);
-        if h as isize == -1 {
+        let h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if h == INVALID_HANDLE_VALUE {
             return Err(io::Error::last_os_error().into());
         }
-        let list = OwnedHandle::from_raw_handle(h);
-        let mut p: ProcessEntry = std::mem::zeroed();
-        p.size = size_of::<ProcessEntry>() as u32;
-        ok(Process32FirstW(list.as_raw_handle(), &mut p))?;
+        let _owner = OwnedHandle::from_raw_handle(h as _);
+        let mut p: PROCESSENTRY32W = std::mem::zeroed();
+        p.dwSize = size_of::<PROCESSENTRY32W>() as u32;
+        ok(Process32FirstW(h, &mut p))?;
         loop {
-            let exe = from_wide(&p.name).to_ascii_lowercase();
+            let exe = from_wide(&p.szExeFile).to_ascii_lowercase();
             ensure!(
                 !matches!(&*exe, "swdconsole.exe" | "qflash.exe" | "qpycom.exe"),
                 "close {exe} before downloading"
             );
-            if Process32NextW(list.as_raw_handle(), &mut p) == 0 {
+            if Process32NextW(h, &mut p) == 0 {
                 end_of_list()?;
                 break;
             }
@@ -253,45 +148,28 @@ pub fn check_download_tools() -> Result<()> {
     Ok(())
 }
 
-pub fn serial(port: &str, ms: u32, dump: bool) -> Result<File> {
-    ensure!(valid_port(port), "invalid COM port");
-    // OpenOptions uses CreateFileW (OPEN_EXISTING, exclusive, synchronous).
-    let file = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .share_mode(0)
-        .open(format!(r"\\.\{port}"))?;
-    let mut cfg = Dcb {
-        size: size_of::<Dcb>() as u32,
-        ..Default::default()
-    };
-    // SAFETY: the File owns the live handle and the DCB outlives both calls.
-    unsafe {
-        ok(GetCommState(file.as_raw_handle(), &mut cfg))?;
-        cfg.baud = 115200;
-        cfg.bits = 8;
-        cfg.stop = 0;
-        cfg.parity = 0;
-        cfg.flags = if dump { 0x1011 } else { 1 }; // binary, pyserial defaults DTR/RTS on for Dump only
-        cfg.chars[0] = 17;
-        cfg.chars[1] = 19;
-        ok(SetCommState(file.as_raw_handle(), &cfg))?;
-    }
-    timeout(&file, ms)?;
-    Ok(file)
-}
-pub fn timeout(file: &File, ms: u32) -> io::Result<()> {
-    // Constant per read/write, no multiplier, no inter-byte timer.
-    unsafe { ok(SetCommTimeouts(file.as_raw_handle(), &[0, 0, ms, 0, ms])) }
-}
-pub fn discard_rx(file: &File) -> io::Result<()> {
-    unsafe { ok(PurgeComm(file.as_raw_handle(), 8)) }
+pub fn parse_port(name: &str) -> Result<String> {
+    ensure!(valid_port(name), "expected COM port, e.g. COM19");
+    Ok(name.to_ascii_uppercase())
 }
 
-#[test]
-fn cng_vector() {
-    assert_eq!(
-        sha256(b"abc").unwrap(),
-        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    );
+pub fn serial(port: &str, ms: u32, dump: bool) -> Result<COMPort> {
+    ensure!(valid_port(port), "invalid COM port");
+    // Exclusive Windows open, 8N1 with no flow control. Match pyserial line
+    // levels on the Dump port only. Explicitly check both line operations.
+    let mut com = serialport::new(port, 115200)
+        .timeout(Duration::from_millis(ms.into()))
+        .open_native()
+        .with_context(|| format!("opening {port}"))?;
+    com.write_data_terminal_ready(dump)?;
+    com.write_request_to_send(dump)?;
+    Ok(com)
+}
+
+// A serialport timeout is the old zero-byte read. Keep other I/O errors fatal.
+pub fn read_serial(port: &mut impl io::Read, buf: &mut [u8]) -> io::Result<usize> {
+    match port.read(buf) {
+        Err(e) if e.kind() == io::ErrorKind::TimedOut => Ok(0),
+        other => other,
+    }
 }

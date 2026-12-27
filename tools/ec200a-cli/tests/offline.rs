@@ -42,22 +42,6 @@ fn gdb(source: &str, path: &std::path::Path, commands: &[&str]) -> String {
     markers(&s, &["detached]"]);
     s
 }
-struct Case(PathBuf);
-impl Case {
-    fn new(name: &str) -> Self {
-        let p = repo()
-            .join("tools/scratch")
-            .join(format!("cli-test-{}-{name}", std::process::id()));
-        fs::create_dir_all(p.parent().unwrap()).unwrap();
-        fs::create_dir(&p).unwrap();
-        Self(p)
-    }
-}
-impl Drop for Case {
-    fn drop(&mut self) {
-        fs::remove_dir_all(&self.0).unwrap()
-    }
-}
 #[test]
 fn five_dry_runs() {
     for app in [
@@ -95,6 +79,32 @@ fn five_dry_runs() {
         );
         assert!(!stage.exists());
     }
+}
+#[test]
+fn temp_fallback() {
+    // Force failure regardless of the account's normal TEMP permissions.
+    let tmp = test_dir("temp-blocked");
+    let file = tmp.path().join("file");
+    fs::write(&file, b"keep").unwrap();
+    let out = run(cli().env("TMP", &file).env("TEMP", &file).args([
+        "flash",
+        "--app",
+        "net_demo",
+        "--dry-run",
+    ]));
+    markers(
+        &out,
+        &["TEMP unavailable", "tools/scratch/fw-", "DRY RUN PASS"],
+    );
+    assert_eq!(fs::read(file).unwrap(), b"keep");
+    let blf = out.lines().find_map(|s| s.strip_prefix("BLF: ")).unwrap();
+    assert!(
+        !std::path::Path::new(blf)
+            .ancestors()
+            .nth(3)
+            .unwrap()
+            .exists()
+    );
 }
 fn text_check(s: &str, app: &str, sp: &str, w: &str, r9: &str) {
     markers(
@@ -140,8 +150,8 @@ const TEXT_OPS: [&str; 4] = [
 ];
 #[test]
 fn spi_stdio() {
-    let temp = Case::new("spi");
-    let log = temp.0.join("spi.log");
+    let temp = test_dir("spi");
+    let log = temp.path().join("spi.log");
     fs::write(&log, SPI).unwrap();
     let s = gdb("--crash", &log, &TEXT_OPS);
     text_check(&s, "net_demo", "0x71846fc", "0x070e0200", "0x10")
@@ -183,11 +193,11 @@ fn i2c_tcp() {
 }
 #[test]
 fn synthetic_frames_and_fallback() {
-    let temp = Case::new("sample & spaces");
-    fixture(&temp.0, 450);
+    let temp = test_dir("sample & spaces");
+    fixture(temp.path(), 450);
     let s = gdb(
         "--ramdump",
-        &temp.0,
+        temp.path(),
         &[
             "info threads",
             "bt 3",

@@ -4,38 +4,60 @@ use std::io::{Seek, SeekFrom};
 #[test]
 fn reject_ambiguous_flags_and_timeouts() {
     let parse = |s: &str| {
-        Args::parse(
-            s.split_whitespace().map(str::to_owned),
-            "--dry-run",
-            "--app --timeout --block-timeout",
-        )
+        Cli::try_parse_from(normalize(
+            std::iter::once("ec200a-cli")
+                .chain(s.split_whitespace())
+                .map(Into::into)
+                .collect(),
+        ))
     };
     for bad in [
-        "--app --dry-run",
-        "--dryrun",
-        "--dry-run --dry-run",
-        "--app net_demo --app os_demo",
+        "flash --app --dry-run",
+        "flash --app net_demo --dryrun",
+        "flash --app net_demo --dry-run --dry-run",
+        "flash --app net_demo --app os_demo",
+        "flash --app net_demo --skip-boot --repl-port COM19",
+        "flash --app invalid",
+        "flash --app net_demo --repl-port COM0",
+        "ramdump --port COM1/other --out dir",
+        "gdb --ramdump dir --crash log",
+        "gdb --stdio --listen 127.0.0.1:0 --crash log",
+        "gdb --crash log -ex bt",
+        "gdb --crash log --batch",
+        "gdb --session",
+        "gdb --session --stdio --crash log",
+        "gdb --crash log --stdio --elf app.elf --session",
+        "gdb --stdio",
     ] {
-        assert!(parse(bad).is_err());
+        assert!(parse(bad).is_err(), "{bad}");
     }
     for bad in ["0", "-1", "86401", "invalid"] {
-        assert!(
-            parse(&format!("--block-timeout {bad}"))
-                .unwrap()
-                .seconds("--block-timeout", 4)
-                .is_err()
-        );
+        assert!(parse(&format!("ramdump --out dir --block-timeout {bad}")).is_err());
+        assert!(parse(&format!("flash --app net_demo --timeout {bad}")).is_err());
     }
-    let args = parse("--dry-run --app net_demo").unwrap();
-    assert!(args.has("--dry-run"));
-    assert_eq!(args.seconds("--timeout", 180).unwrap(), 180);
-    assert!(windows::valid_port("com100"));
-    assert!(!windows::valid_port("COM0"));
-    assert!(!windows::valid_port("COM1/other"));
+    let Cli::Flash(a) = parse("flash --dry-run --app net_demo").unwrap() else {
+        panic!()
+    };
+    assert!(a.dry_run);
+    assert_eq!(a.timeout, 180);
+    assert!(parse("gdb --session --stdio").is_ok());
+    assert!(parse("ramdump --port com100 --out dir --wait 0").is_ok());
+    let Cli::Gdb(a) = parse("gdb --ramdump dir --elf app.elf -ex bt -ex -ex").unwrap() else {
+        panic!()
+    };
+    assert_eq!(a.commands, ["bt", "-ex"]);
 }
-fn sample() -> Temp {
-    let tmp = Temp::new(&repo().join("tools/scratch"), "sample").unwrap();
-    fixture(&tmp.0, 450);
+#[test]
+fn digest_vectors() {
+    assert_eq!(
+        sha256(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(crc32fast::hash(b"123456789"), 0xcbf43926);
+}
+fn sample() -> tempfile::TempDir {
+    let tmp = test_dir("sample");
+    fixture(tmp.path(), 450);
     tmp
 }
 fn overwrite(dir: &Path, addr: usize, data: &[u8]) {
@@ -145,7 +167,7 @@ fn wire() {
 #[test]
 fn frames_and_pages() {
     let tmp = sample();
-    let mut img = Image::load(&tmp.0).unwrap();
+    let mut img = Image::load(tmp.path()).unwrap();
     assert!(img.warnings.is_empty());
     let mut s = Session::new(&img);
     for (q, a) in [
@@ -186,7 +208,7 @@ fn frames_and_pages() {
 #[test]
 fn invalid_images() {
     let tmp = sample();
-    let dir = &tmp.0;
+    let dir = tmp.path();
     let fails = |s: &str| assert!(Image::load(dir).err().unwrap().to_string().contains(s));
     overwrite(dir, EE, &[0, 0]);
     fails("magic");
@@ -201,7 +223,7 @@ fn invalid_images() {
 #[test]
 fn regions_and_origin() {
     let tmp = sample();
-    let dir = &tmp.0;
+    let dir = tmp.path();
     overwrite(dir, SP, &words(&[0x55aa]));
     overwrite(dir, 0x06b47a8c, &words(&[TCB as u32 + 256]));
     fs::remove_file(dir.join("COM_DTCM.BIN")).unwrap();
@@ -223,7 +245,7 @@ fn regions_and_origin() {
 #[test]
 fn invalid_tasks() {
     let tmp = sample();
-    let dir = &tmp.0;
+    let dir = tmp.path();
     overwrite(dir, TCB + 0x108, &words(&[0xd4000000]));
     let img = Image::load(dir).unwrap();
     assert_eq!(img.tasks[1].regs, [None; 17]);
@@ -236,7 +258,7 @@ fn invalid_tasks() {
 #[test]
 fn cfi_guards() {
     let tmp = sample();
-    let mut img = Image::load(&tmp.0).unwrap();
+    let mut img = Image::load(tmp.path()).unwrap();
     let elf = fs::read(repo().join("dist/net_demo/net_demo.elf")).unwrap();
     cfi::check_app(&img, &elf).unwrap();
     assert!(cfi::build(&img).unwrap().is_none());
@@ -245,7 +267,7 @@ fn cfi_guards() {
     let helper = cfi::build(&img).unwrap().unwrap();
     let labels = String::from_utf8_lossy(&helper);
     assert!(labels.contains("ee_save") && !labels.contains("tx_wait"));
-    let file = tmp.0.join("sample.elf");
+    let file = tmp.path().join("sample.elf");
     fs::write(&file, helper).unwrap();
     let result = std::process::Command::new("arm-none-eabi-readelf")
         .arg("--debug-dump=frames")
