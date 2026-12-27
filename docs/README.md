@@ -5,6 +5,7 @@
 ## HAL 与硬件
 
 - [HAL 接口与迁移](hal/hal_api.md)涵盖可选 feature、Trait、所有权、错误及回归方法。
+- [工业物联网 HAL 能力与缺口](hal/roadmap_and_gaps.md)按近期原语、随板外设和不封装项列出 BETA0905 的证据、风险与分阶段验收方法。
 - [模组引脚与总线](hal/pinout_periph.md)对照模组脚、芯片 GPIO 和 Rust 令牌。接线前先核对电压域和复用冲突。
 - [低功耗、片上外设与选脚](hal/power_and_onchip_periph.md)给出 ADC、RTC、看门狗、PWM、睡眠投票及 EVB 验收证据。
 
