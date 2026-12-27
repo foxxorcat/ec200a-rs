@@ -601,6 +601,7 @@ mod ffi {
         0
     }
     pub unsafe fn ql_get_data_call_info(id: u8, v: u8, out: *mut u8) -> i32 {
+        assert_eq!(out as usize % 4, 0);
         assert_eq!(id, 1);
         assert!(v <= 2);
         let state = PDP.load(SeqCst);

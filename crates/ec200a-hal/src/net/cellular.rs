@@ -441,12 +441,16 @@ impl Modem {
     /// Query the 84-byte data-call info (`ql_get_data_call_info(sim, ip_version,
     /// &info84)`); use [`IP_VERSION_BOTH`] to fill v4 and v6 blocks.
     pub fn query_data_call(&self, ip_version: u8) -> Result<DataCallInfo, Error> {
-        let mut raw = [0u8; 84];
-        let rc = unsafe { ql_get_data_call_info(self.sim_id, ip_version, raw.as_mut_ptr()) };
+        // #126 stores IPv6 fields with STM at +36, +52 and +68. An ordinary
+        // byte array alone would not guarantee ARM word alignment.
+        #[repr(C, align(4))]
+        struct Output([u8; 84]);
+        let mut raw = Output([0; 84]);
+        let rc = unsafe { ql_get_data_call_info(self.sim_id, ip_version, raw.0.as_mut_ptr()) };
         if rc != 0 {
             return Err(Error::Os(rc));
         }
-        Ok(DataCallInfo { raw })
+        Ok(DataCallInfo { raw: raw.0 })
     }
 
     /// Explicitly activate a PDP context with no authentication
