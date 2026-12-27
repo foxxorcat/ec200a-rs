@@ -19,7 +19,7 @@
 ## 2. 函数原型与 BIO
 
 - [核] `0x06AB0340..48` 调 `ssl_config_defaults(conf,0,0,0)` 选择客户端、流式、默认预设。`0x06A79FF2/0x06A79FEA` 写入最小和最大版本各两字节，均传 3、3。`0x06A7A112..122` 仅端点 0 进 `0x06AD9184`，端点 1 返回 `-0x7080`。
-- [核] `0x06AB0518..052C` 调 `ctr_drbg_seed(drbg,entropy_func,entropy,custom,len)`（第五参为栈上长度），再调 `ssl_conf_rng(conf,ctr_drbg_random,drbg)`。两个随机回调均为 `int(void *,u8 *,u32)`。`0x06AC27B2` 登记两个底座源。[未] 源质量和硬件来源。播种失败终止握手。
+- [核] `0x06AB0518..052C` 调 `ctr_drbg_seed(drbg,entropy_func,entropy,custom,len)`（第五参为栈上长度），再调 `ssl_conf_rng(conf,ctr_drbg_random,drbg)`。两个随机回调均为 `int(void *,u8 *,u32)`。`0x06AC27B2` 登记时间采样和共享软件 PRNG，见 [HAL 熵源核查](hal_api.md#beta0905-熵源核查)。[未] 初始熵质量和硬件来源。播种失败终止握手。
 - [核] `0x06AB056A/057E` 分别传认证模式 0 和 2。`0x06A79D74` 保存至配置字 bit2..3。CA 链和 CRL 在 `0x06A79E38` 写入 `+0x54/+0x58`。`0x06AC83C2` 按尾零与 PEM 头判断，`0x06AC8334` 接收原始 DER。解析返回正数表示存在未成功解析的条目，封装要求 0。`0x06A79F44` 复制主机名到 `ssl+0xE4` 指针指向的新分配，`0x06AD4BB0..4C18` 用于 ClientHello 的 server_name，`0x06A78D6E..80` 传给证书验证。`0x06A7A046` 取会话 `+0x64` 验证位，无会话返回全 1。
 - [核] `0x06A79D9E` 接收 `R0=ssl, R1=ctx, R2=send, R3=recv, [SP]=recv_timeout`。入口压入 8 B 后读 `[SP+8]`，依次将 ctx、三个函数指针写入 `+0x28/+0x1C/+0x20/+0x24`。下列原型按 ARM AAPCS，长度为本机 32 位 size_t。
 

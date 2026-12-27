@@ -87,3 +87,25 @@ pub fn pins(mut p: Peripherals) {
     drop(out);
     drop(Input::new(p.gpio28.reborrow()));
 }
+
+// A software stream is usable by all three APIs, never by a crypto-only driver.
+pub fn random(rng: &mut ec200a_hal::rng::Rng) {
+    use ec200a_hal::{rand_core as r10, rand_core_06 as r06, rand_core_09 as r09};
+    fn driver<R: r06::RngCore + r09::RngCore + r10::Rng>(_: &mut R) {}
+    driver(rng);
+    #[cfg(crypto06)]
+    {
+        fn secure<R: r06::CryptoRng>(_: &mut R) {}
+        secure(rng);
+    }
+    #[cfg(crypto09)]
+    {
+        fn secure<R: r09::CryptoRng>(_: &mut R) {}
+        secure(rng);
+    }
+    #[cfg(crypto10)]
+    {
+        fn secure<R: r10::CryptoRng>(_: &mut R) {}
+        secure(rng);
+    }
+}

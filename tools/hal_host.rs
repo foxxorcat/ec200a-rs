@@ -498,3 +498,59 @@ fn exti_rechecks_level_and_releases_cancelled_or_failed_registration() {
     assert_eq!(ffi::UNREGISTER.load(SeqCst), 3);
     ffi::GPIO_RESULT.store(0, SeqCst);
 }
+
+#[path = "../crates/ec200a-hal/src/rng.rs"]
+mod rng;
+
+#[test]
+fn rng_three_versions_share_one_stream() {
+    use rng::Rng;
+    assert_eq!(std::mem::size_of::<Rng>(), 16);
+    let mut r = Rng::seed_from_u64(42);
+    let mut reference = <Rng as rand_core_06::SeedableRng>::seed_from_u64(42);
+    assert_eq!(
+        rand_core_06::RngCore::next_u32(&mut r),
+        reference.next_u32()
+    );
+    assert_eq!(
+        rand_core_09::RngCore::next_u64(&mut r),
+        reference.next_u64()
+    );
+    assert_eq!(
+        rand_core::TryRng::try_next_u32(&mut r),
+        Ok(reference.next_u32())
+    );
+    assert_eq!(rand_core::Rng::next_u64(&mut r), reference.next_u64());
+    let mut bytes = [0xff; 19];
+    let mut expected = [0xff; 19];
+    for len in 0..=17 {
+        let dst = &mut bytes[1..1 + len];
+        match len % 4 {
+            0 => rand_core_06::RngCore::try_fill_bytes(&mut r, dst).unwrap(),
+            1 => rand_core_09::RngCore::fill_bytes(&mut r, dst),
+            2 => rand_core::TryRng::try_fill_bytes(&mut r, dst).unwrap(),
+            _ => r.try_fill_bytes(dst).unwrap(),
+        }
+        reference.fill_bytes(&mut expected[1..1 + len]);
+        assert_eq!(bytes, expected);
+    }
+    assert_ne!(bytes, [0xff; 19]);
+    assert_eq!(r.next_u32(), reference.next_u32());
+}
+
+#[test]
+fn rng_explicit_seed_and_clock_are_reproducible() {
+    use rng::Rng;
+    let mut seed = [0u8; 16];
+    seed[0] = 42;
+    seed[8] = 109; // PCG reference state 42, stream 54, increment 109.
+    let mut r = Rng::from_seed(seed);
+    r.fill_bytes(&mut []);
+    assert_eq!(r.next_u32(), 0xa15c_02b7);
+    assert_eq!(r.next_u32(), 0x7b47_f409);
+    os::TICKS.store(42, SeqCst);
+    let mut timed = Rng::from_ticks(54);
+    os::TICKS.store(43, SeqCst);
+    assert_eq!(timed.next_u32(), 0xa15c_02b7);
+    assert_ne!(timed.next_u32(), Rng::from_ticks(54).next_u32());
+}

@@ -1,6 +1,6 @@
 # ec200a-hal 接口与迁移指南
 
-适用于 EC200A-CNHA、BETA0905 和 `armv7r-none-eabi`。[核] 表示可由源码、编译、离线测试或链接的 ABI 证据核对。[未] 标出有待实板验证的行为。本文的回归数字均来自离线构建，未驱动模组引脚。
+适用于 EC200A-CNHA、BETA0905 和 `armv7r-none-eabi`。[核] 表示可由源码、编译、离线测试或链接的 ABI 证据核对。[推] 表示根据证据作出的判断。[未] 标出有待实板验证的行为。本文的回归数字均来自离线构建，未驱动模组引脚。
 
 ## 选择功能和 Trait
 
@@ -14,8 +14,32 @@
 | `periph + embassy` | EXTI 等待、异步总线和串口 | 另有 `embedded_hal_async` 1.0.0、`embedded_io_async` 0.7.0 |
 | `net + embassy` | `net::async_io` 的 TCP、UDP 和 reactor | 另有 `embedded_io_async` 0.7.0，保留 `net::embedded_io_async` |
 | `tls` | 自动启用 `net`，提供 TLS 1.2 客户端，叠加 `embassy` 可异步收发 | 复用对应的流 Trait |
+| `rng` | `rng::Rng` 和 `rand_pcg` 0.10.3 的 PCG32 | `rand_core` 0.10.1 |
+| `rand-core-06`、`rand-core-09` | 各自开启 `rng`，三个版本可叠加 | `rand_core_06` 0.6.4、`rand_core_09` 0.9.5 |
 
 直接使用重导出可以避免泛型约束来自另一版 Trait。只依赖 `embedded-io` 0.6 的第三方驱动需要适配到 0.7。异步应用还需安装 [运行时](boot_abi.md) 时间驱动，参见 [periph_demo](../apps/periph_demo/Cargo.toml)。
+
+## RNG 与熵源
+
+**仅用于非安全用途。** [核] [Rng](../crates/ec200a-hal/src/rng.rs) 采用独立的 16 B PCG32 状态，适合退避、抖动、可复现测试。禁止用于密钥、令牌、密码学 nonce 或 TLS。所有版本均不实现 `CryptoRng`。没有隐式系统熵、`getrandom` 或全局随机状态。
+
+- `Rng::seed_from_u64(seed)` 或 `Rng::from_seed([u8; 16])` 可复现。`Rng::from_ticks(stream)` 只在构造时调用一次 OS 的 5 ms 系统计数，流编号取低 63 位。交接完成后在任务中使用，重启或计数回绕都可能重复。
+- `next_u32`、`next_u64`、`fill_bytes(&mut [u8])` 和 `try_fill_bytes` 只需独占 `&mut self`，不调 FFI，不关 IRQ，不依赖调度或锁。最后一项的固有方法返回 `Result<(), Infallible>`。各版 `SeedableRng` 和 0.6/0.9 `RngCore`、0.10 `TryRng` / `Rng` 共享同一实例和序列。多任务各持自己的实例或由调用者同步。
+
+### BETA0905 熵源核查
+
+[核] 在 p4 的 IDA 副本对照 Thumb 原始指令，以 [导出表](oslo_exports.csv) 和 [名称散列脚本](../tools/ida/export_oslo_exports.py) 复核。475 项中未命中 `rand`、`ql_rand`、`os_random`、`mbedtls_hardware_poll` 等 114 个候选拼写，两个内部采集回调也没有按地址直接导出。可定位的 mbedTLS 偶入口包括 #349 `ctr_drbg_init` `0x06AC238C`、#352 `entropy_init` `0x06AC27B2`、#355 `ctr_drbg_seed` `0x06AC266C`、#378 `entropy_func` `0x06AC290E`、#379 `ctr_drbg_random` `0x06AC2772`。[TLS](tls_abi.md) 在 `0x06AB0518..052C` 用 `entropy_func` 播种 CTR_DRBG，再绑定 `ctr_drbg_random`。本轮保留 TLS 原路径。
+
+[核] 初始化反编译受 `noreturn` 误标影响。原始 `0x06AC27DE/27EE` 两次调用 `0x06AC2780`，源描述符每项 20 B。`0x06AC2888` 用 128 B 暂存采集，`entropy_func` 单次输出至多 64 B。
+
+| 回调偶地址与调用链 | 阈值 B / strong | [核] 观察到的操作 |
+|---|---|---|
+| `0x06AD0058 → 0x06AC788C → 0x066695BC` | 4 / 0 | 对时间差换算，返回 4 B |
+| `0x06AD00BE → 0x06AD0084 → 0x069389CC` | 32 / 1 | 按字取共享软件加法 PRNG 的结果，55 项循环状态。此段未见 TRNG 寄存器读取、互斥或 IRQ 临界区 |
+
+[推] strong 是库中登记的属性，不能证明底层有硬件熵。共享状态未见同步，不能保证并发安全。上层还有循环和日志路径，不适合在 IRQ 关闭时调用。HAL 不调用这些内部入口，也不借用 TLS 的状态。
+
+[未] 原厂软件源的初始种子来源、实际熵质量、外层是否另行串行化、最坏调度延迟和 ASR1803S 是否另有可用 TRNG 均未确认。未将其归为 tick 单独播种或硬件熵池。
 
 ## 外设与时间
 

@@ -25,7 +25,9 @@ def contracts():
     subprocess.run(cmd, check=True, cwd=ROOT)
     for case, expected in [('drop_async_listener', 'E0505'), ('drop_sync_listener', 'E0505'),
                            ('release_port3', 'E0505'), ('reuse_uart_rx', 'E0499'),
-                           ('reuse_fs', 'E0499'), ('reuse_pin', 'E0499')]:
+                           ('reuse_fs', 'E0499'), ('reuse_pin', 'E0499'),
+                           ('crypto06', 'E0277'), ('crypto09', 'E0277'),
+                           ('crypto10', 'E0277')]:
         proc = subprocess.run([*cmd, '--cfg', case, '--error-format=json'],
                               cwd=ROOT, stderr=subprocess.PIPE)
         codes = [d['code']['code'] for d in map(json.loads, proc.stderr.splitlines())
@@ -38,11 +40,13 @@ def contracts():
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     contracts()
-    deps = test_proxy.trait_deps('embedded-io', 'embedded-io-async',
-                                'embedded-hal', 'embedded-hal-async')
+    deps = test_proxy.trait_deps('embedded_io', 'embedded_io_async',
+                                'embedded_hal', 'embedded_hal_async', 'rand_pcg',
+                                'rand_core', 'rand_core_06', 'rand_core_09')
     exe = OUT / ('hal_host.exe' if sys.platform == 'win32' else 'hal_host')
     subprocess.run(['rustc', '--edition=2024', '--test', '--cfg', 'feature="periph"',
-                    '--cfg', 'feature="embassy"', *deps, 'tools/hal_host.rs', '-o', exe],
+                    '--cfg', 'feature="embassy"', '--cfg', 'feature="rng"',
+                    '--cfg', 'feature="rand-core-06"', '--cfg', 'feature="rand-core-09"', *deps, 'tools/hal_host.rs', '-o', exe],
                    cwd=ROOT, check=True)
     subprocess.run([exe, '--test-threads=1'], cwd=ROOT, check=True, timeout=30)
     test_proxy.main()

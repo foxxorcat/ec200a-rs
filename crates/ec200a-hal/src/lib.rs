@@ -23,7 +23,9 @@
 //!   `net::sync` +, with feature `embassy`,
 //!   `net::async_io`); zero-allocation, sync/async coexist.
 //!
-//! Everything here is a thin wrapper over `ec200a-sys` FFI (plus the optional
+//! * `rng` — explicitly seeded, non-cryptographic software PRNG.
+//!
+//! Hardware access wraps `ec200a-sys` FFI (plus the optional
 //! `embedded-io`/`embedded-hal`/`embedded-io-async` traits on feature
 //! `periph`/`net`/`embassy`).  The crate is `#![no_std]`, zero-alloc and never
 //! declares a global allocator.  See `docs/usb_port3.md`, `docs/boot_abi.md`,
@@ -62,6 +64,14 @@ pub mod peripherals;
 #[cfg(feature = "periph")]
 pub mod pm;
 pub mod port3;
+#[cfg(feature = "rng")]
+pub use rand_core;
+#[cfg(feature = "rand-core-06")]
+pub use rand_core_06;
+#[cfg(feature = "rand-core-09")]
+pub use rand_core_09;
+#[cfg(feature = "rng")]
+pub mod rng;
 #[cfg(feature = "periph")]
 pub mod rtc;
 #[cfg(feature = "periph")]
