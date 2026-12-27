@@ -6,8 +6,8 @@
 //!
 //! The OSLO build is a different memory image from BETA0001 / BETA0606
 //! (FBF 9,418,516 B, window `0x5C000`, resolver slot `0x04000092`), so mixing
-//! the two bases jumps into unrelated code.  See `docs/boot_abi.md` and
-//! `docs/memory_map.md`.
+//! the two bases jumps into unrelated code.  See `docs/abi/boot_abi.md` and
+//! `docs/abi/memory_map.md`.
 //!
 //! Layout of this crate:
 //! * [`addr`]  — fixed OSLO / RAM addresses and version fingerprints.

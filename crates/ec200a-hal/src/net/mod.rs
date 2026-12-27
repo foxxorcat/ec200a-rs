@@ -24,7 +24,7 @@
 //!   initializes the slot table and spawns the `net_reactor` ThreadX thread).
 //! * The original APP's dial/activation facts (attach is automatic; PDP is
 //!   NOT auto-activated unless `ql_set_auto_connect` was called, which the
-//!   original C startup never did) are documented in `docs/net_abi.md` §1;
+//!   original C startup never did) are documented in `docs/net/net_abi.md` §1;
 //!   [`cellular::Modem::start_data_call`] performs the explicit activation.
 pub mod cellular;
 mod error;

@@ -1,7 +1,7 @@
 # OSLO 导出表与可用接口（BETA0002 / BETA0905）
 > 数据源：BETA0905 OSLO 的静态 `{hash, fn}` 表（BREMAIN 段 `0x06BF4898`，474 项）＋ 1 个预置项
 > （`0x06BF5768`，运行期 count = 1 + 474 = **475**）。完整逐项清单见
-> [`docs/oslo_exports.csv`](oslo_exports.csv)（`idx, hash, fn, oslo_addr, thumb, name, category, note`）。
+> [`docs/abi/oslo_exports.csv`](oslo_exports.csv)（`idx, hash, fn, oslo_addr, thumb, name, category, note`）。
 
 ## 1. 表的读取与解析
 * 静态表 `0x06BF4898`，每项 8 字节 `{ u32 hash, u32 fn }`；`fn` 为 Thumb 地址（bit0=1），
@@ -44,7 +44,7 @@
 
 * 生成工具（只读归档）：`tools/ida/export_oslo_exports.py --archive <归档目录> [--extra-names <候选名 JSON>]`，
   可重复运行（从 `oslo_p5.bin` 重读表并与 `appabi/namehash.json` 对应项一致；名称在导出时再次哈希校验）。
-  `ql_*` 的 C 签名（271 项旧表）见 `docs/ql_symbols.csv` 与归档 `QL_SYMBOLS.md`。
+  `ql_*` 的 C 签名（271 项旧表）见 `docs/abi/ql_symbols.csv` 与归档 `QL_SYMBOLS.md`。
 
 ## 2. 动态解析器（ql_sym_lookup）
 
@@ -58,13 +58,13 @@
     resolver 槽等于 BETA0905 期望值后才调用；名称放 NUL 结尾的栈缓冲）；
   * `ec200a_sys::resolver::lookup_fn::<F>(handoff_r0, name)` → 直接得到函数指针；
   * `ec200a_rt::handoff_r0()`（`[app+0]` 保存的 r0）与 `ec200a_rt::resolver_lookup(name)`。
-* 用途：按名调用未在本仓库 `ffi.rs` 里静态声明的导出（先查 `docs/oslo_exports.csv` 确认存在）；
+* 用途：按名调用未在本仓库 `ffi.rs` 里静态声明的导出（先查 `docs/abi/oslo_exports.csv` 确认存在）；
   静态 FFI（`ec200a_sys::ffi`）仍是热路径首选。
 
 ## 3. 可用接口（按域，名称取自 CSV 的已恢复项）
 
-> `ql_*` 签名以 `docs/ql_symbols.csv` / 归档 `QL_SYMBOLS.md` 为准；**未在真机或反汇编核对过的签名不要直接用**。
-> 本仓库已核对并封装的 58 个 FFI stub 见 `crates/ec200a-sys/src/ffi.rs`（RTOS/UART/时钟/复位等见 `docs/boot_abi.md` §6，SIM/驻网/拨号/lwIP 见 `docs/net_abi.md`）。
+> `ql_*` 签名以 `docs/abi/ql_symbols.csv` / 归档 `QL_SYMBOLS.md` 为准；**未在真机或反汇编核对过的签名不要直接用**。
+> 本仓库已核对并封装的 58 个 FFI stub 见 `crates/ec200a-sys/src/ffi.rs`（RTOS/UART/时钟/复位等见 `docs/abi/boot_abi.md` §6，SIM/驻网/拨号/lwIP 见 `docs/net/net_abi.md`）。
 
 ### 3.1 网络 / 4G（`network` 164 + `cellular` 96）
 
@@ -97,7 +97,7 @@
 
 `ql_rtos_task_create`, `ql_rtos_task_delete`, `ql_rtos_task_yield`, `ql_rtos_task_get_current_ref`, `ql_rtos_task_change_priority`, `ql_rtos_task_get_priority`, `ql_rtos_task_sleep_ms`, `ql_rtos_task_sleep_s`, `ql_rtos_semaphore_create`, `ql_rtos_semaphore_wait`, `ql_rtos_semaphore_release`, `ql_rtos_semaphore_get_cnt`, `ql_rtos_semaphore_delete`, `ql_rtos_mutex_create`, `ql_rtos_mutex_lock`, `ql_rtos_mutex_try_lock`, `ql_rtos_mutex_unlock`, `ql_rtos_mutex_delete`, `ql_rtos_queue_create`, `ql_rtos_queue_wait`, `ql_rtos_queue_release`, `ql_rtos_queue_get_cnt`, `ql_rtos_queue_delete`, `ql_rtos_get_free_heap_size`, `ql_rtos_get_systicks`, `ql_rtos_flag_create`, `ql_rtos_flag_wait`, `ql_rtos_flag_release`, `ql_rtos_flag_delete`, `ql_rtos_task_suspend`, `ql_rtos_task_resume`, `ql_rtos_task_set_name`, `ql_rtos_task_get_stack_ptr`, `ql_rtos_disable_interrupts`, `ql_rtos_restore_interrupts`, `ql_rtos_task_set_context`, `ql_rtos_task_get_context`, `ql_rtos_timer_create`, `ql_rtos_timer_start`, `ql_rtos_timer_stop`, `ql_rtos_timer_delete`
 本仓库已验证并封装的：`task_create/sleep_ms`、`semaphore_create/wait/release/delete`、`get_systicks`
-（`crates/ec200a-sys/src/ffi.rs`；语义/返回码见 `docs/boot_abi.md` §6.1）；`get_free_heap_size` 经低地址
+（`crates/ec200a-sys/src/ffi.rs`；语义/返回码见 `docs/abi/boot_abi.md` §6.1）；`get_free_heap_size` 经低地址
 veneer（`MOV R12,#0x1211; BX R12`）目标不可静态解析，**未证实，不建议用**。
 
 ### 3.5 低功耗 / 电源（17）
@@ -108,7 +108,7 @@ veneer（`MOV R12,#0x1211; BX R12`）目标不可静态解析，**未证实，�
 
 `ql_get_report_process`, `ql_rtc_set_time`, `ql_rtc_get_time`, `ql_rtc_get_ticks`, `ql_rtc_get_ticks_uint64`, `ql_tzset`, `ql_tzget`, `ql_atcmd_send_sync`, `ql_atcmd_get_para_value_str`, `ql_dev_get_imei`, `ql_dev_get_firmware_version`, `ql_dev_get_model`, `ql_dev_get_sn`, `ql_dev_get_hw_version`, `ql_dev_get_modem_fun`, `ql_dev_get_product_id`, `ql_dev_set_modem_fun`, `ql_dev_get_usb_product`, `ql_get_soc_errno`, `ql_usb_get_connect_state`, `ql_usbdect_register_cb`, `ql_usbdect_unregister_cb`, `ql_set_volume`, `ql_get_volume`, `_ql_os_log_print`, `_ql_fs_log_print`, `_ql_app_log_print`, `ql_log_mask_set`, `_ql_assert`, `ql_debug_log_enable`, `ql_debug_log_disable`, `ql_securedata_read`
 
-内存/libc（6）：`malloc`, `free`, `calloc`, `realloc`, `debug_printf_lock`, `debug_printf_unlock`。`malloc/calloc/free` 是 OSLO 堆；APP 自己的堆见 `docs/memory_map.md` §3.2。
+内存/libc（6）：`malloc`, `free`, `calloc`, `realloc`, `debug_printf_lock`, `debug_printf_unlock`。`malloc/calloc/free` 是 OSLO 堆；APP 自己的堆见 `docs/abi/memory_map.md` §3.2。
 
 ### 3.7 未分类（0；0 表示全部已归类）
 
@@ -117,6 +117,6 @@ veneer（`MOV R12,#0x1211; BX R12`）目标不可静态解析，**未证实，�
 ## 4. 与本仓库实现的关系
 
 * `crates/ec200a-sys/src/addr.rs`：只固化本仓库实际使用的绝对地址（`ffi.rs` 的 58 个 FFI stub 与 `0xD4014090`、
-  `0x06B47AB8`）；新增导出前先查 `docs/oslo_exports.csv` 并在 `docs/ql_symbols.csv` / 归档核对签名。
+  `0x06B47AB8`）；新增导出前先查 `docs/abi/oslo_exports.csv` 并在 `docs/abi/ql_symbols.csv` / 归档核对签名。
 * `crates/ec200a-sys/src/ffi.rs`：Thumb `movw/movt r12; bx r12` 桩（`cache_clean_invalidate` 为 ARM 直跳）。
 * 动态解析（`resolver`）用于一次性/低频调用；热路径用静态 FFI。

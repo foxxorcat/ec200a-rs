@@ -1,6 +1,6 @@
 //! Error type shared by all `ec200a_hal::os` wrappers.
 
-/// Negative OS return code from a `ql_rtos_*` export (see `docs/boot_abi.md` §6).
+/// Negative OS return code from a `ql_rtos_*` export (see `docs/abi/boot_abi.md` §6).
 ///
 /// `0` = success.  Known codes: `-6711` timeout / nothing available
 /// ([`Error::TIMEOUT`] — semaphore & queue waits, and mutex busy/timeout);

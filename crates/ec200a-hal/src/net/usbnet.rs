@@ -1,7 +1,7 @@
 //! BETA0905 USB network control via the internal AT channel. All operations
 //! can block. Use a worker with IRQ enabled and no other locks. Constructing
 //! the handle does not open a connection, configure a mode, or access NV.
-//! See docs/qpy_onchip_abi.md for the recovery prerequisites.
+//! See docs/abi/qpy_onchip_abi.md for the recovery prerequisites.
 use super::{Error, at_transaction};
 use core::{ffi::CStr, ptr};
 use ec200a_sys::ffi;

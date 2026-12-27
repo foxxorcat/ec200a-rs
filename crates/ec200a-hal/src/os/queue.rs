@@ -18,7 +18,7 @@ use super::{Error, WAIT_FOREVER_MS};
 /// pointers retained).  `T: Copy` makes the move-in/move-out semantics
 /// explicit; `T` must be plain-old-data.
 ///
-/// Limits (verified, `docs/boot_abi.md` §6.6): `msg_size` ≤ 256 bytes
+/// Limits (verified, `docs/abi/boot_abi.md` §6.6): `msg_size` ≤ 256 bytes
 /// (`> 256` → `-6743`, [`Error::SIZE`]); OSA allocates
 /// `(msg_size + 4) * max_msgs` bytes (ThreadX per-message word header), so the
 /// usable depth is exactly `max_msgs`; `max_msgs` has no explicit upper bound.

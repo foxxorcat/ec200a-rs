@@ -1,6 +1,6 @@
 # EC200A BETA0905 片内能力与 QuecPython ABI
 
-核对对象为 BETA0905 原厂 `app.dec`、同版 OSLO p0…p5 和 [Rust HAL](../crates/ec200a-hal/src/lib.rs)。真机数据来自用户对 `1fbd56b` 与 `8b0c1b6` 的验收。第 3…5 批已接入事件、短信和 A/B 配置，以下分别标注静态证据、主机模拟与仍待真机核验的行为。
+核对对象为 BETA0905 原厂 `app.dec`、同版 OSLO p0…p5 和 [Rust HAL](../../crates/ec200a-hal/src/lib.rs)。真机数据来自用户对 `1fbd56b` 与 `8b0c1b6` 的验收。第 3…5 批已接入事件、短信和 A/B 配置，以下分别标注静态证据、主机模拟与仍待真机核验的行为。
 
 ## 先看结论
 
@@ -14,7 +14,7 @@
 
 **证据约定**　[核] 表示镜像字节、IDA 交叉引用、当前仓库源码或明确标注的用户实测和主机模拟结果。官网信息只在明确标注“官网”时表示文档承诺。[推] 表示由调用点、字段用途或协议推导。[未] 表示静态证据不足。函数地址统一写偶数代码地址，导出编号对应 [oslo_exports.csv](oslo_exports.csv) 的零基序号，Thumb 函数指针需保留 bit 0。`0x073…` 为原厂 APP 证据，Rust APP 装载后不能跳入这些地址。C 原型表达 AAPCS 的参数槽，`u8/u16/u32/i32` 表示宽度，`char*` 默认指 NUL 结尾字节串。未观察到的限定符、枚举名、调用者未消费的返回寄存器不作为 SDK 头文件保证。
 
-官方对照采用移远 [USBNET](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/misc/misc.USBNET.html)、[sms](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/iotlib/sms.html)、[net](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/iotlib/net.html)、[dataCall](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/iotlib/dataCall.html)、[sim](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/iotlib/sim.html)、[PowerKey](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/misc/misc.PowerKey.html)、[Power](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/misc/misc.Power.html)、[Timer](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/machine/machine.Timer.html)、[wifiScan](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/gnsslib/wifiScan.html)、[voiceCall](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/iotlib/voiceCall.html)、[modem](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/syslib/modem.html)、[USB 网卡指南](https://docs.quectel.com/zh/QuecPython/QuecPython/Application_guide/network-comm/nic/usbnet/index.html)、[语音短信 FAQ](https://docs.quectel.com/zh/QuecPython/QuecPython/FAQ/network/voicecall-and-sms.html)。官网跨机型，支持列表、Python 返回元组和 C 布局分别核对。关联资料见 [OSLO 能力](oslo_capabilities.md)、[网络 ABI](net_abi.md)、[USB port3](usb_port3.md) 和 [TLS ABI](tls_abi.md)。
+官方对照采用移远 [USBNET](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/misc/misc.USBNET.html)、[sms](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/iotlib/sms.html)、[net](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/iotlib/net.html)、[dataCall](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/iotlib/dataCall.html)、[sim](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/iotlib/sim.html)、[PowerKey](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/misc/misc.PowerKey.html)、[Power](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/misc/misc.Power.html)、[Timer](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/peripherals/machine/machine.Timer.html)、[wifiScan](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/gnsslib/wifiScan.html)、[voiceCall](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/iotlib/voiceCall.html)、[modem](https://docs.quectel.com/zh/QuecPython/QuecPython/api_reference/syslib/modem.html)、[USB 网卡指南](https://docs.quectel.com/zh/QuecPython/QuecPython/Application_guide/network-comm/nic/usbnet/index.html)、[语音短信 FAQ](https://docs.quectel.com/zh/QuecPython/QuecPython/FAQ/network/voicecall-and-sms.html)。官网跨机型，支持列表、Python 返回元组和 C 布局分别核对。关联资料见 [OSLO 能力](oslo_capabilities.md)、[网络 ABI](../net/net_abi.md)、[USB port3](usb_port3.md) 和 [TLS ABI](../net/tls_abi.md)。
 
 ## 1. 从实际注册表枚举
 
@@ -37,7 +37,7 @@
 
 ### 1.2 原生方法总表
 
-整表为 [核] 注册名，归档列为对照 [HAL 源码](../crates/ec200a-hal/src/lib.rs) 后的工程判断。**已** 表示 HAL 有相应能力，**片** 表示不加新外设即可研究或测试，含 VM 纯软件及需要 SIM、USB、网络服务的项目，**外** 表示完整功能验收要外设、接线或测量仪器。混合行在末列划界。登记不保证可用，标为桩的方法见上表。路径下的类型和子模块在父行列出，无显式方法的子类型不重复列行。构造列给出非空 make_new 代码地址。
+整表为 [核] 注册名，归档列为对照 [HAL 源码](../../crates/ec200a-hal/src/lib.rs) 后的工程判断。**已** 表示 HAL 有相应能力，**片** 表示不加新外设即可研究或测试，含 VM 纯软件及需要 SIM、USB、网络服务的项目，**外** 表示完整功能验收要外设、接线或测量仪器。混合行在末列划界。登记不保证可用，标为桩的方法见上表。路径下的类型和子模块在父行列出，无显式方法的子类型不重复列行。构造列给出非空 make_new 代码地址。
 
 | 归档 | 注册路径 | 对象地址 | 构造 | 显式函数、方法和子项 | 范围 |
 |---|---|---|---|---|---|
@@ -100,7 +100,7 @@
 | 已外 | `machine.SPI` | `0x073D1E0C` | `0x0735D0C0` | `read write write_read close` | 传输已有 |
 | 已外 | `machine.I2C` | `0x073D1F20` | `0x0735D2A4` | `read write close` | 传输已有 |
 | 片 | `machine.Timer` | `0x073D2A50` | `0x0735DB20` | `__del__ __init__ stop start` | — |
-| 已片 | `machine.RTC` | `0x073D2734` | `0x0735D9C4` | `init __del__ datetime set_alarm enable_alarm register_callback` | 日历已封装。三个闹钟方法的[原厂后端](power_and_onchip_periph.md)均直接返回 0，未安装唤醒回调 |
+| 已片 | `machine.RTC` | `0x073D2734` | `0x0735D9C4` | `init __del__ datetime set_alarm enable_alarm register_callback` | 日历已封装。三个闹钟方法的[原厂后端](../hal/power_and_onchip_periph.md)均直接返回 0，未安装唤醒回调 |
 | 已 | `machine.WDT` | `0x073D2E84` | `0x0735E090` | `feed stop` | 软件 WDT |
 | 已片 | `usocket` | `0x073D5C24` | — | `__init__ getaddrinfo inet_pton inet_ntop`<br>子项 `socket` | IPv4、TCP 监听、UDP、DNS 已有，扩展选项另验 |
 | 已片 | `usocket.socket` | `0x073D5DAC` | `0x07365B38` | `__del__ close bind listen accept connect send sendall sendto recv recvfrom setsockopt getsockopt settimeout setblocking makefile fileno getsocketsta getsendacksize read readinto readline write` | IPv4、TCP 监听、UDP 已有，扩展选项另验 |
@@ -207,7 +207,7 @@
 - [核] `0x07392904 → #122 0x06AB1260`，`int ql_atcmd_get_para_value_str(char *src, int row, int col, char *dst, int cap)`。原 APP 取 30 B 字段再转整数。HAL 检查响应终止、字段返回长度及单个数字，拒绝截断和空字段。#119 用互斥量、消息队列、OSLO 堆约 2 KiB 响应暂存，内存不足可 ASSERT。无五个同名的独立 OSLO 导出。串行控制任务中执行，和短信、CFUN 等共用 AT 互斥策略，不能从回调、IRQ 或临界区进入。
 - [核] `0x06B39AA0` 的 usbnet 分派关联 `0x06A27610`。读 `int 0x069F6C4E(u8 *out) → 0x067D4A10`，内部 0/1/2 分别映射 AT 值 3/2/1。写 `int 0x069F6C9C(int type)` 接受 1…3，经 `0x06A36E1E(3,buf,0xA8)` 读系统项，比较 +0x54，变化或读取失败才走 `0x06A3722E(3,buf,0xA8)`。此链写持久配置，未见当场重枚举。`0x06A35978` 有 `usb_net.bin`、MRD 和失败回退 1 的分支。[核] 官网要求重启生效。[未] 当前板出厂值，不能将兜底值当作每台板的原值。设置后立即读到的运行模式也不能替代冷启动复查。
 - [核] `0x06B24F20 → 0x06A203D4 → int 0x06A5A6E0(const u8 *p)`，内部三字节顺序为 `attr,urc,cid`，范围 0…3、0…1、1…16。开有漫游检查，关会比对当前 CID。`0x06A59816(enable,cid)` 构造 8 B `[enable,cid-1,0,1,4,0,0,0]` 交给 `0x06A58FDE`，检查 PDP 与地址，在 `0x06A5931C/34` 分别调 `0x06589324(0/1)`，后续 `0x06A59728 → 0x06585504` 进入 lwIP 配置。查询走 `0x06A5ACA2 → 0x06602FDC/0x06A58934` 检查绑定与 PDP 标志，回复 `attr,cid,urc,status`。该状态不证明有 DHCP 租约或公网通路。
-- [核] 查询分支 `0x06A20612` 调 `0x06A5ACA2`，`0x06A20624 / 0x06A20654` 分别格式化 `+QNETDEVCTL: %d,%d,%d,1` 或末列 0。返回 1 要求 `0x06A59E70()` 给出非零绑定 CID、`0x06602FDC(cid-1) != 0`、`0x06A58934(cid-1, local20) == 0` 且 `(local20[0] & 1) == 0`。末项见 `0x06A5AD0E` 左移 31 位后到 `0x06A5AD26` 的成功分支。任一项不满足，末列即为 0。原厂 `0x0738F2D4` 和 [UsbNet::get_status](../crates/ec200a-hal/src/net/usbnet.rs) 均按 `(0,3)` 取值，保留原解析。
+- [核] 查询分支 `0x06A20612` 调 `0x06A5ACA2`，`0x06A20624 / 0x06A20654` 分别格式化 `+QNETDEVCTL: %d,%d,%d,1` 或末列 0。返回 1 要求 `0x06A59E70()` 给出非零绑定 CID、`0x06602FDC(cid-1) != 0`、`0x06A58934(cid-1, local20) == 0` 且 `(local20[0] & 1) == 0`。末项见 `0x06A5AD0E` 左移 31 位后到 `0x06A5AD26` 的成功分支。任一项不满足，末列即为 0。原厂 `0x0738F2D4` 和 [UsbNet::get_status](../../crates/ec200a-hal/src/net/usbnet.rs) 均按 `(0,3)` 取值，保留原解析。
 - [核] `1fbd56b` 实测 `USBNET worktype=3 status=0` 时，PC 通过 RNDIS 访问本机 `LISTEN LAN` 成功，来源 `192.168.43.100:55572`。本地 TCP、网卡枚举、共享绑定和公网转发要分别记录。[未] 本次具体哪项条件未满足。仅凭 0 不应触发 OPEN、改 NV 或重拨。
 - [核] `8b0c1b6` 上 `192.168.43.100` 已经由 RNDIS 和 EC200A 访问 4G 公网。该次未报告同步的第四列值，不能将两轮结果拼成同一时刻的状态。
 - **[核] 普通开关也可能改 NV。** `0x06A5A7C4/0x06A5A810` 都将 R0…R2 清零调 `0x06A59FBC(0,0,0)`。它将 `(attr << 8) | (cid << 1) | urc` 与 `0x06B546D2` 比较，不同则经 `0x06A59F4C` 更新并调用 `0x06A6228E("auto_activity_cid_urc",…,2)`。开成功后另更新运行值。属性 3 另走自动拨号。仅执行反向 `close` 无法保证恢复原有自动配置。
@@ -246,7 +246,7 @@
 |---|---|
 | [核] `0x0658F36C` 的 usbpath，`0x0658932E` 读、`0x06589324` 写 `0x06B34498` 的低位值。镜像初值 1。`0x066029F0` 配置 netif，`0x06629996` 检查 USB 相关 netif +0xD4 标志 | 开关路径直接操作 usbpath。初值不等于转发已成功。 |
 | [核] `AT+QCFG="nat"` 经 `0x06A2B5B2` 分派。查询 `0x069F5516(u8 *out)` 对 `0x06B52068` 的 0/1 返回字段 1/0。写 `0x069F58FE(u8 value)` 比较另一处 `0x06B37E68`，变化时保存 `dongle_mifi.type`。启动 `0x06760624 → 0x069F619C` 读取，值 1 分支记录 dongle mode。`0x066283E4/0x066268F0` 置清 netif +0xD4 的 0x4000。DHCP 服务入口 `0x06635CEE` | [未] 无依据照搬其他机型的 `setNat`、指定固定 NAT 值或假定某个 LAN 网段。先看 PC 租约、路由、DNS 与实际源地址。不要重复创建服务。 |
-| [核] `0x0658E2E0 → 0x066444B0` 设置模式，`0x0664447A` 把 32 B 链节点转换成 16×28 B 表。普通 USB IPv4 输入在 p5 源 `0x06B0C4D4` 调 `0x066443FE`，IP 层在 `0x06B0EBB8` 条件调用 `0x06644314` | 无可靠的 gate 控制与完整恢复序列，不采用原生透明过滤。详见 [防火墙规则、NAT 和统计](net_firewall_abi.md)。仅开放 `FW DUMP` 和 `NETSTAT`。 |
+| [核] `0x0658E2E0 → 0x066444B0` 设置模式，`0x0664447A` 把 32 B 链节点转换成 16×28 B 表。普通 USB IPv4 输入在 p5 源 `0x06B0C4D4` 调 `0x066443FE`，IP 层在 `0x06B0EBB8` 条件调用 `0x06644314` | 无可靠的 gate 控制与完整恢复序列，不采用原生透明过滤。详见 [防火墙规则、NAT 和统计](../net/net_firewall_abi.md)。仅开放 `FW DUMP` 和 `NETSTAT`。 |
 
 [推] 使用现有 PC 和自有测试服务，限制流量到 USB 网卡，排除 Wi-Fi、代理及其他默认路由。分别记录 DHCP、网关、DNS、TCP/UDP 新连接、模组两侧计数和服务端观测。现有共享链路保持原状。PC 侧过滤不能算 OSLO 命中，USB 通过也不能证明 RMII 的 DMA、固定租约或过滤路径。
 
@@ -287,7 +287,7 @@
 - [核] `Store` 每个 12 B，对齐 4。+0 u8 存储号 1=ME、3=SM，+1…3 留空，+4 u32 已用数、+8 u32 容量。`0x06AB8978` 比对 `ME`，`0x06AB8990` 比对 `SM`，第 0/3/6 列分别决定三组存储。官网要求三项保持一致。`sms.getMsgNums → 0x073913C8` 给 #227 传 0 和输出地址。若短信有空洞，数量不能用于枚举有效索引。
 - [核] `Decoded` 为 356 B，对齐 4。+0x00 号码区 32 B，+0x20 正文区至 +0x137 共 280 B，+0x138 时间串区 32 B，格式 `20YY-MM-DD hh:mm:ss`，+0x158 u32 正文长度，+0x15C…15F 未定，+0x160 u8 为 `(DCS >> 2) & 3`，0 为 7 bit，1 为 8 bit 分支，2 为 UCS2 转换，余下保留。8 bit 分支按剩余字符串长度拷贝，不保证等价于原始二进制。`0x073910B8` 用 0x164 B 临时对象再向上复制前 0x15C B 有效字段。不能用 Python 层的 348 B 代替底层对象。
 - [核] `Text` 可见写入范围至少 0x140 B，+0 和 +0x20 是内嵌字符串，+0x13C 为 u32 长度。区间按访问恢复，不能推断所有长度均经过检查。`sms.searchTextMsg → 0x073912A0` 实际用 #225 再 #230，APP 另用 +0x20 指针、+0x24 长度承接，和 #224 的内嵌数组布局不兼容。`sms.searchPduMsg → 0x0739132C` 也先调 #225。`getPduLength → 0x0739138C` 是 APP 辅助计算。
-- [核] [net::sms](../crates/ec200a-hal/src/net/sms.rs) 通过 #225 读当前 CPMS 的指定索引，可能置已读。以预清的 513 B 缓冲接收，严格解析偶数位十六进制。[有界 Rust 解码](../crates/ec200a-hal/src/net/sms/pdu.rs) 支持 SMS-DELIVER、SMS-SUBMIT、GSM-7 默认和扩展表、UCS2 大端及 UDH 填充位。逐段显示，未重组长短信。无法解码的 DCS、二进制、国家语言表或异常 TPDU 回显原始 PDU。`SMS READ <index> PDU` 可强制看原始内容。未调用 #224 或 #230。
+- [核] [net::sms](../../crates/ec200a-hal/src/net/sms.rs) 通过 #225 读当前 CPMS 的指定索引，可能置已读。以预清的 513 B 缓冲接收，严格解析偶数位十六进制。[有界 Rust 解码](../../crates/ec200a-hal/src/net/sms/pdu.rs) 支持 SMS-DELIVER、SMS-SUBMIT、GSM-7 默认和扩展表、UCS2 大端及 UDH 填充位。逐段显示，未重组长短信。无法解码的 DCS、二进制、国家语言表或异常 TPDU 回显原始 PDU。`SMS READ <index> PDU` 可强制看原始内容。未调用 #224 或 #230。
 - [核] `SMS SEND <number> <text>` 只发单段。号码至多 20 B，允许首位 +，其余仅数字。可打印 ASCII 除反引号外走 #218 编码 0，GSM-7 扩展字符按两单位计，最多 160 单位。其余 BMP 文本走编码 1，UTF-8 输入最多 70 字符，不允许控制字符、非 BMP 或空正文。发送前通过 #232 取 CMGF，原为 1 时先用 #215 切 0，避免 #218 的内部恢复分支掩盖发送错误。读、发结束后原为 1 时均尝试恢复，失败也不重发。查询和读发复用与 USBNET 相同的 AT 事务门，未切换 CPMS 或修改 IMS。`submitted` 仅表示提交返回成功。
 
 ### 3.3 回调与 LTE-only
@@ -336,7 +336,7 @@
 | LTE | `2B8 / 2BC / 2C0` | 0x20 | +00 flag、+04 ECI、+08 mcc、+0C mnc、+10 TAC、+14 PCI、+18 EARFCN、+1C 强度 i32 |
 
 - [核] 字段按 32 位槽读取，物理量名称结合官网元组、寄存器重排及 `getCi/getLac/getMcc/getMnc` 的访问恢复。GSM/UMTS 字段是兼容布局，[未] 本机可用制式不能据此扩展。`0x06AB31D0…325E` 写 LTE 服务小区，`0x06AB3268…33DA` 写邻区。服务项 flag 为 0，按 flag 找服务项，不以第一项或非零 CID 代替。官网定义 1 邻区、2 同频、3 异频。ECI 低 28 位有效时按 `ECI >> 8` 和 `ECI & 255` 展示基站号与小区号，PCI 单列。
-- [核] `getCellInfo 0x07362FA0` 经 `0x07390738` 将原始 8 字重排成 9 字，在 `0x07363104…3168` 输出 `flag,cid,mcc,mnc,pci,tac,earfcn,rssi,rsrq`。强度写入有 `raw - 140`。`0x07390796…07A8` 按 `trunc((strength + 140) / 2) - 40` 生成最后一项。**这一列是派生值**，不能据此声称测到了 RSRQ。官网也注明 EC200A 对应位无独立意义，rssi 位可由 RSRP 代替。实际信号仍用 [已有信号查询](cellular_abi.md)。
+- [核] `getCellInfo 0x07362FA0` 经 `0x07390738` 将原始 8 字重排成 9 字，在 `0x07363104…3168` 输出 `flag,cid,mcc,mnc,pci,tac,earfcn,rssi,rsrq`。强度写入有 `raw - 140`。`0x07390796…07A8` 按 `trunc((strength + 140) / 2) - 40` 生成最后一项。**这一列是派生值**，不能据此声称测到了 RSRQ。官网也注明 EC200A 对应位无独立意义，rssi 位可由 RSRP 代替。实际信号仍用 [已有信号查询](../net/cellular_abi.md)。
 - [核] `getCellInfos 0x073631A8` 另经格式化和解析转换 MCC/MNC。官网 EC200A 示例中整数 1120 显示为 `0x460`，运营商号为 460。保留原始值，结合 #184 的字符串核对进制和前导零。`#192/#193 0x06AB3712/3716` 直接返回 0，不能用作查询替代。
 
 ### 4.2 NITZ 到 RTC
@@ -378,7 +378,7 @@ OSLO 0x06596302   event 0x33
 
 **SIM 插拔**　[核] `0x06769552`、`0x06A155EA/561A` 是 `0x06A56C00` 的调用点。状态 1 插入、2 移除，构造 12 B `[task,flag,ctx]`。`0x06A56CA8` 建名为 `usr_sms_task` 的任务，实际是 SIM 路径，栈 0x800、优先级 90。`0x06A56B96` 在 `0x06A56BA6` 调 `cb(flag,ctx)` 后释放信封并自删。回调不代表卡已经 READY。仅在卡座确有 DET、热插拔电气条件合适时验收，否则只读 #160。
 
-[核] 本轮在原有固件上重插卡后，`AT+QSIMDET?` 和 `AT+QSIMSTAT?` 都返回 `0,0`，检测未启用。`AT+CPIN?` 多次返回 `+CME ERROR: 10`，模块报告未检测到卡。四类回调仍注册，SIM 事件计数 0，出现 CID 1 下线通知。仅注册无法打开检测。详见 [RNDIS 现场](net_firewall_abi.md#6-当前-rndis-实机验收单)。[核] 用户确认 `45d26b9` 冷启动后 SIM 恢复在线。[未] 板上 DET 是否接出和卡座接触情况。
+[核] 本轮在原有固件上重插卡后，`AT+QSIMDET?` 和 `AT+QSIMSTAT?` 都返回 `0,0`，检测未启用。`AT+CPIN?` 多次返回 `+CME ERROR: 10`，模块报告未检测到卡。四类回调仍注册，SIM 事件计数 0，出现 CID 1 下线通知。仅注册无法打开检测。详见 [RNDIS 现场](../net/net_firewall_abi.md#6-当前-rndis-实机验收单)。[核] 用户确认 `45d26b9` 冷启动后 SIM 恢复在线。[未] 板上 DET 是否接出和卡座接触情况。
 
 **网络注册**　[核] `0x06AB23C4` 更新缓存并在 `0x06AB3502` 释放其互斥量，`0x06AB350C` 起建 `usr_cb_task`，栈仅 0x400、优先级 90。24 B 信封 +0 task、+4 event、+8 data、+12 len、+16 ctx，+20 u8 SIM 字段只由另一回调槽作为第 5 参使用。`0x06AB239A/239C` 取四参并调用 #190 的 cb，`0x06AB23AC` 起释放 data 和信封。缓存比较、来源和分支会抑制重复通知。
 
@@ -394,7 +394,7 @@ OSLO 0x06596302   event 0x33
 
 - [核] `0x06AB5A10…5A24` 首次初始化经 `0x06A601EC` 注册事件 2 的 `ql_pdp_act_cb 0x06AB3DEC` 和事件 3 的 `ql_datacall_cb 0x06AB40E8`。`psInd 0x06617AEA`、`urcActInd 0x065C33E4` 及 `quec_pdp_deactive_proc 0x06A8A3B6/3BE` 等经 `0x06A602E2` 同步分发。分发前 `0x06A601B0` 取 `0x06B54724` 的互斥量，`0x06ABAF8C → 0x06ABAFB4 BLX` 逐个回调，返回才 `0x06A601BC` 解锁。**进入用户回调时可能仍持有外层事件锁**。
 - [核] `datacall_connect_task 0x06AB4EF8` 还会经 `0x06AB524E → 0x06AB496E` 在 `0x06AB4EAE/4ED2` 通知成功或失败，另有 `0x06AB5288` 失败路径。`datacall_disconnect_task 0x06AB53EE → 0x06AB52C4 → 0x06AB5384` 发离线通知，此时 +0x1AC 的每 CID 锁尚可能持有。没有统一的 APP 回调线程。[未] 所有 PS 来源的实时任务 ID、优先级和并发顺序。
-- [核] [net::events](../crates/ec200a-hal/src/net/events.rs) 的 `Events::register()` 每次启动只允许一个所有者。在首次驻网前挂 #127、#190、#161、#226，不接管 #129。四个 C 回调只校验事件与长度，向静态 32 槽 FIFO 复制定长值并计数，退出临界区后调用 `WakerSlot::wake()`。普通任务走 `try_recv_event()`，启用 embassy 后可 `next_event().await`。先检查，注册 Waker 后再查，完成或取消均清槽。OSLO 指针不会存到队列，溢出丢最旧项并累计 `dropped`。
+- [核] [net::events](../../crates/ec200a-hal/src/net/events.rs) 的 `Events::register()` 每次启动只允许一个所有者。在首次驻网前挂 #127、#190、#161、#226，不接管 #129。四个 C 回调只校验事件与长度，向静态 32 槽 FIFO 复制定长值并计数，退出临界区后调用 `WakerSlot::wake()`。普通任务走 `try_recv_event()`，启用 embassy 后可 `next_event().await`。先检查，注册 Waker 后再查，完成或取消均清槽。OSLO 指针不会存到队列，溢出丢最旧项并累计 `dropped`。
 - [核] `EVENTS` 显示注册成功数、各自返回码、四类计数和最近 12 条记录，最新在前。NW 仅记录 1、2 的 state、LAC、CID、RAT，未读取未定字段。`SMS WATCH` 启用实时通知，`SMS WATCH OFF` 停止打印，均不切换 OSLO 回调。普通事件保存 type、storage 与原 u16，VoLTE 保存完整 4 B 存储名和原 u16，事件号原样输出。包括 `0xFFFF` 在内的异常索引只记录，读删接口拒绝 `0xFFFF`。收件任务不读、不发、不删。
 - [核] `8b0c1b6` 真机四类注册 `rc=0,0,0,0 dropped=0`，收到 `PDP cid=1 status=1`、LTE `rat=7` 注册和 §3.3 的两条普通短信事件。[未] SIM 回调注册成功暂不能证明插拔通知。
 
@@ -440,7 +440,7 @@ OSLO 0x06596302   event 0x33
 
 [核] `misc.PowerKey.powerKeyEventRegister 0x0735E1A0 → 0x0738E834` 安装 `0x0738E7DC`。该适配器**自己调用 #98** 再把状态传给上层。底层 `0x067E1AA8/1AF4/1B1A` 是 `BLX R0`，未传 Python 式 status。`0x0676AC94 CHGPMICHISRTask` 等待 OS 事件，识别 `PWKEY_INT`，`0x0676ACEC → 0x067E1A54 PwrKeyEventCallback` 在同一 PMIC 处理任务直接执行。不是单独给 APP 创建的线程，按高优先级回调限制工作量。[未] 各硬件版本是否还有其他触发源。
 
-[核] 按下先置 1，并把 `0x0683C6F4(0)` 记入 `0x06B33FAC`。松开时比较无符号差值，**大于 84 tick** 才进入长按分支，短按和长按均先置 0 再通知。#24 `0x06A53F14 ql_rtos_get_systicks` 正是同一入口和参数。按 [HAL 的 5 ms 系统节拍](../crates/ec200a-hal/src/os/mod.rs)，最小命中差值为 85 tick，名义 425 ms，边沿采样和任务延迟会影响实测。[核] 无回调时长按走 `0x069F7D32` 的 `NORMAL POWER DOWN`，注册后改为回调。官网可选 `pwk_mode` 限其他平台，本版未见长短阈值或模式配置参数。不要把官网的 500 ms 示例套到此版。需要业务阈值时记录两次状态及 tick，在消费任务判定。按键释放后再撤销订阅，避免跨一次按压改变默认动作。
+[核] 按下先置 1，并把 `0x0683C6F4(0)` 记入 `0x06B33FAC`。松开时比较无符号差值，**大于 84 tick** 才进入长按分支，短按和长按均先置 0 再通知。#24 `0x06A53F14 ql_rtos_get_systicks` 正是同一入口和参数。按 [HAL 的 5 ms 系统节拍](../../crates/ec200a-hal/src/os/mod.rs)，最小命中差值为 85 tick，名义 425 ms，边沿采样和任务延迟会影响实测。[核] 无回调时长按走 `0x069F7D32` 的 `NORMAL POWER DOWN`，注册后改为回调。官网可选 `pwk_mode` 限其他平台，本版未见长短阈值或模式配置参数。不要把官网的 500 ms 示例套到此版。需要业务阈值时记录两次状态及 tick，在消费任务判定。按键释放后再撤销订阅，避免跨一次按压改变默认动作。
 
 ### 5.3 machine.Timer 和 osTimer
 
@@ -471,7 +471,7 @@ OSLO 0x06596302   event 0x33
 
 [核] 未导出的 `0x06A6228E quectel_nv_fat_write` 另有 1…4096 B 检查，经 `0x06A621EC/0x06A6223E` 分别构造 `quec_f_p_r_` 和 `backup_quec_f_p_r_` 前缀再写 #446。该双写逻辑和 4 KiB 检查不属于直接导出的 #446。`QPY_NITZ_SET` 直接走文件接口，`auto_activity_cid_urc` 等则走另一层，禁止以相似名字自行改它们。
 
-[核] [fs::nv](../crates/ec200a-hal/src/fs/nv.rs) 通过 `p.fs` 的独占借用串行访问。键限 1…16 个 ASCII 小写字母、数字和下划线。仅构造 `rust_<key>_a` 与 `rust_<key>_b`，不能传路径、扩展名或系统 `.nvm`。APP 正文固定 152 B，小端布局如下。
+[核] [fs::nv](../../crates/ec200a-hal/src/fs/nv.rs) 通过 `p.fs` 的独占借用串行访问。键限 1…16 个 ASCII 小写字母、数字和下划线。仅构造 `rust_<key>_a` 与 `rust_<key>_b`，不能传路径、扩展名或系统 `.nvm`。APP 正文固定 152 B，小端布局如下。
 
 | 偏移 | 内容 |
 |---|---|
@@ -490,7 +490,7 @@ OSLO 0x06596302   event 0x33
 
 ### 7.1 统一执行约束
 
-- [推] 遵守 [AGENTS.md](../AGENTS.md) 的零 alloc 和 IRQ1 约束。固定容量输入、输出与事件槽，未知枚举值保留原始值，跨任务指针只使用稳定存储，绝不借用可取消 Future 的栈。`critical_section::with` 内只搬动短小纯内存状态，退出后再通知消费者。禁止在临界区内调 AT、文件、PDP、互斥量、信号量等待、阻塞输出和唤醒。回调任务的存在不能免除 `utilities.c:2167` 风险。
+- [推] 遵守 [AGENTS.md](../../AGENTS.md) 的零 alloc 和 IRQ1 约束。固定容量输入、输出与事件槽，未知枚举值保留原始值，跨任务指针只使用稳定存储，绝不借用可取消 Future 的栈。`critical_section::with` 内只搬动短小纯内存状态，退出后再通知消费者。禁止在临界区内调 AT、文件、PDP、互斥量、信号量等待、阻塞输出和唤醒。回调任务的存在不能免除 `utilities.c:2167` 风险。
 - [核] `IRQ1` 覆盖 NV FAT 调用。`N14` 核对四个回调的注册目标、入队和 Waker 路径，`N15` 限制读发短信、写 NV 与停拨的调用者，并检查演示镜像无删除入口。[未] 并发回调时序、SIM DET 电气条件、VoLTE 到达与 NV 跨重启行为。以下计划保留尚未验证的项目。
 
 ### 7.2 USB 防失联与回退清单

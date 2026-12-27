@@ -1,6 +1,6 @@
 //! Cellular management over OSLO's `ql_*` network / SIM / data-call exports.
 //!
-//! Verified facts (`docs/net_abi.md` §1/§2/§3):
+//! Verified facts (`docs/net/net_abi.md` §1/§2/§3):
 //! * Network attach (registration) is managed by OSLO itself; the APP only
 //!   queries [`Modem::network_status`] / [`Modem::sim_status`].
 //! * PDP activation is **not** guaranteed automatically: OSLO's auto-connect
@@ -14,7 +14,7 @@
 //!   address octets (no extra byte swap).
 //!
 //! Identity, CSQ and signal diagnostics use OSLO's active modem/SIM, independent
-//! of the data-call slot selected by `sim_id`. See `docs/cellular_abi.md`.
+//! of the data-call slot selected by `sim_id`. See `docs/net/cellular_abi.md`.
 //! All storage is fixed capacity. Call from task context with IRQs enabled.
 
 use core::net::Ipv4Addr;
@@ -30,7 +30,7 @@ use super::error::Error;
 mod diagnostics;
 pub use diagnostics::{CellInfo, LteCell, NitzTime, OperatorName};
 
-/// Valid SIM ids (`1..=8`; `docs/net_abi.md` §1.1/§2.2 — first argument of the
+/// Valid SIM ids (`1..=8`; `docs/net/net_abi.md` §1.1/§2.2 — first argument of the
 /// data-call APIs, 1-based).
 pub const MAX_SIM_ID: u8 = 8;
 /// `ip_version` argument of `ql_start_data_call` / `ql_get_data_call_info`.
@@ -133,10 +133,10 @@ impl SignalStrength {
 // ---------------------------------------------------------------------------
 
 /// `ql_sim_get_card_status` status code (`0..=20`; OSLO maps its internal
-/// modem state to this code, `docs/net_abi.md` §3.2).
+/// modem state to this code, `docs/net/net_abi.md` §3.2).
 ///
 /// The "SIM ready" code is **not** statically confirmed (the mapping table is
-/// in `docs/net_abi.md` §3.2); use the code for diagnostics and rely on
+/// in `docs/net/net_abi.md` §3.2); use the code for diagnostics and rely on
 /// [`Modem::wait_registered`] / registration status for network readiness.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub struct SimCardStatus(pub u32);
@@ -156,7 +156,7 @@ impl SimCardStatus {
 /// Raw 48-byte `ql_nw_get_reg_status` output plus the registration predicate.
 ///
 /// The buffer is two 24-byte blocks.  Verified by the disassembly of OSLO's
-/// own wait helper `ql_nw_wait_register` (`docs/net_abi.md` §3.2):
+/// own wait helper `ql_nw_wait_register` (`docs/net/net_abi.md` §3.2):
 /// * `out[0]` (low byte of the first field, block A) and `out[24]` (first
 ///   byte of block B) are the two domains' 3GPP `stat` values;
 /// * `stat == 1` = registered (home), `5` = registered (roaming);
@@ -164,7 +164,7 @@ impl SimCardStatus {
 ///   (`ql_nw_wait_register(.., domain=2)` checks exactly this).
 ///
 /// Which domain is LTE/EPS vs PS and the remaining fields are still being
-/// mapped (`docs/net_abi.md` §3.2); do not rely on them for registration.
+/// mapped (`docs/net/net_abi.md` §3.2); do not rely on them for registration.
 #[derive(Copy, Clone, Debug)]
 pub struct NetworkStatus {
     raw: [u8; 48],
@@ -247,7 +247,7 @@ impl DataCallInfo {
         self.u32_at(4)
     }
 
-    /// `+8`: IPv4 PDP state; **`== 1` means an active PDP** (`docs/net_abi.md` §3.3).
+    /// `+8`: IPv4 PDP state; **`== 1` means an active PDP** (`docs/net/net_abi.md` §3.3).
     #[inline]
     pub fn v4_state(&self) -> u32 {
         self.u32_at(8)

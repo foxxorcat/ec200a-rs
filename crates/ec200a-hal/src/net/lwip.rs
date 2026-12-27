@@ -2,7 +2,7 @@
 //!
 //! ## Threading model
 //! The lwIP socket layer is NOT safe for arbitrary concurrent callers on this
-//! firmware (see `docs/net_abi.md` §5.1: the original APP wraps socket calls
+//! firmware (see `docs/net/net_abi.md` §5.1: the original APP wraps socket calls
 //! in its own mutex).  Every lwIP call in this crate therefore goes through
 //! one global `crate::os::Mutex<()>` created by [`super::init`].  Blocking
 //! waits never hold that lock: they use `lwip_select` in **20 ms slices**
@@ -34,14 +34,14 @@ use ec200a_sys::ffi::{lwip_getsockname, lwip_shutdown};
 use super::error::Error;
 
 // ---------------------------------------------------------------------------
-// Constants (verified in docs/net_abi.md §3.5 + §2; [推] items marked below)
+// Constants (verified in docs/net/net_abi.md §3.5 + §2; [推] items marked below)
 // ---------------------------------------------------------------------------
 
 const AF_INET: i32 = 2;
 pub(super) const SOCK_STREAM: i32 = 1;
 pub(super) const SOCK_DGRAM: i32 = 2;
 const SOL_SOCKET: i32 = 0xFFF;
-/// Read-and-clear socket error (BETA0905, docs/net_abi.md §4.2).
+/// Read-and-clear socket error (BETA0905, docs/net/net_abi.md §4.2).
 const SO_ERROR: i32 = 0x1007;
 const F_SETFL: i32 = 4;
 const O_NONBLOCK: i32 = 1;
@@ -52,12 +52,12 @@ const EAGAIN: i32 = 11;
 const ENOTCONN: i32 = 107;
 const EINPROGRESS: i32 = 115;
 
-/// lwIP `getTcpState()` value for ESTABLISHED (`docs/net_abi.md` §3.5/§5).
+/// lwIP `getTcpState()` value for ESTABLISHED (`docs/net/net_abi.md` §3.5/§5).
 const TCP_STATE_SYN_SENT: i32 = 2;
 const TCP_STATE_SYN_RECEIVED: i32 = 3;
 const TCP_STATE_ESTABLISHED: i32 = 4;
 
-/// `fd_set` size in bytes (32 B = 256 bits; `docs/net_abi.md` §3.5).
+/// `fd_set` size in bytes (32 B = 256 bits; `docs/net/net_abi.md` §3.5).
 const FD_SET_BYTES: usize = 32;
 /// Read direction bit of a reactor request/ready mask (async reactor only).
 #[cfg(feature = "embassy")]
@@ -66,7 +66,7 @@ pub(super) const MASK_READ: u8 = 0b01;
 #[cfg(feature = "embassy")]
 pub(super) const MASK_WRITE: u8 = 0b10;
 /// `lwip_socket()` fd base (0 unless the OSLO lwIP adds `LWIP_SOCKET_OFFSET`;
-/// verified value in `docs/net_abi.md` §5 / §2).
+/// verified value in `docs/net/net_abi.md` §5 / §2).
 const LWIP_SOCKET_OFFSET: i32 = 0;
 /// `lwip_select` polling slice: bounds how long the global lwIP lock is held
 /// by any blocking operation and bounds async wake latency when the reactor
@@ -569,7 +569,7 @@ pub(crate) fn wait_ready_since(
 /// unused).  `masks[i]` holds the requested direction bits on entry
 /// ([`MASK_READ`]/[`MASK_WRITE`]) and the ready bits on return.  Write-armers
 /// also go into the *exceptional* set: lwIP reports a failed connect through
-/// `errevent` (`docs/net_abi.md` §5.4), so that is what wakes a failing async
+/// `errevent` (`docs/net/net_abi.md` §5.4), so that is what wakes a failing async
 /// connect.
 ///
 /// Returns the number of slots with at least one ready bit.
@@ -680,7 +680,7 @@ pub(crate) fn select_fds(fds: &[i32], slice_ms: u32, masks: &mut [u8]) -> Result
 ///
 /// Uses `lwip_getaddrinfo` when `netif_get_default_nw() != NULL`, otherwise
 /// `lwip_getaddrinfo_with_pcid(..., 1)` (the original APP's selection, see
-/// `docs/net_abi.md` §3.4).  Returns the first AF_INET result's address.
+/// `docs/net/net_abi.md` §3.4).  Returns the first AF_INET result's address.
 pub(crate) fn resolve_v4_raw(host: &str) -> Result<Ipv4Addr, Error> {
     // NUL-terminated host copy (stack, zero heap).
     let mut hbuf = [0u8; 256];
@@ -709,7 +709,7 @@ pub(crate) fn resolve_v4_raw(host: &str) -> Result<Ipv4Addr, Error> {
         (rc, err)
     };
 
-    // addrinfo layout (docs/net_abi.md §3.4): +4 family, +16 addrlen,
+    // addrinfo layout (docs/net/net_abi.md §3.4): +4 family, +16 addrlen,
     // +20 ai_addr (pointer to sockaddr_in), +28 ai_next.
     const AI_FAMILY: usize = 4;
     const AI_ADDR: usize = 20;

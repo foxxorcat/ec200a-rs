@@ -3,7 +3,7 @@
 //! UART0 (debug console) is intentionally not represented.  UART2 is the AT
 //! channel and must only be used by an application that owns that channel.
 //! Writes report bytes queued to OSLO. No HAL buffer remains for `flush`.
-//! OSLO exposes no reliable wire-drained event (docs/usb_port3.md section 2.1).
+//! OSLO exposes no reliable wire-drained event (docs/abi/usb_port3.md section 2.1).
 //! UART3 is the USB CDC REPL and lives in `port3`.
 
 use core::marker::PhantomData;
@@ -357,7 +357,7 @@ pub(crate) async fn async_write(port: u32, buf: &[u8]) -> Result<usize, Error> {
         }
         // OSLO's TX task re-reads the callback after a hardware wait. Close
         // may clear it in between, and events have no write ID or length.
-        // Keep the zero-progress timer fallback (docs/usb_port3.md §2.1).
+        // Keep the zero-progress timer fallback (docs/abi/usb_port3.md §2.1).
         Timer::after_millis(1).await;
     }
 }

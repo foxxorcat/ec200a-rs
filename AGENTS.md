@@ -59,7 +59,7 @@ crates/ec200a-rt/           只依赖 ec200a-sys（严禁依赖 ec200a-hal）：
                             可选 feature `crash`（post-format/ASSERT/异常 trampoline + 0x07C7F200 fatal 黑匣子）
 crates/ec200a-hal/          硬件/OS/网络抽象（默认只依赖 ec200a-sys，feature 默认全关）
                             rng — 实例独占的非密码 PCG32，可选 rand_core 0.10 / 0.9 / 0.6
-                            eh02 / eio06 — 旧版 GPIO、延时、阻塞总线和字节流 Trait，详见 docs/hal_api.md
+                            eh02 / eio06 — 旧版 GPIO、延时、阻塞总线和字节流 Trait，详见 docs/hal/hal_api.md
                             port3 — USB port 3（TX 门控 0x06B32F54 + open/write/read）；
                             download — 软进下载（0x07C7F048=0x444B4E4F + cache flush + reset）；
                             os — 零分配 OS 原语（Semaphore/Mutex<T>+MutexGuard/Queue<T: Copy>/Task/
@@ -116,12 +116,9 @@ tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
 tools/ec200a-cli/           Windows 独立主机包，flash / ramdump / gdb，独立依赖和锁文件
-tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/dev_debug_toolchain.md
+tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/tooling/dev_debug_toolchain.md
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
-docs/                       hal_api.md / memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
-                            cellular_abi.md / tls_abi.md / pinout_periph.md / oslo_capabilities.md /
-                            qpy_onchip_abi.md / net_firewall_abi.md / dev_debug_toolchain.md /
-                            oslo_exports.md / oslo_exports.csv / ql_symbols.csv
+docs/                       README.md 总索引，hal/ 接口与选脚、abi/ 底座与导出、net/ 网络、tooling/ 主机工具链
 vendor/                     随仓库保存的 BETA0001 布局参考包和 BETA0002 源包，摘要见 vendor/README.md
 dist/<App>/                 构建产物（gitignore）
 ```
@@ -133,7 +130,7 @@ dist/<App>/                 构建产物（gitignore）
   resolver 槽 `[0x06BF2F84] = 0x06ACB071`。
 * `vendor/QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip`（FBF **BETA0606** 9,418,516 B / OSLO 6,021,120 B）
   **只作为单层 ZIP 布局/压缩模板**，禁止取其任何镜像字节。`tools/verify_zip.py` 会硬拒绝 9,418,516 B 的 FBF。
-* 改 `ec200a-sys` 地址前，必须先在归档的 BETA0905 反汇编里核对（`docs/ql_symbols.csv` 为准）。
+* 改 `ec200a-sys` 地址前，必须先在归档的 BETA0905 反汇编里核对（`docs/abi/ql_symbols.csv` 为准）。
 
 ## 只读逆向归档（不要修改/删除）
 
@@ -155,7 +152,7 @@ dist/<App>/                 构建产物（gitignore）
   重建前将配对 ELF 另存至 `dist/` 其他子目录。历史样本默认先找 `dist/net_demo-4721b65/net_demo.elf`。
   测试使用模拟串口、主机进程、离线回放与 `flash --dry-run`，不操作模组。构建缓存 `tools/ec200a-cli/target/` 已忽略。
   主机下载与调试统一使用 `ec200a-cli`。`--probe-console` 会启动真实引擎，只能在确认无下载目标时显式使用。
-  仅 `PING` 可周期探测，禁止自动重试 BOOT、下载或强杀正在擦写的进程。设备操作边界见[工具链 §1](docs/dev_debug_toolchain.md)。
+  仅 `PING` 可周期探测，禁止自动重试 BOOT、下载或强杀正在擦写的进程。设备操作边界见[工具链 §1](docs/tooling/dev_debug_toolchain.md)。
 * **固件工具链 / edition** 使用 Rust **edition 2024**（workspace `resolver = "3"`，需 rustc ≥ 1.85，本机 1.97.1）。
   裸机 target `armv7r-none-eabi` 没有 `libtest`/`std`，所以每个 crate 的 `[lib]`/`[[bin]]` 都显式
   `test = false`（lib 另有 `doctest = false`、`bench = false`）——**不要删掉这些字段**，否则
@@ -164,28 +161,28 @@ dist/<App>/                 构建产物（gitignore）
   `cargo test`。修改 HAL 时运行 `python -B tools/test_hal.py`，并保留 `tools/build.ps1` 的镜像与 ZIP 校验。
   edition 2024 写法：`unsafe fn` 内的 unsafe 操作也要显式 `unsafe { }` 块；`extern` 块写 `unsafe extern`；
   属性写 `#[unsafe(no_mangle)]` / `#[unsafe(link_section = ...)]` / `#[unsafe(naked)]`。
-* **文档**　[HAL 接口与迁移](docs/hal_api.md)（Trait、错误和编译期借用边界）、
-  [OSLO 能力与封装路线](docs/oslo_capabilities.md)（475 项导出、内部调用前提、风险与验收边界）、
-  [开发与调试工具链](docs/dev_debug_toolchain.md)（刷机预检与擦写边界、JTAG、CP14、ThreadX 多线程 GDB 回放、原厂 YModem、自动复位留痕与 NV 持久性）、
-  `docs/memory_map.md`（Flash/RAM/MPU、APP 安全上限 0x07470000 + heap 区、时间基准）、
-  `docs/boot_abi.md`（LOGO 解压、OSLO 交接、软进下载与 USB 枚举超时（≈0.9 s）、RTOS 信号量/mutex/queue/
-  flag/task/时间基准/resolver/critical-section/embassy 运行时）、`docs/usb_port3.md`（port 3、TX 门控、
-  错误码、诊断块）、`docs/net_abi.md`（4G 驻网/PDP、TCP 监听、异步 reactor 与取消），
-  [QuecPython 片内能力与 ABI](docs/qpy_onchip_abi.md)（实际注册表、USBNET 与端口回退、短信、蜂窝事件、电源和 NV），
-  [网络防火墙与流量计数](docs/net_firewall_abi.md)（p5 低地址映射、规则表、NAT、驱动计数与 RNDIS 验收），
-  [蜂窝诊断 ABI](docs/cellular_abi.md)（标识符、CSQ 和 36 B 信号快照），
-  [TLS 客户端 ABI](docs/tls_abi.md)（BETA0905 对象跨度、BIO、CA 和连续连接验收），
-  `docs/eth_pm_abi.md`（以太网 RMII/YT8512H 驱动与 PHY 选型（YT8522H 不可
+* **文档**　[分类总索引](docs/README.md)、[HAL 接口与迁移](docs/hal/hal_api.md)（Trait、错误和编译期借用边界）、
+  [OSLO 能力与封装路线](docs/abi/oslo_capabilities.md)（475 项导出、内部调用前提、风险与验收边界）、
+  [开发与调试工具链](docs/tooling/dev_debug_toolchain.md)（刷机预检与擦写边界、JTAG、CP14、ThreadX 多线程 GDB 回放、原厂 YModem、自动复位留痕与 NV 持久性）、
+  `docs/abi/memory_map.md`（Flash/RAM/MPU、APP 安全上限 0x07470000 + heap 区、时间基准）、
+  `docs/abi/boot_abi.md`（LOGO 解压、OSLO 交接、软进下载与 USB 枚举超时（≈0.9 s）、RTOS 信号量/mutex/queue/
+  flag/task/时间基准/resolver/critical-section/embassy 运行时）、`docs/abi/usb_port3.md`（port 3、TX 门控、
+  错误码、诊断块）、`docs/net/net_abi.md`（4G 驻网/PDP、TCP 监听、异步 reactor 与取消），
+  [QuecPython 片内能力与 ABI](docs/abi/qpy_onchip_abi.md)（实际注册表、USBNET 与端口回退、短信、蜂窝事件、电源和 NV），
+  [网络防火墙与流量计数](docs/net/net_firewall_abi.md)（p5 低地址映射、规则表、NAT、驱动计数与 RNDIS 验收），
+  [蜂窝诊断 ABI](docs/net/cellular_abi.md)（标识符、CSQ 和 36 B 信号快照），
+  [TLS 客户端 ABI](docs/net/tls_abi.md)（BETA0905 对象跨度、BIO、CA 和连续连接验收），
+  `docs/abi/eth_pm_abi.md`（以太网 RMII/YT8512H 驱动与 PHY 选型（YT8522H 不可
   直换，优先 YT8512H 3.3 V）、低功耗 pm/autosleep/wakelock 与 DRX 前提、Flash FS_U/FS_B 文件 API 与
   `0x8F0000..0xE70000` 保留区/禁区；**FS/pm 已接 FFI**（`ql_fopen`/`ql_fclose`/`ql_fread`/`ql_fwrite`/
   `ql_fseek`/`ql_remove`/`ql_rename`/`ql_stat`、`ql_autosleep_enable_safty`/`ql_sleep_flags_*`/
   `ql_usb_get_connect_state`；无 `ql_ftell`/`ql_spi_release`/`ql_i2c_release` 导出）、
-  `docs/pinout_periph.md`（EC200A-CNHA 外设引脚与底层
+  `docs/hal/pinout_periph.md`（EC200A-CNHA 外设引脚与底层
   编号对照（QuecPython `Pin.GPIO1..47`→app 47 项表→芯片 GPIO 号→OSLO `ql_gpio/eint`；UART0/1/2、SPI0/1、I2C0
   端口与物理脚/签名/结构体；RMII/UART0/boot strap 冲突；1.8 V 1 kΩ 环回接线：GPIO28→GPIO29、UART1 63/66、
   SPI0 38/39、I2C 41/42+4.7 kΩ 上拉。**GPIO/ExtInt、UART、SPI、I2C、ADC、RTC、软件 WDT 已接 FFI**，见 `ec200a_hal` 的
-  `periph` feature）、`docs/oslo_exports.md` + `docs/oslo_exports.csv`（474 静态项 +
-  1 预置项：名/地址/Thumb/分类；439 项已哈希核对，未恢复名称留空，**不得猜测/编造**）、`docs/ql_symbols.csv`
+  `periph` feature）、`docs/abi/oslo_exports.md` + `docs/abi/oslo_exports.csv`（474 静态项 +
+  1 预置项：名/地址/Thumb/分类；439 项已哈希核对，未恢复名称留空，**不得猜测/编造**）、`docs/abi/ql_symbols.csv`
   （`ql_*` 签名）。新事实写进对应主题文件并原地更新。
 * **代码**：`unsafe` 只出现在 `ec200a-sys`/`ec200a-rt`/`ec200a-hal` 的硬件/ABI 边界及
   `apps/*` 启动胶水；`apps/*` 只调用 HAL 封装。`#![no_std]`、`panic = abort`。
@@ -223,13 +220,13 @@ dist/<App>/                 构建产物（gitignore）
   `netif_*`、`mbedtls_*`、`quectel_nv_fat_*`、pender 和间接唤醒，时钟计数读取沿用白名单。
   `net_demo` 的 `N14` 核对四类回调仅入队并锁外唤醒，`N15` 核对短信、NV 和停拨的后台命令边界。
   `N16` 核对 netmgr 指纹、只读访问、表与网卡范围及命令入口。`N17` 核对单次代理的地址、来源检查、异步收发和超时清理。
-* **新增 FFI 前**：先在 `docs/oslo_exports.csv` 查名字/地址，再在归档 BETA0905 反汇编里核对 C 签名、
-  参数顺序、超时单位（ms vs tick）与返回值（`docs/boot_abi.md` §6 已核对的有：`ql_rtos_semaphore_*`、
+* **新增 FFI 前**：先在 `docs/abi/oslo_exports.csv` 查名字/地址，再在归档 BETA0905 反汇编里核对 C 签名、
+  参数顺序、超时单位（ms vs tick）与返回值（`docs/abi/boot_abi.md` §6 已核对的有：`ql_rtos_semaphore_*`、
   `ql_rtos_mutex_*`、`ql_rtos_queue_*`、`ql_rtos_flag_*`、`ql_rtos_task_*`（含 `task_delete`/`task_get_current_ref`）、
   `ql_rtos_get_systicks`、`ql_uart_*`、`ql_power_reset`、`cache_clean_invalidate`；
-  网络/lwIP 见 `docs/net_abi.md`：`ql_sim_*`、`ql_nw_*`、`ql_start/stop_data_call`、
+  网络/lwIP 见 `docs/net/net_abi.md`：`ql_sim_*`、`ql_nw_*`、`ql_start/stop_data_call`、
   `ql_get_data_call_info`、`lwip_*`、`netif_get_default_nw`）。
-  `docs/oslo_exports.csv` 由 `tools/ida/export_oslo_exports.py --archive <归档>` 生成（只读归档）。
+  `docs/abi/oslo_exports.csv` 由 `tools/ida/export_oslo_exports.py --archive <归档>` 生成（只读归档）。
 * **ABI 常量单一来源**：地址只在 `crates/ec200a-sys/src/addr.rs` 定义；`tools/check_image.py`
   保留一份独立期望表用于交叉核对（两者必须一致）。
 * **产物命名**：`dist/<App>/EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_<App>.zip`（刷机包）、

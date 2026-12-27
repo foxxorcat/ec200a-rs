@@ -3,7 +3,7 @@
 /// Failure of a cellular management or lwIP socket operation.
 ///
 /// Socket calls return `-1` with the error in `ql_get_soc_errno()`; OSLO
-/// management calls return their own negative codes (see `docs/net_abi.md`).
+/// management calls return their own negative codes (see `docs/net/net_abi.md`).
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum Error {
     /// Caller passed an invalid argument (NULL/host too long/non-IPv4, ...).

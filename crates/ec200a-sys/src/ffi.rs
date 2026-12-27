@@ -112,7 +112,7 @@ oslo_binding!(mbedtls_x509_crt_parse_der, MBEDTLS_X509_CRT_PARSE_DER);
 /// NW and SMS have distinct single callbacks with the same borrowed payload ABI.
 pub type EventCallback = unsafe extern "C" fn(u32, *const u8, u32, *mut u8);
 
-// BETA0905, docs/qpy_onchip_abi.md §§3–6. Register static callbacks only.
+// BETA0905, docs/abi/qpy_onchip_abi.md §§3–6. Register static callbacks only.
 unsafe extern "C" {
     pub fn ql_wan_start(cb: unsafe extern "C" fn(u32, i32)) -> i32;
     pub fn ql_sim_add_event_handler(cb: unsafe extern "C" fn(u32, *mut u8), ctx: *mut u8) -> i32;
@@ -136,7 +136,7 @@ unsafe extern "C" {
     pub fn quectel_nv_fat_delete_file(path: *const u8) -> i32;
 }
 
-// See docs/{cellular_abi,pinout_periph,net_abi}.md. Only use in tasks with
+// See docs/net/cellular_abi.md, docs/hal/pinout_periph.md and docs/net/net_abi.md. Only use in tasks with
 // IRQ enabled. Signal output is nine aligned i32 words. ADC read returns 1
 // for success. WDT init requires a live three-word config, not an enable bit.
 unsafe extern "C" {
@@ -157,7 +157,7 @@ unsafe extern "C" {
     pub fn ql_sim_get_imsi(out: *mut u8, len: u32) -> i32;
     pub fn ql_sim_get_iccid(out: *mut u8, len: u32) -> i32;
     pub fn ql_nw_get_signal_strength(out: *mut i32) -> i32;
-    // See docs/qpy_onchip_abi.md. Active modem, no SIM argument. The cell
+    // See docs/abi/qpy_onchip_abi.md. Active modem, no SIM argument. The cell
     // and NITZ buffers must be word-aligned, including on error paths.
     pub fn ql_nw_get_operator_name(out: *mut [u8; 74]) -> i32;
     pub fn ql_nw_get_cell_info(out: *mut [u32; 256]) -> i32;
@@ -193,7 +193,7 @@ unsafe extern "C" {
     pub fn ql_adc_deinit() -> i32;
 }
 
-/// Private-to-firmware layouts and C callback contracts are in docs/tls_abi.md.
+/// Private-to-firmware layouts and C callback contracts are in docs/net/tls_abi.md.
 /// All objects must be independent, initialized and stable until matching free.
 pub mod tls {
     pub type Rng = unsafe extern "C" fn(*mut u8, *mut u8, u32) -> i32;
@@ -300,7 +300,7 @@ global_asm!(
     OSLO_THUMB_STUB ql_uart_read,              0x552B, 0x06A5   /* 0x06A5552B */
     OSLO_THUMB_STUB ql_uart_get_rx_data_len,   0x5639, 0x06A5   /* 0x06A55639 */
 
-    /* ---- on-chip peripherals (docs/pinout_periph.md) ----------------------- */
+    /* ---- on-chip peripherals (docs/hal/pinout_periph.md) ----------------------- */
     OSLO_THUMB_STUB ql_gpio_init,              0x3F89, 0x06A5   /* 0x06A53F89 */
     OSLO_THUMB_STUB ql_gpio_deinit,            0x407B, 0x06A5   /* 0x06A5407B */
     OSLO_THUMB_STUB ql_gpio_set_level,         0x409F, 0x06A5   /* 0x06A5409F */
@@ -343,7 +343,7 @@ global_asm!(
     OSLO_THUMB_STUB ql_usbdect_register_cb,    0xA975, 0x06AD   /* 0x06ADA975 */
     OSLO_THUMB_STUB ql_usbdect_unregister_cb,  0xA979, 0x06AD   /* 0x06ADA979 */
 
-    /* ---- 4G attach / PDP / lwIP socket API (docs/net_abi.md) ---------------- */
+    /* ---- 4G attach / PDP / lwIP socket API (docs/net/net_abi.md) ---------------- */
     /* `ql_*` live in OSLO p4 (base 0x069F0000), `lwip_*`/`netif_*` in p2 (base 0x06570000). */
     OSLO_THUMB_STUB ql_sim_get_card_status,    0x6209, 0x06A5   /* 0x06A56209 */
     OSLO_THUMB_STUB ql_nw_get_reg_status,      0x1FAB, 0x06AB   /* 0x06AB1FAB */
@@ -589,7 +589,7 @@ unsafe extern "C" {
     /// (`*(u32*)0x06B47AB8`, read under an IRQ-disabled critical section).
     /// **1 tick = 5 ms (200 Hz)**; 32-bit, wraps after ~248.5 days.  No locks,
     /// safe from task or ISR context once the OS tick timer runs.
-    /// See `docs/memory_map.md` §5 / `docs/boot_abi.md` §6.2.
+    /// See `docs/abi/memory_map.md` §5 / `docs/abi/boot_abi.md` §6.2.
     pub fn ql_rtos_get_systicks() -> u32;
 
     /// `void ql_power_reset(void)` — resets the module ~1 s later.
@@ -609,8 +609,8 @@ unsafe extern "C" {
 
     // =========================================================================
     // On-chip peripherals — GPIO/ExtInt, UART, SPI, I2C, FS_U files, PM
-    // Addresses/types verified in `docs/pinout_periph.md` and
-    // `docs/eth_pm_abi.md` (BETA0905).  All `pin` arguments are **chip GPIO
+    // Addresses/types verified in `docs/hal/pinout_periph.md` and
+    // `docs/abi/eth_pm_abi.md` (BETA0905).  All `pin` arguments are **chip GPIO
     // numbers 0..=127**, never the QuecPython `Pin.GPIOx` index
     // (`ec200a_hal::gpio::PinId` does that translation).
     // =========================================================================
@@ -747,7 +747,7 @@ unsafe extern "C" {
 
     /// `int ql_fopen(const char *path, const char *mode)` — FS_U file API
     /// (p4 thunk → p3 `FDI_fopen`; FAT-style metadata layer, see
-    /// `docs/eth_pm_abi.md` §7.2 — whether it lands on the FS_U littlefs volume
+    /// `docs/abi/eth_pm_abi.md` §7.2 — whether it lands on the FS_U littlefs volume
     /// is **[未]**).
     ///
     /// `mode` length 2..=3, **second char must be `b`/`B`**, third optional
@@ -825,7 +825,7 @@ unsafe extern "C" {
     pub fn cache_clean_invalidate();
 
     // =========================================================================
-    // 4G attach / SIM / PDP / lwIP socket API — see `docs/net_abi.md`
+    // 4G attach / SIM / PDP / lwIP socket API — see `docs/net/net_abi.md`
     //
     // `ql_*` are OSLO p4 adapters (they post commands to OSLO's own network
     // task / talk to the modem; never call them from an ISR).  `lwip_*` are the
@@ -841,7 +841,7 @@ unsafe extern "C" {
     /// Queries the SIM/modem card state into `*status` (one `int`, 0..20; the
     /// adapter always returns `0`).  `*status` is a composite code built from
     /// the modem's `gSimStatus` (`[0x6B37148]`) and the SIM state machine
-    /// (`[0x6B3714A]`); the full mapping table is in `docs/net_abi.md` §3.2.
+    /// (`[0x6B3714A]`); the full mapping table is in `docs/net/net_abi.md` §3.2.
     /// Observed anchors: **`0` = SIM removed / not present**; **`1` = likely
     /// normal/ready** (when `gSimStatus == 0`; the exact "ready" code is not
     /// fully confirmed); **`20` = unknown / not ready** (also the power-on
@@ -864,7 +864,7 @@ unsafe extern "C" {
     /// not-registered / searching / denied / unknown states.  Recommended
     /// predicate: `(out[0] & 0xFF) ∈ {1,5} && out[24] ∈ {1,5}` (or just call
     /// [`ql_nw_wait_register`]).  All other fields are not verified — see
-    /// `docs/net_abi.md` §3.2.
+    /// `docs/net/net_abi.md` §3.2.
     pub fn ql_nw_get_reg_status(out48: *mut u8) -> i32;
 
     /// `int ql_nw_wait_register(u32 timeout_s, u32 domain)`
@@ -905,7 +905,7 @@ unsafe extern "C" {
     ///   `0x6F11B74` — the same slot used by `ql_get_data_call_info` /
     ///   `ql_stop_data_call` / `ql_set_auto_connect`; **not** a profile/CID
     ///   index and 0xFF is not accepted here.  Default `1`.  See
-    ///   `docs/net_abi.md` §5.3.
+    ///   `docs/net/net_abi.md` §5.3.
     /// * `ip_version`: `0`=IPv4, `1`=IPv6, `2`=IPv4+IPv6.
     /// * `auth_type`: `0..3` (0 = none).
     ///
@@ -931,7 +931,7 @@ unsafe extern "C" {
 
     /// `int ql_get_data_call_info(u8 sim_id, u8 ip_version, void *info84)`
     ///
-    /// Fills the 84-byte `ql_data_call_info_s` (`docs/net_abi.md` §3.3) with the
+    /// Fills the 84-byte `ql_data_call_info_s` (`docs/net/net_abi.md` §3.3) with the
     /// current PDP state and assigned addresses (network byte order).  Returns
     /// `0` on success; `-1` on failure (`sim_id` not in 1..8/255,
     /// `ip_version > 2`, or `info84 == NULL`).  `info84[0]` echoes `sim_id`;
@@ -969,7 +969,7 @@ unsafe extern "C" {
     /// is allocated from index 0 — there is **no `LWIP_SOCKET_OFFSET`**, and
     /// **fd 0 is valid**; use `-1` for "invalid") or `-1` with errno
     /// (`105` ENOBUFS when the table is full, `22` EINVAL for a bad type,
-    /// `9` EBADF).  `fd_set` bit index is the fd itself; see `docs/net_abi.md`
+    /// `9` EBADF).  `fd_set` bit index is the fd itself; see `docs/net/net_abi.md`
     /// §3.5.
     pub fn lwip_socket(domain: i32, ty: i32, protocol: i32) -> i32;
 
@@ -986,7 +986,7 @@ unsafe extern "C" {
     /// the in-progress case is `-1` with `errno == 115` (EINPROGRESS: netconn
     /// returns `-5` → `err2errno(-5)=115`); wait for writability with
     /// `lwip_select`, then confirm with `lwip_getTcpState(fd) == 4` (see
-    /// `docs/net_abi.md` §4.2).  A blocking socket waits for the handshake.
+    /// `docs/net/net_abi.md` §4.2).  A blocking socket waits for the handshake.
     pub fn lwip_connect(s: i32, name: *const u8, namelen: u32) -> i32;
 
     /// `int lwip_send(int s, const void *data, size_t size, int flags)` —
@@ -1042,7 +1042,7 @@ unsafe extern "C" {
     /// `0` on timeout, `-1` with errno (`9` EBADF) on error.  The sets are
     /// modified in place to keep only ready bits.  For a non-blocking connect:
     /// wait on `writefds`, then confirm `lwip_getTcpState(fd) == 4` (see
-    /// `docs/net_abi.md` §3.5/§4.2).
+    /// `docs/net/net_abi.md` §3.5/§4.2).
     pub fn lwip_select(
         maxfdp1: i32,
         readfds: *mut u8,
@@ -1076,7 +1076,7 @@ unsafe extern "C" {
     /// `int lwip_getsockopt(int s, int level, int optname, void *optval,
     ///                      socklen_t *optlen)` — `*optlen` is in/out.  The
     /// `SO_ERROR` (`level=0xFFF, optname=0x1007`) error code is the pending
-    /// socket error; see `docs/net_abi.md` §4.2/§3.5 for the verified option
+    /// socket error; see `docs/net/net_abi.md` §4.2/§3.5 for the verified option
     /// set.  Returns `0` or `-1` with errno.
     pub fn lwip_getsockopt(
         s: i32,
@@ -1101,7 +1101,7 @@ unsafe extern "C" {
     /// **not** free `ai_addr` separately.  Returns `0` on success, a non-zero
     /// lwIP `EAI_*` code (not `-1`, and errno is not set) on failure.  Free
     /// with `lwip_freeaddrinfo`.  Layout and the verified `hints` fields:
-    /// `docs/net_abi.md` §3.4.
+    /// `docs/net/net_abi.md` §3.4.
     pub fn lwip_getaddrinfo(
         node: *const u8,
         service: *const u8,

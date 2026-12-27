@@ -1,7 +1,7 @@
 //! USB REPL port (UART port 3) — safe wrappers around the OSLO `ql_uart_*` API
 //! and the TX gate.
 //!
-//! Verified semantics (see `docs/usb_port3.md`):
+//! Verified semantics (see `docs/abi/usb_port3.md`):
 //!
 //! * `ql_uart_open(3, 115200, 0)` — port 3 ignores the baud/config arguments;
 //!   returns `0` (ok), `-2` (already open), `-4` (port out of range),

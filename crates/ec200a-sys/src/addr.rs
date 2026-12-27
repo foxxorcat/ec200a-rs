@@ -2,7 +2,7 @@
 //!
 //! All values are verified against the vendor packages / silicon and are the
 //! only addresses the rest of the workspace may use.  Base version must match:
-//! `docs/boot_abi.md` §"底座版本".
+//! `docs/abi/boot_abi.md` §"底座版本".
 
 /// Release tag of the vendor package that provides all images.
 pub const RELEASE_TAG: &str = "BETA0002";
@@ -19,7 +19,7 @@ pub const LOAD_BASE: usize = 0x0733_0000;
 /// Upper bound (exclusive) of the APP load window (loader hard limit, 0x14FFFC bytes).
 pub const RAM_END: usize = 0x0747_FFFC;
 
-/// BETA0905 decompressed segments (docs/memory_map.md §3.1). Keep the gaps
+/// BETA0905 decompressed segments (docs/abi/memory_map.md §3.1). Keep the gaps
 /// out of the ASSERT string allowlist even where the MPU maps a larger bank.
 pub const OSLO_DATA_START: usize = 0x06B0_2F58;
 pub const OSLO_SEGMENTS: &[(usize, usize)] = &[
@@ -138,7 +138,7 @@ pub mod pm {
     ];
 }
 
-/// BETA0905 internal data only. See docs/net_firewall_abi.md for the corresponding
+/// BETA0905 internal data only. See docs/net/net_firewall_abi.md for the corresponding
 /// p2 literals, p5 driver statistics pointers and the limits of these counters.
 pub mod netmgr {
     pub const FIREWALL: usize = 0x06ED_1F28;
@@ -268,7 +268,7 @@ pub const QL_RTOS_FLAG_RELEASE: usize = 0x06A5_3F2F;
 pub const QL_RTOS_FLAG_DELETE: usize = 0x06A5_3F43;
 
 /// `void ql_power_reset(void)` — resets the module about 1 s later.
-/// Only used by the verified soft-download path (`docs/boot_abi.md`).
+/// Only used by the verified soft-download path (`docs/abi/boot_abi.md`).
 pub const QL_POWER_RESET: usize = 0x06AB_64A3;
 
 /// `int ql_uart_open(u32 port, u32 baud, u32 cfg_b)`.
@@ -279,7 +279,7 @@ pub const QL_UART_OPEN: usize = 0x06A5_4BE5;
 
 /// `int ql_uart_write(u32 port, const void *buf, u32 len)`.
 /// Enqueues into the port's 4 KiB TX ring; positive = bytes queued, negative
-/// error (see `docs/usb_port3.md`).  Does **not** check the TX gate — the
+/// error (see `docs/abi/usb_port3.md`).  Does **not** check the TX gate — the
 /// QlUARTTx task does, and drops (frees) data while the gate is 0.
 pub const QL_UART_WRITE: usize = 0x06A5_5293;
 
@@ -296,21 +296,21 @@ pub const QL_UART_GET_RX_DATA_LEN: usize = 0x06A5_5639;
 pub const CACHE_CLEAN_INVALIDATE: usize = 0x0694_763C;
 
 // ---------------------------------------------------------------------------
-// 4G attach / SIM / PDP / lwIP socket API (docs/net_abi.md)
+// 4G attach / SIM / PDP / lwIP socket API (docs/net/net_abi.md)
 //
 // `ql_*` are OSLO p4 adapters (p4 base 0x069F0000); `lwip_*`/`netif_*` are the
 // lwIP 2.x socket port in p2 (base 0x06570000).  Values are the Thumb entry
 // (CSV `fn` = `oslo_addr | 1`) of each export; signatures/semantics are
-// documented at the declarations in `ffi.rs` and in `docs/net_abi.md`.
+// documented at the declarations in `ffi.rs` and in `docs/net/net_abi.md`.
 // ---------------------------------------------------------------------------
 
 /// `int ql_sim_get_card_status(int *status)` — SIM/modem state into `*status`
-/// (0..20; table in `docs/net_abi.md` §3.2). Returns 0 on success.
+/// (0..20; table in `docs/net/net_abi.md` §3.2). Returns 0 on success.
 pub const QL_SIM_GET_CARD_STATUS: usize = 0x06A5_6209;
 
 /// `int ql_nw_get_reg_status(void *out48)` — copies the 48-byte registration
 /// snapshot (two 24-byte blocks); returns 0, or 1 when `out48 == NULL`.
-/// Field offsets/enums: `docs/net_abi.md` §3.2.
+/// Field offsets/enums: `docs/net/net_abi.md` §3.2.
 pub const QL_NW_GET_REG_STATUS: usize = 0x06AB_1FAB;
 
 /// `int ql_nw_wait_register(u32 timeout_s, u32 domain)` — OSLO's own
@@ -318,7 +318,7 @@ pub const QL_NW_GET_REG_STATUS: usize = 0x06AB_1FAB;
 /// event flag; returns `0` once registered (3GPP `stat` 1 or 5), `1` on
 /// timeout/error.  `domain`: 0 = checks `out[24]`, 1 = checks `out[0]`,
 /// 2 = both.  `timeout_s`: 0 = one check, `0xFFFF_FFFF` = forever, other
-/// values are waited in <= 20 s slices.  See `docs/net_abi.md` §3.2.
+/// values are waited in <= 20 s slices.  See `docs/net/net_abi.md` §3.2.
 pub const QL_NW_WAIT_REGISTER: usize = 0x06AB_3537;
 
 /// `int ql_nw_get_apn(char *buf, u32 idx)` — APN string for profile idx (0/1);
@@ -341,7 +341,7 @@ pub const QL_START_DATA_CALL: usize = 0x06AB_59A5;
 pub const QL_STOP_DATA_CALL: usize = 0x06AB_5E5F;
 
 /// `int ql_get_data_call_info(u8 sim_id, u8 ip_version, void *info84)` —
-/// fills the 84-byte `ql_data_call_info_s` (`docs/net_abi.md` §3.3);
+/// fills the 84-byte `ql_data_call_info_s` (`docs/net/net_abi.md` §3.3);
 /// 0 = success, -1 = failure.
 pub const QL_GET_DATA_CALL_INFO: usize = 0x06AB_587F;
 
@@ -458,7 +458,7 @@ pub const UART_BAUD: u32 = 115_200;
 //
 // Every address below is a **Thumb entry** (odd, thumb bit set) of an OSLO p4
 // (base `0x069F0000`) export; the code sits at the even address.  Sources:
-// `docs/pinout_periph.md` and `docs/eth_pm_abi.md` (both IDA-verified against
+// `docs/hal/pinout_periph.md` and `docs/abi/eth_pm_abi.md` (both IDA-verified against
 // the BETA0905 expansion table at `0x06BF4xxx`).
 
 /// `int ql_gpio_init(int pin, int dir, int pull, int level)`
@@ -571,7 +571,7 @@ pub const QL_I2C_READ_EXT_DELAY: usize = 0x06AD_9A71;
 
 /// `int ql_fopen(const char *path, const char *mode)` — file API
 /// (p4 thunk → p3 `FDI_fopen`; FAT-style metadata layer, see
-/// `docs/eth_pm_abi.md` §7.2 — whether it lands on the FS_U littlefs volume is
+/// `docs/abi/eth_pm_abi.md` §7.2 — whether it lands on the FS_U littlefs volume is
 /// **[未]**).
 ///
 /// `mode` length 2..=3, **second char must be `b`/`B`**, third optional `+`:
@@ -656,7 +656,7 @@ pub const QL_DEV_GET_IMEI: usize = 0x06AC_9EA5;
 pub const QL_SIM_GET_IMSI: usize = 0x06A5_62C7;
 pub const QL_SIM_GET_ICCID: usize = 0x06A5_6313;
 pub const QL_NW_GET_SIGNAL_STRENGTH: usize = 0x06AB_2151;
-// BETA0905 #93–95, #119/#122, #183/#184/#189. See docs/qpy_onchip_abi.md.
+// BETA0905 #93–95, #119/#122, #183/#184/#189. See docs/abi/qpy_onchip_abi.md.
 pub const QL_GET_POWERUP_REASON: usize = 0x06AB_64ED;
 pub const QL_GET_POWERDOWN_REASON: usize = 0x06AB_655F;
 pub const QL_GET_BATTERY_VOL: usize = 0x06AB_659D;
@@ -666,7 +666,7 @@ pub const QL_NW_GET_NITZ_TIME_INFO: usize = 0x06AB_1F07;
 pub const QL_NW_GET_OPERATOR_NAME: usize = 0x06AB_1F41;
 pub const QL_NW_GET_CELL_INFO: usize = 0x06AB_217F;
 pub const QL_NW_GET_CSQ: usize = 0x06AB_1E37;
-// BETA0905 event slots, SMS and NV FAT. See docs/qpy_onchip_abi.md §§3–6.
+// BETA0905 event slots, SMS and NV FAT. See docs/abi/qpy_onchip_abi.md §§3–6.
 pub const QL_WAN_START: usize = 0x06AB_5875;
 pub const QL_SIM_ADD_EVENT_HANDLER: usize = 0x06A5_6BB9;
 pub const QL_NW_ADD_EVENT_HANDLER: usize = 0x06AB_352D;

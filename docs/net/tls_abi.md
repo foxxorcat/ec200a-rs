@@ -1,6 +1,6 @@
 # OSLO TLS 1.2 客户端 ABI（BETA0002 / BETA0905）
 
-[核] 指本版原始指令、交叉引用和导出表能直接确认。[推] 为 Rust 的封装决策。[未] 需要实机或厂商进一步验证。地址为 p4 偶入口，名称和 Thumb 指针逐一对应 [oslo_exports.csv](oslo_exports.csv)。使用 [ida_eval.py](../tools/ida/ida_eval.py) 查询 p4 数据库副本的函数、调用和反编译，结合 [export_oslo_exports.py](../tools/ida/export_oslo_exports.py) 的表项与原始字节复核。IDA 将多个尾跳清零的函数识别成 noreturn，需同时看跳板参数和调用者。以下仅适用于该固件。
+[核] 指本版原始指令、交叉引用和导出表能直接确认。[推] 为 Rust 的封装决策。[未] 需要实机或厂商进一步验证。地址为 p4 偶入口，名称和 Thumb 指针逐一对应 [oslo_exports.csv](../abi/oslo_exports.csv)。使用 [ida_eval.py](../../tools/ida/ida_eval.py) 查询 p4 数据库副本的函数、调用和反编译，结合 [export_oslo_exports.py](../../tools/ida/export_oslo_exports.py) 的表项与原始字节复核。IDA 将多个尾跳清零的函数识别成 noreturn，需同时看跳板参数和调用者。以下仅适用于该固件。
 
 ## 1. 外层对象的实际跨度
 
@@ -19,7 +19,7 @@
 ## 2. 函数原型与 BIO
 
 - [核] `0x06AB0340..48` 调 `ssl_config_defaults(conf,0,0,0)` 选择客户端、流式、默认预设。`0x06A79FF2/0x06A79FEA` 写入最小和最大版本各两字节，均传 3、3。`0x06A7A112..122` 仅端点 0 进 `0x06AD9184`，端点 1 返回 `-0x7080`。
-- [核] `0x06AB0518..052C` 调 `ctr_drbg_seed(drbg,entropy_func,entropy,custom,len)`（第五参为栈上长度），再调 `ssl_conf_rng(conf,ctr_drbg_random,drbg)`。两个随机回调均为 `int(void *,u8 *,u32)`。`0x06AC27B2` 登记时间采样和共享软件 PRNG，见 [HAL 熵源核查](hal_api.md#beta0905-熵源核查)。[未] 初始熵质量和硬件来源。播种失败终止握手。
+- [核] `0x06AB0518..052C` 调 `ctr_drbg_seed(drbg,entropy_func,entropy,custom,len)`（第五参为栈上长度），再调 `ssl_conf_rng(conf,ctr_drbg_random,drbg)`。两个随机回调均为 `int(void *,u8 *,u32)`。`0x06AC27B2` 登记时间采样和共享软件 PRNG，见 [HAL 熵源核查](../hal/hal_api.md#beta0905-熵源核查)。[未] 初始熵质量和硬件来源。播种失败终止握手。
 - [核] `0x06AB056A/057E` 分别传认证模式 0 和 2。`0x06A79D74` 保存至配置字 bit2..3。CA 链和 CRL 在 `0x06A79E38` 写入 `+0x54/+0x58`。`0x06AC83C2` 按尾零与 PEM 头判断，`0x06AC8334` 接收原始 DER。解析返回正数表示存在未成功解析的条目，封装要求 0。`0x06A79F44` 复制主机名到 `ssl+0xE4` 指针指向的新分配，`0x06AD4BB0..4C18` 用于 ClientHello 的 server_name，`0x06A78D6E..80` 传给证书验证。`0x06A7A046` 取会话 `+0x64` 验证位，无会话返回全 1。
 - [核] `0x06A79D9E` 接收 `R0=ssl, R1=ctx, R2=send, R3=recv, [SP]=recv_timeout`。入口压入 8 B 后读 `[SP+8]`，依次将 ctx、三个函数指针写入 `+0x28/+0x1C/+0x20/+0x24`。下列原型按 ARM AAPCS，长度为本机 32 位 size_t。
 
@@ -50,7 +50,7 @@
 
 ## 5. net_demo 的信任根与实机验收
 
-[核] [demo-roots.pem](../apps/net_demo/src/demo-roots.pem) 的前五张来自本机 Git for Windows 的 `mingw64/etc/ssl/certs/ca-bundle.crt`。其余 14 张来自本机 certifi 2024.02.02 的 Mozilla 公共 CA 集合，前五张也已逐张与该集合比对。19 张均检查了 CA 基本约束、有效期、自签名和 DER 的 SHA-256。生产部署应按实际站点和更新策略维护更小的信任集。
+[核] [demo-roots.pem](../../apps/net_demo/src/demo-roots.pem) 的前五张来自本机 Git for Windows 的 `mingw64/etc/ssl/certs/ca-bundle.crt`。其余 14 张来自本机 certifi 2024.02.02 的 Mozilla 公共 CA 集合，前五张也已逐张与该集合比对。19 张均检查了 CA 基本约束、有效期、自签名和 DER 的 SHA-256。生产部署应按实际站点和更新策略维护更小的信任集。
 
 | 根证书 | SHA-256 |
 |---|---|

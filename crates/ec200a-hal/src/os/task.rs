@@ -27,7 +27,7 @@ pub struct Task {
 }
 
 // The handle is an opaque OS object; deleting it from another thread is an
-// OS-level operation (see `docs/boot_abi.md` §6.6 for the verified semantics).
+// OS-level operation (see `docs/abi/boot_abi.md` §6.6 for the verified semantics).
 unsafe impl Send for Task {}
 
 impl Task {

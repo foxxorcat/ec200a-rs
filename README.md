@@ -64,10 +64,10 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 
 看到 `DRY RUN PASS app=bringup` 表示镜像、布局、目录可写性和引擎副本通过检查。`--dry-run` 不枚举 USB、不开串口、不启动下载器。
 
-> **全包下载有擦写风险。** 去掉 `--dry-run` 将启动真实下载流程，`--app` 仅选择固件包。引导区、FS_U、FS_B、WIFI 和 CALW 都可能被改写。先阅读[刷机条件与实测](docs/dev_debug_toolchain.md) §1.3–1.4，确认备份、独立恢复途径、供电和唯一目标设备。`--probe-console` 也会启动真实引擎。
+> **全包下载有擦写风险。** 去掉 `--dry-run` 将启动真实下载流程，`--app` 仅选择固件包。引导区、FS_U、FS_B、WIFI 和 CALW 都可能被改写。先阅读[刷机条件与实测](docs/tooling/dev_debug_toolchain.md) §1.3–1.4，确认备份、独立恢复途径、供电和唯一目标设备。`--probe-console` 也会启动真实引擎。
 
 - **下载**使用仓库内的 SWDConsole 和 Windows ConPTY（Windows 10 1809 起或 Windows 11）。`--repl-port COMx` 指定 REPL 口，`--ping` 在重枚举后最多探测 30 秒，`bringup` 不支持。存活探测失败时先看串口日志，不要自动重刷。
-- **接收**用 `ramdump` 等待已进入原厂 Dump 模式的 `2C7C:6000` 设备。它会发送协议控制字节，不负责触发断言。实机准备与恢复流程见[工具链 §4.3.4](docs/dev_debug_toolchain.md)。
+- **接收**用 `ramdump` 等待已进入原厂 Dump 模式的 `2C7C:6000` 设备。它会发送协议控制字节，不负责触发断言。实机准备与恢复流程见[工具链 §4.3.4](docs/tooling/dev_debug_toolchain.md)。
 - **回放**用 `gdb` 读取私有 Dump 或黑匣子文本。提供配对 ELF 后自动启动 PATH 中的 `arm-none-eabi-gdb`，无需连接模组。将下面的目录和 ELF 换成自己的配对文件。
 
 ```powershell
@@ -93,11 +93,11 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 | 网络观测 | `USBNET`、`NETSTAT`、`FW DUMP` | 仅读取模式、接口统计和规则。`status=0` 描述 CID/PDP 绑定，不能据此判断 RNDIS 断开 |
 | DNS 与 HTTP | `DNS [host]`、`SYNC [host]`、`ASYNC [host]` | 默认访问 `example.com`，会产生网络流量 |
 | HTTPS | `HTTPS [host]`、`HTTPS_ASYNC [host]` | TLS 1.2，默认验证证书和主机名。`HTTPS_INSECURE` 仅限手动排障，不自动降级 |
-| 监听与转发 | `LISTEN`、`LISTEN LAN [port]`、`PROXY <lan_port> <dst_ipv4:port>` | `LISTEN` 走回环。LAN 默认在 `0.0.0.0:18101` 等待 30 秒，可能对 WAN 可见。代理只接入 `192.168.43.100` 的一条 TCP 连接，见[测试条件](docs/net_firewall_abi.md) |
+| 监听与转发 | `LISTEN`、`LISTEN LAN [port]`、`PROXY <lan_port> <dst_ipv4:port>` | `LISTEN` 走回环。LAN 默认在 `0.0.0.0:18101` 等待 30 秒，可能对 WAN 可见。代理只接入 `192.168.43.100` 的一条 TCP 连接，见[测试条件](docs/net/net_firewall_abi.md) |
 | 短信 | `SMS`、`SMS WATCH`、`SMS WATCH OFF`、`SMS READ <index> [PDU]`、`SMS SEND <number> <text>` | 保留到达事件原始索引，读取可能置已读。发送可能计费，提交成功不代表送达 |
 | 配置存储 | `NV READ`、`NV` | 前者只读，后者会写两次 APP 测试槽并校验，重启后可读回序号和 CRC |
 
-`DIAL` 会重建数据会话。`USBNET MODE 1`（ECM）和 `USBNET MODE 3`（RNDIS）会写 NV，需重启生效。`USBNET OPEN` / `USBNET CLOSE` 操作 CID 1，也可能清除自动拨号配置。变更前先阅读[USB 防失联与回退清单](docs/qpy_onchip_abi.md#72-usb-防失联与回退清单)。
+`DIAL` 会重建数据会话。`USBNET MODE 1`（ECM）和 `USBNET MODE 3`（RNDIS）会写 NV，需重启生效。`USBNET OPEN` / `USBNET CLOSE` 操作 CID 1，也可能清除自动拨号配置。变更前先阅读[USB 防失联与回退清单](docs/abi/qpy_onchip_abi.md#72-usb-防失联与回退清单)。
 
 ### periph_demo
 
@@ -107,9 +107,9 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 | 电压 | `ADC`、`ADC 0`、`ADC 1` | 默认两路。每路单次及另 10 次的均值、最大耗时。ADC0 脚 45、ADC1 脚 44，输入 0…VBAT_BB。未供电时禁止外部输入 |
 | 日历与随机序列 | `RTC`、`RNG` | 首次 `RTC` 建基线，再次查询显示上次日历和间隔，拒绝设置时间。`RNG` 用固定种子输出四个 PCG32 样本，仅用于对照 |
 | 软件看门狗 | `WDT` | 显式初始化、喂狗并请求停止，每次上电限一次有效初始化。此命令有副作用，不属于只读验收 |
-| 外设 | `GPIO`、`UART1`、`SPI0`、`I2C [addr]` | 先核对 [1.8 V 引脚、回环接线和上拉](docs/pinout_periph.md)。同步对照使用 `SPI0_BLK`、`I2C_BLK [addr]` |
+| 外设 | `GPIO`、`UART1`、`SPI0`、`I2C [addr]` | 先核对 [1.8 V 引脚、回环接线和上拉](docs/hal/pinout_periph.md)。同步对照使用 `SPI0_BLK`、`I2C_BLK [addr]` |
 | 文件 | `FS`、`FS_KEEP`、`FS_READ` | `FS` 写入、替换并清理测试文件。用 `FS_KEEP` 留存，重启后用 `FS_READ` 核对 |
-| 崩溃记录 | `CRASH`、`CRASH CLR`、`CRASH TEST`、`DBG_MAIN` | 分别回放、清除、写测试记录和切换诊断输出。详见 [port 3 与黑匣子](docs/usb_port3.md) |
+| 崩溃记录 | `CRASH`、`CRASH CLR`、`CRASH TEST`、`DBG_MAIN` | 分别回放、清除、写测试记录和切换诊断输出。详见 [port 3 与黑匣子](docs/abi/usb_port3.md) |
 
 ## 开发与验证
 
@@ -119,11 +119,11 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 | [ec200a-rt](crates/ec200a-rt/) | 启动、链接布局、版本检查、临界区和堆边界。`embassy` 提供 ThreadX 上的执行器与时间驱动，`crash` 启用轻量崩溃记录 |
 | [ec200a-hal](crates/ec200a-hal/) | 默认提供 port 3、下载和 OS 原语。`periph` 启用外设、文件和电源管理，`net` 启用蜂窝与 lwIP，`tls` 启用 TLS 客户端，叠加 `embassy` 可用异步接口 |
 
-[HAL 接口与迁移说明](docs/hal_api.md) 列出各类型的 Trait、错误和生命周期。`periph` 可直接接入 `embedded-hal` 1.0 的 GPIO、`DelayNs`、`SpiBus<u8>` 和 7 位 `I2c` 驱动。UART、USB `Port3` 与 TCP 使用 `embedded-io` 0.7，叠加 `embassy` 可用异步接口。应用可直接导入 `ec200a_hal` 重导出的 Trait，示例见 [泛型驱动约束](tools/hal_contracts.rs)。
+[HAL 接口与迁移说明](docs/hal/hal_api.md) 列出各类型的 Trait、错误和生命周期。`periph` 可直接接入 `embedded-hal` 1.0 的 GPIO、`DelayNs`、`SpiBus<u8>` 和 7 位 `I2c` 驱动。UART、USB `Port3` 与 TCP 使用 `embedded-io` 0.7，叠加 `embassy` 可用异步接口。应用可直接导入 `ec200a_hal` 重导出的 Trait，示例见 [泛型驱动约束](tools/hal_contracts.rs)。
 
-- [电源与片上外设](docs/hal_api.md#电源与片上外设)中，`periph` 提供只读 `PmSnapshot`、串行化 `SleepLockGuard`、双时基 ADC 和 16 槽软件狗监督器。`pwm` 另行启用，限脚 1 和 4，脚 6 留给网络灯。五个示例均不主动配置 PWM。
-- [兼容旧版驱动](docs/hal_api.md#同一实例接入两版驱动)时，`eh02` 增加 0.2 GPIO、延时和阻塞 SPI / I²C，`eio06` 给已启用的串口和 TCP 增加同步或异步 0.6 接口。新旧版本可使用同一实例。不提供 `nb` 串口读写或 SPI `FullDuplex`。
-- [`rng`](docs/hal_api.md#rng-与熵源) 提供显式播种的 PCG32 和 `rand_core` 0.10。`rand-core-06` 和 `rand-core-09` 可同时启用。**仅用于退避、抖动和测试**。未证实硬件熵源，不实现 `CryptoRng`。
+- [电源与片上外设](docs/hal/hal_api.md#电源与片上外设)中，`periph` 提供只读 `PmSnapshot`、串行化 `SleepLockGuard`、双时基 ADC 和 16 槽软件狗监督器。`pwm` 另行启用，限脚 1 和 4，脚 6 留给网络灯。五个示例均不主动配置 PWM。
+- [兼容旧版驱动](docs/hal/hal_api.md#同一实例接入两版驱动)时，`eh02` 增加 0.2 GPIO、延时和阻塞 SPI / I²C，`eio06` 给已启用的串口和 TCP 增加同步或异步 0.6 接口。新旧版本可使用同一实例。不提供 `nb` 串口读写或 SPI `FullDuplex`。
+- [`rng`](docs/hal/hal_api.md#rng-与熵源) 提供显式播种的 PCG32 和 `rand_core` 0.10。`rand-core-06` 和 `rand-core-09` 可同时启用。**仅用于退避、抖动和测试**。未证实硬件熵源，不实现 `CryptoRng`。
 
 同步和异步 `accept(&mut self)` 返回的流独占借用监听器。**先关闭子连接，再接入下一条或关闭监听器**。编译器会拒绝提前释放父监听器，避免 BETA0905 清零子连接的本地端口。用法见 [LAN 监听](apps/net_demo/src/lan.rs) 与 [TCP 转发](apps/net_demo/src/proxy.rs)。
 
@@ -139,11 +139,13 @@ python -B tools/test_hal.py
 
 ## 文档索引
 
+[全部文档及查阅顺序](docs/README.md)
+
 | 主题 | 文档 |
 |---|---|
-| 开发环境与调试 | [主机工具、全包擦写边界、原厂 Dump 和 GDB 回放](docs/dev_debug_toolchain.md) · [原厂文件与摘要](vendor/README.md) |
-| 启动与内存 | [OSLO 交接和运行时](docs/boot_abi.md) · [Flash 与 RAM 布局](docs/memory_map.md) · [USB port 3](docs/usb_port3.md) |
-| HAL 开发 | [Trait 对照、错误处理、借用边界与离线回归](docs/hal_api.md) |
-| 片内能力与外设 | [片上外设、低功耗、选脚与验收](docs/power_and_onchip_periph.md) · [QuecPython 模块、USB、短信和 NV](docs/qpy_onchip_abi.md) · [引脚与总线](docs/pinout_periph.md) · [RMII、低功耗与文件系统](docs/eth_pm_abi.md) |
-| 网络 | [蜂窝信号](docs/cellular_abi.md) · [PDP、lwIP 和异步调度](docs/net_abi.md) · [TLS](docs/tls_abi.md) · [RNDIS、转发与防火墙](docs/net_firewall_abi.md) |
-| OSLO 接口 | [能力评估](docs/oslo_capabilities.md) · [导出表说明](docs/oslo_exports.md) · [导出 CSV](docs/oslo_exports.csv) · [ql 系列符号表](docs/ql_symbols.csv) |
+| 开发环境与调试 | [主机工具、全包擦写边界、原厂 Dump 和 GDB 回放](docs/tooling/dev_debug_toolchain.md) · [原厂文件与摘要](vendor/README.md) |
+| 启动与内存 | [OSLO 交接和运行时](docs/abi/boot_abi.md) · [Flash 与 RAM 布局](docs/abi/memory_map.md) · [USB port 3](docs/abi/usb_port3.md) |
+| HAL 开发 | [Trait 对照、错误处理、借用边界与离线回归](docs/hal/hal_api.md) |
+| 片内能力与外设 | [片上外设、低功耗、选脚与验收](docs/hal/power_and_onchip_periph.md) · [QuecPython 模块、USB、短信和 NV](docs/abi/qpy_onchip_abi.md) · [引脚与总线](docs/hal/pinout_periph.md) · [RMII、低功耗与文件系统](docs/abi/eth_pm_abi.md) |
+| 网络 | [蜂窝信号](docs/net/cellular_abi.md) · [PDP、lwIP 和异步调度](docs/net/net_abi.md) · [TLS](docs/net/tls_abi.md) · [RNDIS、转发与防火墙](docs/net/net_firewall_abi.md) |
+| OSLO 接口 | [能力评估](docs/abi/oslo_capabilities.md) · [导出表说明](docs/abi/oslo_exports.md) · [导出 CSV](docs/abi/oslo_exports.csv) · [ql 系列符号表](docs/abi/ql_symbols.csv) |

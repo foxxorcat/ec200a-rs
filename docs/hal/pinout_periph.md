@@ -20,8 +20,8 @@
 >    （EC200U(A) 板；仅作 EVB 网络名参考）。
 > 3. 固件：`app.dec`（`machine` 模块表 `0x73D48C8`；`Pin` `0x73D2630`、`ExtInt` `0x73D1C1C`、`UART` `0x73D2E08`、
 >    `SPI` `0x73D1E0C`、`I2C` `0x73D1F20`；映射表 `0x073E7198`/`0x073E7020`/`0x73E7330`/`0x73E7F74`/`0x73E7310`）；
->    OSLO p4/p3/p5（`ql_gpio_*`/`ql_eint_*`/`ql_uart_*`/`ql_spi_*`/`ql_i2c_*`，见 `docs/oslo_exports.csv`、
->    `docs/ql_symbols.csv`）。
+>    OSLO p4/p3/p5（`ql_gpio_*`/`ql_eint_*`/`ql_uart_*`/`ql_spi_*`/`ql_i2c_*`，见 `docs/abi/oslo_exports.csv`、
+>    `docs/abi/ql_symbols.csv`）。
 > 4. 原始调研记录（gitignored）：`tools/scratch/pin_gpio_findings.md`、`tools/scratch/pin_bus_findings.md`、
 >    `tools/scratch/pin_web_tables.txt`。
 >
@@ -268,7 +268,7 @@ RMII 日志 `TX D0(GPIO6) MFPR=0xD401E0F4` 可验证；**不二次查表**）[�
 | `ql_uart_disable_rx` | `0x06A55769` | `void ql_uart_disable_rx(u32 port, u32 en)` | `en=1` 时 TX 完成后把 RX 脚 MFPR 切回 GPIO（port1→pin53、port2→pin51） |
 | `ql_uart_register_cb` | `0x06A54E0F` | `int ql_uart_register_cb(u32 port, void *cb)` | RX 回调（ctx+4） |
 | `ql_uart_register_cb_ex` | `0x06A54E31` | `int ql_uart_register_cb_ex(u32 port, void *cb, u32 arg)` | RX 回调带参（ctx+0xC/+0x10） |
-| `ql_uart_register_tx_cb` | `0x06A54E55` | `ql_uart_register_tx_cb(u32 port, void *cb)` | 写入 ctx+8，未核实返回值。两个回调阶段见 [UART TX](usb_port3.md) §2.1 |
+| `ql_uart_register_tx_cb` | `0x06A54E55` | `ql_uart_register_tx_cb(u32 port, void *cb)` | 写入 ctx+8，未核实返回值。两个回调阶段见 [UART TX](../abi/usb_port3.md) §2.1 |
 | `ql_uart_flush_fifo` | `0x06A54F95` | `void ql_uart_flush_fifo(u32 port)` | 清 RX/TX 环 |
 | `seagull_uart_putc` | `0x0683DA2F` | `void seagull_uart_putc(char c)` | 底层单字节输出（p3） |
 
@@ -415,7 +415,7 @@ data；HAL 对空 write 返回 `-22`，不进入 OSLO。`rbuf==NULL && rdlen>0` 
   两次 FFI 均已返回。`periph_async` 发布 `DONE` 后在该版 `worker.rs:153` 调用 `DONE_WAKER.wake()`。
   `AtomicWaker` 在 `0x07339460` 屏蔽 IRQ，`0x07339484` 间接调用 `wake_by_ref`，直到 `0x073394A4`
   才恢复 CPSR。期间 `__pender` 释放信号量，可立即切换到优先级更高的 `rust_main`
-  （100 高于 101）。详见 [启动与异常 ABI](boot_abi.md)。
+  （100 高于 101）。详见 [启动与异常 ABI](../abi/boot_abi.md)。
 * **唤醒约束**。完成通知和空闲通知都用 `WakerSlot`。临界区内只取出或替换 `Option<Waker>`，
   克隆、释放和唤醒均在临界区外执行。worker 等待信号量、传输和拷贝数据时也不持有临界区。
   共享 worker 只有一个传输槽和一个排队等待者槽。更多并发提交者需要在应用层串行化。
@@ -433,7 +433,7 @@ data；HAL 对空 write 返回 `-22`，不进入 OSLO。`rbuf==NULL && rdlen>0` 
   证据见 `tools/scratch/crash_output_channel.md` [核]。
 * **软件 ASSERT** 不刷新 `0x06C05124` 硬件帧。`periph_demo` 在 `0x0680958C` 入口捕获寄存器、
   栈顶和断言参数，写到独立保留区 `0x07C7F200`。即使增强路径跳过普通日志格式化，热复位后
-  也可在 [USB port 3](usb_port3.md) 发送 `CRASH` 回放。
+  也可在 [USB port 3](../abi/usb_port3.md) 发送 `CRASH` 回放。
 
 ### 3.7 ADC、日历和软件看门狗
 
@@ -463,7 +463,7 @@ OSLO `0x06AD9DE0..0x06AD9E2C` 使用 PMIC 通道 76/78，按整数 `((raw × 130
 
 | 功能 | 物理脚 | 备注 |
 |---|---|---|
-| RMII（本方案） | 73–78、81、120–122；RST_N 119 | 73 RX_1、74 CTL_RX、75 REF_CLK、76 RX_0、77 TX_0、78 TX_1、81 CTL_TX；120 INT、121 MD_IO、122 MD_CLK、119 RST_N；RMII 1.8/3.3 V 可配，RST_N 1.8 V；详见 `docs/eth_pm_abi.md` |
+| RMII（本方案） | 73–78、81、120–122；RST_N 119 | 73 RX_1、74 CTL_RX、75 REF_CLK、76 RX_0、77 TX_0、78 TX_1、81 CTL_TX；120 INT、121 MD_IO、122 MD_CLK、119 RST_N；RMII 1.8/3.3 V 可配，RST_N 1.8 V；详见 `docs/abi/eth_pm_abi.md` |
 | RGMII 额外 | 79、80、82–84 | RMII 不用；EC200A-EL 为 RESERVED |
 | UART0（调试） | 11 (RX)、12 (TX) | `0xD4017000`；`printf` 输出；勿作它用 |
 | UART1 | 63 (TX)、66 (RX) | 与 GPIO44/45 共用；UART 页：GNSS 型号的 UART1 改用 26/27；Pin 页：63/66 在 GNSS 型号作 GNSS_TXD/RXD；`EC200ACN_LA` 不支持 GPIO44；EC200A-CNHA 不在例外名单 → 63/66 可用 [核：网页] |

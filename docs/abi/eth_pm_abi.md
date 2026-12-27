@@ -12,12 +12,12 @@
 >   证据汇总（草稿）：`tools/scratch/eth_eth_findings.md`、`eth_pm_findings.md`、`eth_flash_findings.md`。
 >   ABI 复核（`ql_fopen` 家族 / SPI-I2C release / PM / GPIO-EINT-UART）：IDA 副本 `tools/scratch/abi_ida/`，
 >   脚本/输出 `tools/scratch/abi_verify_*.py|out.txt`，汇总 `tools/scratch/abi_verify_findings.md`。
-> * 地址约定：除非特别注明，给**代码偶地址**；Thumb 函数指针 = 偶地址 `| 1`（`docs/oslo_exports.csv` 的 `fn` 即奇地址）。
+> * 地址约定：除非特别注明，给**代码偶地址**；Thumb 函数指针 = 偶地址 `| 1`（`docs/abi/oslo_exports.csv` 的 `fn` 即奇地址）。
 >   OSLO 段基址：p2=`0x06570000`（lwIP）、p3=`0x06720000`（EMAC/PHY 驱动 + 文件系统/Flash 底层）、
 >   p4=`0x069F0000`（`ql_*`/`yt8512h_*` 胶水）、p5=`0x06B02F58`（数据/BSS）；APP=`0x07330000`。
 > * 证据等级：**[核]** 反汇编/反编译/字节或表项直接读到；**[推]** 由已核对事实/外部资料推断；**[未]** 静态未确认或未上电验证。
-> * 关联主题：`docs/memory_map.md`（Flash/RAM 布局）、`docs/boot_abi.md`（OSLO 交接/RTOS）、
->   `docs/net_abi.md`（4G/lwIP）、`docs/oslo_exports.csv` + `docs/oslo_exports.md`、`docs/ql_symbols.csv`。
+> * 关联主题：`docs/abi/memory_map.md`（Flash/RAM 布局）、`docs/abi/boot_abi.md`（OSLO 交接/RTOS）、
+>   `docs/net/net_abi.md`（4G/lwIP）、`docs/abi/oslo_exports.csv` + `docs/abi/oslo_exports.md`、`docs/abi/ql_symbols.csv`。
 
 ---
 
@@ -48,7 +48,7 @@
 | 5 | **自动休眠许可**由 `0x069F75FC` 汇总七位，含 bit3。只有 bit4/5 使用两项 UART tick 窗口。通过后 `0x069F89E2` 置系统许可，p3 继续判定能否进 D2。 | [核] |
 | 6 | **EMAC 活动**可经 `0x06B33FB0 → 0x067E255E → 0x067CDA46` 阻睡，无须创建 wakelock。PHY 自动睡眠另有独立配置。 | [核] |
 | 7 | **USB** 连接态 `#308 0x06ADA970` 与 busy 字 `0x06B32D9C` 分开。总线挂起或单独断 VBUS 还须满足其他条件。 | [核] |
-| 8 | **Rust 建议**由一个普通任务串行使用 `Pm` 和 `SleepLock`，业务完成后释放。详见[片上外设与低功耗第 5 节](power_and_onchip_periph.md)。 | [推] |
+| 8 | **Rust 建议**由一个普通任务串行使用 `Pm` 和 `SleepLock`，业务完成后释放。详见[片上外设与低功耗第 5 节](../hal/power_and_onchip_periph.md)。 | [推] |
 
 ### 0.3 Flash 安全区
 
@@ -72,7 +72,7 @@
 1. **app.dec（原厂 MicroPython 层）**：`ethernet` 模块（表 `0x73D40BC`）里类 `YT8512H`（`0x73D6F58`）的 13 个方法
    （`set_addr/set_dns/set_up/set_down/dhcp/ipconfig/set_default_network_card/status/speed/node/config/__del__/...`）
    都是 Thumb 薄包装，调用 `0x07391C3C..0x07391EC0` 的**懒解析 wrapper**（名字串 `0x073E7DC6..0x073E7F07`，
-   缓存槽 `0x0746EE9C..0x0746EEC4`，解析器 `0x06ACB071`；见 `docs/ql_symbols.csv` 第 258–270 行）。
+   缓存槽 `0x0746EE9C..0x0746EEC4`，解析器 `0x06ACB071`；见 `docs/abi/ql_symbols.csv` 第 258–270 行）。
 2. **p4 导出层**：13 个 `yt8512h_ethnetif_*`（`0x06ADAE80..0x06ADB42C`），薄 API/胶水：
    校验/解析 IP 字符串、写 netif 字段、经 `tcpip_callback` 投递 lwIP 操作、向 AT 通道发
    `AT+QNETDEVCTL=3,<profile>`（串 @`0x06AE6E60`）并调 p3 驱动 ops。**不含 PHY/MAC 寄存器操作。**
@@ -100,7 +100,7 @@
 > `yt8512h_ethnetif_dhcp` 的偶地址是 `0x06ADAFB0`（`ql_symbols.csv` 的 `oslo_addr` 同为 `0xeafb0`）。
 > p4 胶水还经 `sub_6AB14A6(*(0x6BF467C), …)` 发送 AT 命令字符串：`[0x6BF467C]` 静态值 = `0x06B02EE6`，
 > 指向 `AT+QXGMIICFG="enable",0\r\n`；`sub_6AB14A6(const char *cmd, …)` 首参是命令字符串（不是 AT 通道号；
-> AT 通道归属/OSLO AT 引擎调用点见 `docs/pinout_periph.md` §3，[未]）。`AT+QNETDEVCTL=3,<n>` 是 eth netdev
+> AT 通道归属/OSLO AT 引擎调用点见 `docs/hal/pinout_periph.md` §3，[未]）。`AT+QNETDEVCTL=3,<n>` 是 eth netdev
 > 与 PDP/profile 的绑定入口（与 NAT/路由路径开关配合）。[核]（命令串/调用点）/ [推]（语义）
 
 ### 1.3 p3 内部关键函数
@@ -348,7 +348,7 @@ L4 代理**；若 RTU 需要按端口做应用层代理/过滤（例如只允许
 | `0x06ADA978` | `ql_usbdect_unregister_cb` | `int f(void)` | thunk→`0x69F5A56`：`0x6B37E74=0`；返回 **0** | [核] |
 | `0x06A5465A` | `ql_eint_enable_wakeup` | `int f(u32 gpio, u32 flag)` | `gpio>=0x81`→日志+-1；否则 `0x6765A20(gpio)`+`0x676582A(gpio,flag)`；返回 0 | [核] |
 | `0x06A5468A` | `ql_eint_disable_wakeup` | `int f(u32 gpio)` | `gpio<0x81` → `0x6765A20(gpio)`+`0x676599C(gpio,3)`、返回 **0**；`gpio>=0x81` → 日志 + **-1** | [核] |
-| `0x06ADA2F6/364/390` | `ql_machine_wdt_init/feed/stop` | `int f(const int32_t cfg[3])`/`int f(void)`/`int f(void)` | 软件看门狗，配置指针指向保留字、重装秒数、初始秒数。停止异步完成，见 [外设文档第 3.7 节](pinout_periph.md) | [核] |
+| `0x06ADA2F6/364/390` | `ql_machine_wdt_init/feed/stop` | `int f(const int32_t cfg[3])`/`int f(void)`/`int f(void)` | 软件看门狗，配置指针指向保留字、重装秒数、初始秒数。停止异步完成，见 [外设文档第 3.7 节](../hal/pinout_periph.md) | [核] |
 | `0x06AB659C` | `ql_get_battery_vol` | `u32 f(void)` | 电池电压 mv（`(6450*ADC(104))>>12`） | [核] |
 
 > `ql_autosleep_enable`（0x06AB625E）与 `ql_sleep_flags_*` 的导出是**直接可调**的；`wakelock_*`/`create_wakelock`
@@ -384,7 +384,7 @@ L4 代理**；若 RTU 需要按端口做应用层代理/过滤（例如只允许
 
 [核] `ql_usb_get_connect_state` 只报告连接，插拔回调只有一个槽。手册第 3.2 节要求允许睡眠、
 唤醒输入处于非唤醒态且 USB 主机挂起或单独断 VBUS。USB 自身有唤醒路径。
-完整调用链、串口窗口、队列载荷、时钟补偿及验收方法见[低功耗报告](power_and_onchip_periph.md)。
+完整调用链、串口窗口、队列载荷、时钟补偿及验收方法见[低功耗报告](../hal/power_and_onchip_periph.md)。
 
 ---
 
@@ -583,7 +583,7 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
 | Flash | `eth_flash_findings.md` | `eth_flash_*.py`、`eth_flash_*.out.txt`（FBF/LFS/描述表/闸门/DFOTA/NVM） |
 | ABI 复核（FS/SPI-I2C release/PM/UART-GPIO） | `abi_verify_findings.md` | `abi_verify_*.py`、`abi_verify_*.out.txt`（导出表名哈希扫描、p3/p4 反编译反汇编、路径校验、FD 表/stat 布局、UART dcb/cb） |
 | 归档依据 | `../ec200a_fw/{REPORT.md,REPACK_FORENSICS.md,QL_SYMBOLS.md,modules_full.txt,docs/Quectel_EC200A系列_QuecOpen_硬件设计手册_V1.2-1.txt}` | 只读引用 |
-| 导出/符号表 | `docs/oslo_exports.csv`、`docs/ql_symbols.csv` | `yt8512h_*` 13 项、`low_power`/`flash_fs` 各接口 |
+| 导出/符号表 | `docs/abi/oslo_exports.csv`、`docs/abi/ql_symbols.csv` | `yt8512h_*` 13 项、`low_power`/`flash_fs` 各接口 |
 
 > 本轮为静态只读调研；所有 **[核]** 结论来自反编译/字节/表项，**未上电验证**；硬件打样后需按 §8 做真机
 > 核对（PHY 探测日志 `[emac]...`、link 状态、`set_up/down` 反复开关、`autosleep` 省电、NAT 转发、FS_U 读写、

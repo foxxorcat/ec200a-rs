@@ -46,7 +46,7 @@ type `0x73`(LZMA)、blk `0x17c`、flash `0xe70000`）；`size @0x1a930`、`check
 `0x8F0000`、`0x920000`、`0x930000`、`0x940000`、`0x950000`、`0xAC0000`、`0xAD0000`、`0xB70000`）；
 `0xF00000..0xF0FFFF` 是 64 KB 擦除记录区。**这些区域与 FS_U/FS_B 一律不要裸擦**——
 `ql_norflash_do_*` 的权限闸门只保护 TIMH/FS_B/`0xF50000`，其余需 Rust 自建禁区表；
-分区/接口/安全区细节见 [`docs/eth_pm_abi.md`](eth_pm_abi.md) §7。
+分区/接口/安全区细节见 [`docs/abi/eth_pm_abi.md`](eth_pm_abi.md) §7。
 
 ## 3. RAM 布局
 
@@ -120,8 +120,8 @@ OSLO 镜像最高地址 ≈ `0x06BF9854`。本仓库用到的固定地址（`cra
 | 地址 | 用途 |
 |---|---|
 | `0x07C7F048` | OBM 软下载标志（`0x444B4E4F` = 字节 `4F 4E 4B 44`）；OBM `0x07805848` 读、`0x07805F40` 清 |
-| `0x07C7F100` | 应用诊断块（`"GAID"`；见 `docs/usb_port3.md` §5） |
-| `[0x07C7F200, 0x07C7F3A4)` | 可选 fatal 黑匣子，420 B，含校验、19 字现场、256 B 文本、16 字入口栈和有效标志，见 `docs/boot_abi.md` §6.7 |
+| `0x07C7F100` | 应用诊断块（`"GAID"`；见 `docs/abi/usb_port3.md` §5） |
+| `[0x07C7F200, 0x07C7F3A4)` | 可选 fatal 黑匣子，420 B，含校验、19 字现场、256 B 文本、16 字入口栈和有效标志，见 `docs/abi/boot_abi.md` §6.7 |
 | `0x07C37400` | 旧 FUSB 标志（本机 `0xD428287C` bit15=1，不生效；不再使用） |
 
 ### 3.3 MPU（PMSAv7，OSLO `0x06947700` 配置，16 条 region）
@@ -163,9 +163,9 @@ APP **不得修改 OSLO 的 MPU/cache 配置**（`crates/ec200a-hal` 只调用 `
 | 基准 | 事实 | 证据 |
 |---|---|---|
 | `[0xD4014090]` | 32-bit **自由运行上计数**；**频率 ≈3.0–3.25 MHz**（最可能 3.25 MHz = 26 MHz DCXO/8；OBM 的秒换算用 3,000,000 近似）；回绕 ≈22–24 min；**不是 1 MHz** | OBM `sub_78034E8: return MEMORY[0xD4014090]`；`0x0780350C = (b-a)/3,000,000` 与 `21600`/`7200` 比较并打印 `"6H absolute timer"`/`"2H resume-charging absolute timer"`；µs 延时环 `sub_78035AC` 阈值 `(13*arg)>>2`（≈3.25 ticks/单位） |
-| 使能/可读性 | OBM 在 `0x07803548` 写 `[0xD4015034]=51`、`[0xD4014000]|=1` 并读初值（normal boot `0x07805DA4→0x07805DF4→0x07805C00→0x07803548`），从不关闭；OBM 用普通 `ldr r0,[r3,#0x90]` 读；MPU region 9（`0xC0000000` 1 GB Shared Device RW）覆盖 → **APP 任务可 `read_volatile(0xD4014090)`** | OBM 反汇编；`docs/memory_map.md` §3.3 |
-| USB 枚举超时 | `(now-t0)/3000 > 950` → 阈值 2,850,000 tick；按 ≈3.0–3.25 MHz → **≈0.88–0.95 s** | `sub_780352C` → `sub_78033D0`（÷3000）；`docs/boot_abi.md` §5 |
-| `ql_rtos_get_systicks()` | `0x06A53F15`：Thumb 桩 → `0x683C6F4` → `0x693D3EC`（`bx pc` 切 ARM）：`mrs/msr` 关 IRQ → 读 `*(u32*)0x06B47AB8` → 恢复 CPSR；**返回 ThreadX tick，1 tick = 5 ms（200 Hz）**，32-bit 回绕 ≈248.5 天；无锁、无 OS 调用 | 反汇编（见 `docs/boot_abi.md` §6.2）；`sleep_ms` 与 `semaphore_wait` 均把 ms ÷5 换算 tick |
+| 使能/可读性 | OBM 在 `0x07803548` 写 `[0xD4015034]=51`、`[0xD4014000]|=1` 并读初值（normal boot `0x07805DA4→0x07805DF4→0x07805C00→0x07803548`），从不关闭；OBM 用普通 `ldr r0,[r3,#0x90]` 读；MPU region 9（`0xC0000000` 1 GB Shared Device RW）覆盖 → **APP 任务可 `read_volatile(0xD4014090)`** | OBM 反汇编；`docs/abi/memory_map.md` §3.3 |
+| USB 枚举超时 | `(now-t0)/3000 > 950` → 阈值 2,850,000 tick；按 ≈3.0–3.25 MHz → **≈0.88–0.95 s** | `sub_780352C` → `sub_78033D0`（÷3000）；`docs/abi/boot_abi.md` §5 |
+| `ql_rtos_get_systicks()` | `0x06A53F15`：Thumb 桩 → `0x683C6F4` → `0x693D3EC`（`bx pc` 切 ARM）：`mrs/msr` 关 IRQ → 读 `*(u32*)0x06B47AB8` → 恢复 CPSR；**返回 ThreadX tick，1 tick = 5 ms（200 Hz）**，32-bit 回绕 ≈248.5 天；无锁、无 OS 调用 | 反汇编（见 `docs/abi/boot_abi.md` §6.2）；`sleep_ms` 与 `semaphore_wait` 均把 ms ÷5 换算 tick |
 | 应用用法 | `ec200a_rt::embassy` 时间驱动以 `ql_rtos_get_systicks()` 为基准：critical-section 内 `wrapping_sub` 差值累加成 64-bit tick，×5 → **1 ms 的 embassy tick（`TICK_HZ = 1_000`）**；定时器粒度 5 ms；`[0xD4014090]` 仅登记在 `addr.rs`，不作基准 | `crates/ec200a-rt/src/embassy.rs` |
 
 > 说明：`[0xD4014090]` 的精确频率（3.0 vs 3.25 MHz）静态未能定死，若按 1 MHz 使用会让超时提前约 3 倍，

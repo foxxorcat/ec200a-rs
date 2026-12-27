@@ -1,7 +1,7 @@
 //! `ec200a-rt` — runtime glue between OSLO and the application image.
 //!
 //! This crate owns everything that must match the OSLO <-> APP contract
-//! (`docs/boot_abi.md`):
+//! (`docs/abi/boot_abi.md`):
 //!
 //! * the **16-byte header** at `0x07330000`:
 //!   `[entry0|1, entry4|1, entry8|1, 0]` (three Thumb pointers),
@@ -306,7 +306,7 @@ pub fn heap_region() -> (*mut u8, usize) {
 ///
 /// `[r0 + 4]` points to the second OSLO table whose `+4` word is the
 /// `ql_sym_lookup` resolver; `ec200a_sys::resolver` uses it for dynamic export
-/// lookups (`docs/oslo_exports.csv`).
+/// lookups (`docs/abi/oslo_exports.csv`).
 #[inline(always)]
 pub fn handoff_r0() -> u32 {
     unsafe { read_volatile(addr_of!(OSLO_R0) as *const u32) }

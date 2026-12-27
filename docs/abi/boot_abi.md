@@ -168,7 +168,7 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
   否则返回表项 `fn` 原值（Thumb 奇指针）；**无锁、无 OS 调用**（初始化后任务/ISR 均可调）。
 * 表 `0x06BF4898`（`{u32 hash, u32 fn}`）：**474 个静态项 + 1 个预置项**（`0x06BF5768`：
   `hash=0x60BCEA5A, fn=0x06ADADF5`）；镜像内 `u16[0x06BF41B4]=0`，启动初始化 `0x06ACB180` 调 `0x06ADAE24`
-  写入 `1` → **运行期 count = 1 + 474 = 475**，并对全表快排。详见 `docs/oslo_exports.md` / `oslo_exports.csv`
+  写入 `1` → **运行期 count = 1 + 474 = 475**，并对全表快排。详见 `docs/abi/oslo_exports.md` / `oslo_exports.csv`
   （名称靠哈希核对恢复：439/474；35 项未恢复，不猜测）。
 * 指针链：`[app+0]` 的 `r0`（`0x06B51BBC`，`entry0_body` 存入 `OSLO_R0`）→ `[r0+4] = 0x06BF2F80`
   → `[+4] = 0x06ACB071`；`ec200a_sys::resolver::lookup(handoff_r0, name)` 先校验 `r0` 与 resolver 槽，
@@ -377,7 +377,7 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
 * [核] `1fbd56b` 真机的 `CELL` 报 CHINA MOBILE LTE、EARFCN 40936、strength −112，`PWR` 报 VBAT 3862 mV、power_on 2。
   `NITZ` 为 UTC 10:34:34、+8，RTC 为 18:35:44。两次读数折算后差 70 秒。
   `HTTPS example.com` 三次、`HTTPS_ASYNC example.com` 两次和 `HTTPS www.baidu.com` 一次均通过 TLS 1.2 验证并返回 HTTP 200，
-  `heap_after` 在 1,578,080…1,578,816 B 范围内。见 [TLS 实测](tls_abi.md#52-实机验收和回归方法)。
+  `heap_after` 在 1,578,080…1,578,816 B 范围内。见 [TLS 实测](../net/tls_abi.md#52-实机验收和回归方法)。
   RNDIS 下 `LISTEN LAN` 接入 `peer=192.168.43.100:55572`，同期 `USBNET worktype=3 status=0`。
   [第四列](qpy_onchip_abi.md#2-usbnet端口与-pc-下游)反映 CID/PDP 绑定条件，不能单独判定本地入站链路。
 * [核] `8b0c1b6` 真机的 `EVENTS` 显示四类均注册成功，`rc=0,0,0,0 dropped=0`，已收到 `PDP cid=1 status=1` 和 LTE `rat=7` 注册事件。
@@ -399,12 +399,12 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   `EVENTS` 查看计数与最近通知，`SMS WATCH` 只显示索引和存储。`SMS`、`SMS READ`、`SMS SEND`、`NV` 与 `NV READ` 由 32 KiB 栈的 `net_bg` 执行。
   [核] 实机重插卡后旧心跳仍保留上次拨号的 `online=1`，但最新 CID 1 通知是 0，AT 查询也确认已离线。当前代码由事件消费任务按 CID 1 的 0/1 刷新心跳，
   `STATUS` 在 `net_bg` 查实时 SIM、驻网和 #126 IPv4 状态。未激活时 IP 与 DNS 显示 0.0.0.0，查询失败显示 `online=? pdp_err=`。心跳只反映最后采样或通知，无公网探测及自动重拨。
-  [核] [网络统计与防火墙快照](net_firewall_abi.md) 由 shell 显式触发，`NETSTAT` 与 `FW DUMP` 只读。启动不采表、不改规则或 NAT。
+  [核] [网络统计与防火墙快照](../net/net_firewall_abi.md) 由 shell 显式触发，`NETSTAT` 与 `FW DUMP` 只读。启动不采表、不改规则或 NAT。
   [核] 用户在 `45d26b9` 冷重启后 SIM 恢复在线。`NETSTAT` 显示 USB `192.168.43.1/24` UP（RX 175918/649、TX 39444/353），
   ETH 同地址 DOWN，WAN `198.51.100.12/8`（RX 32266/327、TX 139148/341），单位为字节/包，方向符合双向 NAT。
-  `FW DUMP` 为 `gate=0x00000000 mode=0 l2=0`，16 项全零，`FW END rows=16`，无 `unstable`。复读和差分方法见[真机验收](net_firewall_abi.md#6-当前-rndis-实机验收单)。
+  `FW DUMP` 为 `gate=0x00000000 mode=0 l2=0`，16 项全零，`FW END rows=16`，无 `unstable`。复读和差分方法见[真机验收](../net/net_firewall_abi.md#6-当前-rndis-实机验收单)。
   [核] `PROXY <lan_port> <dst_ipv4:port>` 显式预检网卡后仅在 `192.168.43.1` 接受一次 `192.168.43.100` 的 TCP 连接，再向指定目标连接。
   等待预算分别为接入 30 s、连接 10 s、转发 60 s。`39547e5` 验证心跳持续、接入超时正常。RNDIS 抓到监听器先关闭后子连接从端口 0 发包，PC 重传后收到 RST。
-  当前实现让监听器活到子连接收尾，两个方向分别传播 FIN。主机回归和 RNDIS 出口对照已通过，[未] 新包板上端到端验收，见[代理实验](net_firewall_abi.md#7-单次-tcp-转发实验)。
+  当前实现让监听器活到子连接收尾，两个方向分别传播 FIN。主机回归和 RNDIS 出口对照已通过，[未] 新包板上端到端验收，见[代理实验](../net/net_firewall_abi.md#7-单次-tcp-转发实验)。
   所有 socket 都是非阻塞的，阻塞等待统一由 20 ms `lwip_select` 分片（持 `ec200a_hal::os::Mutex` 全局 lwIP 锁）实现，
   因此同一时刻同步线程与异步任务可以各持 fd 共存。

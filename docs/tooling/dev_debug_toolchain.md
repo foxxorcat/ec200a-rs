@@ -1,16 +1,16 @@
 # EC200A-CNHA 开发与调试工具链评估
 
-本报告针对 BETA0002 包内的 BETA0905 OSLO。两份原厂 Dump 对应 `4721b65` 的 `net_demo`，刷后周期 PING 验收使用 `f77ecf0` 的 `periph_demo`。RNDIS 验收见 [网络 ABI](net_abi.md) 和 [网络管理与防火墙](net_firewall_abi.md)。Windows 主机统一使用 `ec200a-cli`。§1.4 记录全包下载和刷前刷后对照，§4.3.4 给出两次原厂 Dump 的实测数据，§3.5.2 核对 ThreadX 任务与源码回溯。
+本报告针对 BETA0002 包内的 BETA0905 OSLO。两份原厂 Dump 对应 `4721b65` 的 `net_demo`，刷后周期 PING 验收使用 `f77ecf0` 的 `periph_demo`。RNDIS 验收见 [网络 ABI](../net/net_abi.md) 和 [网络管理与防火墙](../net/net_firewall_abi.md)。Windows 主机统一使用 `ec200a-cli`。§1.4 记录全包下载和刷前刷后对照，§4.3.4 给出两次原厂 Dump 的实测数据，§3.5.2 核对 ThreadX 任务与源码回溯。
 
 **[核]** 表示本机原始字节、反汇编、源码、手册或标明来源的日志与离线试验直接支持。**[推]** 表示由这些证据推导的工程判断和拟议方案。**[未]** 表示缺少器件资料、运行态数据或实机验证。固定地址均限本版，区间右端不含，Thumb 函数按指令地址列出。
 
 | 要决定的事 | 结论 | 还缺的关键证据 |
 |---|---|---|
-| [命令行刷机](../tools/ec200a-cli/src/flash.rs) | [核] 五包离线预检通过。`net_demo` 全包下载后独立核对联网、RNDIS 与 APP 测试槽。`periph_demo` 全包下载后 `f9142b8` 周期探测第 2 次发送后成功，见 §1.4 | [未] 各分区逐字节变化，以及其他主机和应用上的启动时间分布 |
+| [命令行刷机](../../tools/ec200a-cli/src/flash.rs) | [核] 五包离线预检通过。`net_demo` 全包下载后独立核对联网、RNDIS 与 APP 测试槽。`periph_demo` 全包下载后 `f9142b8` 周期探测第 2 次发送后成功，见 §1.4 | [未] 各分区逐字节变化，以及其他主机和应用上的启动时间分布 |
 | 只更新 APP | [核] 现有工具可替换整包内的 APP。BLF 另启用了地址 0 起的擦除区。[推] 当前缺少安全生成和下发 APP-only 刷写包的依据 | [未] 厂商单分区模式及主机与目标侧都只改 APP 的证据 |
 | 用 J-Link 接开发板 | [核] 可定位 MFPR 和调试 UART。五根 JTAG 信号均无可据以接线的映射 | [未] 芯片 pad 复用表、模组走线、调试授权、TAP/DAP 拓扑 |
-| [离线 GDB](../tools/ec200a-cli/src/gdb.rs) | [核] Rust CLI 用本板样本列出 187 个 ThreadX 任务，186 个有寄存器上下文。`--ramdump` 和 `--elf` 自动载入七处已核验的 OSLO 调用帧信息后，三个 APP 线程可回溯到 Rust 源码 | [未] 通用 OSLO 展开信息及未导出的 `tcpip_th` 栈。仅配 APP ELF 时 `bt` 在 OSLO 停止 |
-| [原厂 Dump](../tools/ec200a-cli/src/ymodem.rs) | [核] Rust `serialport` 经 `2C7C:6000` 收齐 21 个文件，共 37,698,437 B。受控 ASSERT 后自动恢复 `2C7C:6005`、联网、PONG 和 `dumpcfg=1/1/0` | [未] 持久配置逐字节比对、冷启动和其他异常路径 |
+| [离线 GDB](../../tools/ec200a-cli/src/gdb.rs) | [核] Rust CLI 用本板样本列出 187 个 ThreadX 任务，186 个有寄存器上下文。`--ramdump` 和 `--elf` 自动载入七处已核验的 OSLO 调用帧信息后，三个 APP 线程可回溯到 Rust 源码 | [未] 通用 OSLO 展开信息及未导出的 `tcpip_th` 栈。仅配 APP ELF 时 `bt` 在 OSLO 停止 |
+| [原厂 Dump](../../tools/ec200a-cli/src/ymodem.rs) | [核] Rust `serialport` 经 `2C7C:6000` 收齐 21 个文件，共 37,698,437 B。受控 ASSERT 后自动恢复 `2C7C:6005`、联网、PONG 和 `dumpcfg=1/1/0` | [未] 持久配置逐字节比对、冷启动和其他异常路径 |
 | 能否删除 `crash.rs` | [推] **保留可选 `crash`**。默认自动复位不写 EE 文件，OSLO 在 `rust_main` 前已消费旧记录。人工开发台可优先使用原厂 Dump，详见 §4.3.6 | [未] 缺少与入口 ASSERT 等价且无人值守可回收的原厂记录 |
 | 任务级断点、单步 | [核] 现有异常路径有 fatal 和自旋分支。[推] 先做 APP 协作式暂停点 | [未] Monitor Debug 的授权、调试事件分派和安全返回协议 |
 
@@ -18,16 +18,16 @@
 
 ### Windows 主机工具 ec200a-cli
 
-[核] [独立 Cargo 包](../tools/ec200a-cli/) 提供 `flash`、`ramdump` 和 `gdb` 三个子命令。`workspace.exclude` 隔离固件的八个包，根工作区继续使用 `armv7r-none-eabi`。主机包自带锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从仓库根执行时需显式传 `--target host-tuple`，因为 Cargo 按当前目录向上查找配置。主机测试和缓存只进已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。
+[核] [独立 Cargo 包](../../tools/ec200a-cli/) 提供 `flash`、`ramdump` 和 `gdb` 三个子命令。`workspace.exclude` 隔离固件的八个包，根工作区继续使用 `armv7r-none-eabi`。主机包自带锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从仓库根执行时需显式传 `--target host-tuple`，因为 Cargo 按当前目录向上查找配置。主机测试和缓存只进已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。
 
-[核] Windows 主机使用 Rust/Cargo 1.97.1 和 `x86_64-pc-windows-gnu`。以下版本取自[独立锁文件](../tools/ec200a-cli/Cargo.lock)，在本机用已有的 crates.io 缓存和 `--offline --locked` 构建。`flash --build` 沿用固件的 PowerShell、Python 与 LLVM 工具链。实际下载调用仓库 SWDConsole，交互回放调用 GNU ARM GDB。
+[核] Windows 主机使用 Rust/Cargo 1.97.1 和 `x86_64-pc-windows-gnu`。以下版本取自[独立锁文件](../../tools/ec200a-cli/Cargo.lock)，在本机用已有的 crates.io 缓存和 `--offline --locked` 构建。`flash --build` 沿用固件的 PowerShell、Python 与 LLVM 工具链。实际下载调用仓库 SWDConsole，交互回放调用 GNU ARM GDB。
 
 | 直接依赖 | 主机端职责 |
 |---|---|
 | `clap` 4.6.10、`anyhow` 1.0.105 | derive 生成命令帮助，检查参数范围和互斥关系，保留 GDB 可重复的 `-ex` 写法和失败上下文 |
 | `zip` 9.9.0、`crc32fast` 1.5.6、`sha2` 0.11.2 | Store 和 Deflate 读取，成员 CRC32 与包、引擎、镜像和 CFI 指纹的 SHA-256。`zip` 关闭默认功能，仅选 `deflate-flate2-zlib-rs` |
 | `serde` 1.0.229、`serde_json` 1.0.154 | 由文件记录和校验结果序列化 `manifest.json`。保留成功与失败字段及 RTI 的 `expected: null` |
-| `serialport` 4.10.1、`windows-sys` 0.52.0 | 串口及超时、[SetupAPI 与 Toolhelp](../tools/ec200a-cli/src/windows.rs) 实例及进程筛选、[ConPTY](../tools/ec200a-cli/src/flash/conpty.rs) 与子进程。使用支持伪控制台的 Windows 10 1809 或更新版本 |
+| `serialport` 4.10.1、`windows-sys` 0.52.0 | 串口及超时、[SetupAPI 与 Toolhelp](../../tools/ec200a-cli/src/windows.rs) 实例及进程筛选、[ConPTY](../../tools/ec200a-cli/src/flash/conpty.rs) 与子进程。使用支持伪控制台的 Windows 10 1809 或更新版本 |
 | `anstyle-parse` 1.0.1 | 跨块解析 VT 输出，过滤 CSI、OSC 等控制序列，按 CR、LF 和光标定位拆行 |
 | `tempfile` 3.27.0 | 创建独占刷机暂存目录、GDB 临时命令文件与 CFI 所在目录以及测试目录 |
 
@@ -44,9 +44,9 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 
 | 子命令 | [核] 实现范围 | 验收依据 |
 |---|---|---|
-| [flash](../tools/ec200a-cli/src/flash.rs) | [计划解析](../tools/ec200a-cli/src/flash/plan.rs) 核对原厂文件、APP 填充、13 项校验字与擦除区。隔离运行 SWDConsole | §1.3–1.4，下载与应用存活分别判定 |
-| [ramdump](../tools/ec200a-cli/src/ymodem.rs) | 单个 `2C7C:6000`，单 C 握手、CRC16、重复帧和特殊长度，空终帧 ACK 后回读文件并写 `manifest.json` | §4.3.4，Windows 实机接收与自动复位 |
-| [gdb](../tools/ec200a-cli/src/gdb.rs) | [只读 RSP](../tools/ec200a-cli/src/rsp.rs)、[EE/ThreadX](../tools/ec200a-cli/src/dump.rs) 与 [CFI](../tools/ec200a-cli/src/cfi.rs) | §3.5.2，两份实机样本的离线回放 |
+| [flash](../../tools/ec200a-cli/src/flash.rs) | [计划解析](../../tools/ec200a-cli/src/flash/plan.rs) 核对原厂文件、APP 填充、13 项校验字与擦除区。隔离运行 SWDConsole | §1.3–1.4，下载与应用存活分别判定 |
+| [ramdump](../../tools/ec200a-cli/src/ymodem.rs) | 单个 `2C7C:6000`，单 C 握手、CRC16、重复帧和特殊长度，空终帧 ACK 后回读文件并写 `manifest.json` | §4.3.4，Windows 实机接收与自动复位 |
+| [gdb](../../tools/ec200a-cli/src/gdb.rs) | [只读 RSP](../../tools/ec200a-cli/src/rsp.rs)、[EE/ThreadX](../../tools/ec200a-cli/src/dump.rs) 与 [CFI](../../tools/ec200a-cli/src/cfi.rs) | §3.5.2，两份实机样本的离线回放 |
 
 **下载边界。** `flash --app <name> --dry-run` 只做离线预检。临时目录优先用系统 TEMP。本机创建目录返回 Win32 错误 5 时自动回退到 `tools/scratch/fw-*/`，五包预检和实刷均已清理暂存目录。创建 TEMP 失败与 §1.4.2 的厂商探针报错发生在不同步骤。
 
@@ -80,7 +80,7 @@ Pop-Location
 
 [核] 静态读取 `QPYcom.exe` 内 Python 3.6 模块 `wxglade_out` 的常量和字节码。`qpyTools.blfFwDownload` 使用 `mkdtemp`、`copyfile`、`copytree`，复制工具及固件父目录，保留目录结构。`fw_download` 字节码偏移 320–356 比较 `platform.upper() == "ASR1803S"`，构造 `[download_name, "-f", fw_name]`，用 `Add an WTPTP device: Device 1` 标识接入，偏移 1018–1026 交给 `runCommand`。该分支未附加 COM 号、速率、`-n` 或 `-t`。这比单看 EXE 名称更能确认机型适配。
 
-[核] 随附 [SWDConsole.exe](../tools/swdconsole/SWDConsole.exe) 为上述 QPYcom 原文件，版本 `4.9.1.3`（2021-09-07），SHA-256 为 `13fc957a9d93305a51badafebbc52f7e414ba8997ddd67fc3c7b1545fa1388e3`。`tools/swdconsole/` 仅跟踪此 EXE，共 7,515,648 B。CLI 使用隔离副本，原路径下的 `temp/` 已忽略，前次现场未清除。厂商程序仍受原许可约束，对外分发前需确认许可。
+[核] 随附 [SWDConsole.exe](../../tools/swdconsole/SWDConsole.exe) 为上述 QPYcom 原文件，版本 `4.9.1.3`（2021-09-07），SHA-256 为 `13fc957a9d93305a51badafebbc52f7e414ba8997ddd67fc3c7b1545fa1388e3`。`tools/swdconsole/` 仅跟踪此 EXE，共 7,515,648 B。CLI 使用隔离副本，原路径下的 `temp/` 已忽略，前次现场未清除。厂商程序仍受原许可约束，对外分发前需确认许可。
 
 [核] PE 普通导入表的 19 个模块均为 Windows 系统组件，未见延迟导入。清单为 `SETUPAPI`、`WINUSB`、`KERNEL32`、`USER32`、`GDI32`、`MSIMG32`、`COMDLG32`、`WINSPOOL.DRV`、`ADVAPI32`、`SHELL32`、`COMCTL32`、`SHLWAPI`、`ole32`、`OLEAUT32`、`VERSION`、`OLEACC`、`gdiplus`、`IMM32` 和 `WINMM`。BLF 路线没有发现必需的 QPYcom 私有 DLL 或配置文件。系统驱动另装，未随仓库提供。
 
@@ -94,19 +94,19 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 - [核] `-f` 接 BLF 文件。`-n` 表示下载设备数，`-t` 单位为秒。`0x00401DCF` 先等待 1 s，输出插入提示后由 `0x00401DF0` 取系统时间，约每 500 ms 检查，超过阈值才走超时。§1.4.4 实测空设备超时也返回 0。[未] 缺省值、参数范围、写入中超时行为。即使 `-n 1` 有效，仍可能选中错误的首台设备。
 - [核] `-d` 是 MakeDownloadPackage 的压缩包入口，详见 §1.4.3。它不接受当前裸 `*_fbf.bin`。本项目 ZIP 缺少必需的 `cfg.ini` 和 `BinFile.bin`，内置引擎目录也没有同级 `7z.exe`。QPYcom 的 `7z.exe` 位于单独的 `exes/7z/`。
 - [核] AbootUG 的示例为 `adownload.exe -q -u -a -s 115200 aboot.zip`，`-p` 指定串口，`-u` 限 USB，`-a` 自动使能，`-s` 设速率，`-q` 完成一台即退出，`-r` 重启，`-m` 量产，`-f` 为 AT fallback。`adownload1.exe` 有缺 `partition.bin` 和 `download.json` 的错误文本。当前 ZIP 两者皆无。QPYcom 对 ASR1601/1606 与 ASR1803S 走不同分支。
-- [核] QFlash 用户指导 V4.6 的 EC200A 行列出 `.zip`、`460800`，顺序为选包、Start、给模块上电、自动识别 Quectel USB Download Port。成功后先退出工具，避免再上电重复下载。该速率不应传给 `SWDConsole -f`。当前 [port3](../crates/ec200a-hal/src/port3.rs) 是虚拟串口，使用 `115200`，OSLO 忽略其速率参数。
+- [核] QFlash 用户指导 V4.6 的 EC200A 行列出 `.zip`、`460800`，顺序为选包、Start、给模块上电、自动识别 Quectel USB Download Port。成功后先退出工具，避免再上电重复下载。该速率不应传给 `SWDConsole -f`。当前 [port3](../../crates/ec200a-hal/src/port3.rs) 是虚拟串口，使用 `115200`，OSLO 忽略其速率参数。
 
 ### 1.2 三套地址与刷写集合
 
-[核] [打包脚本](../tools/pack_zip.py)、[校验脚本](../tools/verify_zip.py) 与 [内存地图 §2](memory_map.md) 对照现有 `dist/net_demo/*_net_demo.zip`。BETA0001 只提供 ZIP 布局，镜像取自 BETA0002。FBF 为 9,534,100 B，`FALCON_CP_MIFI_TX_lzma.bin` 为 6,111,232 B。应排除 BETA0606 底座和 `*_orig_roundtrip.zip`。本次样本 ZIP、FBF、独立 `app.bin` 的 SHA-256 前 16 位依次为 `4f89f24a9b6b4df9`、`aebae75a9ec87579`、`75e45fd1c54fea68`。
+[核] [打包脚本](../../tools/pack_zip.py)、[校验脚本](../../tools/verify_zip.py) 与 [内存地图 §2](../abi/memory_map.md) 对照现有 `dist/net_demo/*_net_demo.zip`。BETA0001 只提供 ZIP 布局，镜像取自 BETA0002。FBF 为 9,534,100 B，`FALCON_CP_MIFI_TX_lzma.bin` 为 6,111,232 B。应排除 BETA0606 底座和 `*_orig_roundtrip.zip`。本次样本 ZIP、FBF、独立 `app.bin` 的 SHA-256 前 16 位依次为 `4f89f24a9b6b4df9`、`aebae75a9ec87579`、`75e45fd1c54fea68`。
 
 | 层次 | [核] 布局与核对结果 |
 |---|---|
 | 解压后的 APP | `0x07330000` 装载，APP RAM 上限 `0x07470000`。本次 `net_demo.raw.bin` 为 111,336 B |
-| APP 压缩数据 | `app.bin` 为 54,083 B，13 B LZMA 头，按 [压缩脚本](../tools/lzma_alone.py) 的 RAW LZMA1 参数解码。对五套现有产物均核对了 ELF 可装载各节、raw、解压结果、ZIP 内 APP 和 FBF APP 内容 |
+| APP 压缩数据 | `app.bin` 为 54,083 B，13 B LZMA 头，按 [压缩脚本](../../tools/lzma_alone.py) 的 RAW LZMA1 参数解码。对五套现有产物均核对了 ELF 可装载各节、raw、解压结果、ZIP 内 APP 和 FBF APP 内容 |
 | FBF 文件 | 描述表 `0x1A814`，13 项，步长 `0x34`。第 5 项按 0 起算，地址 `0x1A918`，ID `0x41505000`，类型 `0x73`。块 `0x17C` 到下一块 `0x1DC`，文件偏移 `0x1966A0`，容量 `0x60000`。`0x1A930` 存补 `FF` 到 4 字节对齐后的大小，`0x1A948` 存小端 XOR32。本样本分别为 `0xD344` 和 `0x0D0CD3F6`，原版大小 `0x5F814` |
 | SPI NOR | APP 在 `[0x00E70000,0x00F00000)`，描述符擦除跨度 `0x90000`。紧随的 `[0x00F00000,0x00F10000)` 是擦除记录区，之后是 UPTE。前方 `0x8F0000..0xE6FFFF` 也有底座数据 |
-| TIM | FBF 块 `0x8E3` 的 TIMH 与同包 `ntim_ddr.bin` 逐字节相同。五包 TIM 文件 SHA-256 前 16 位均为 `785aa92cdf215953`。`+0x2D8` 的 rec7 前五字依次为 APP、UPTE、`0x00E70000`、`0x07330000`、`0x90000`。`+0x27C` 也能搜到 APP 字样，那里是上一项的 next ID。见 [启动 ABI](boot_abi.md) |
+| TIM | FBF 块 `0x8E3` 的 TIMH 与同包 `ntim_ddr.bin` 逐字节相同。五包 TIM 文件 SHA-256 前 16 位均为 `785aa92cdf215953`。`+0x2D8` 的 rec7 前五字依次为 APP、UPTE、`0x00E70000`、`0x07330000`、`0x90000`。`+0x27C` 也能搜到 APP 字样，那里是上一项的 next ID。见 [启动 ABI](../abi/boot_abi.md) |
 
 [核] 同包 `Falcon_EVB_QSPI_Nor_LWG_Only_Nontrusted_PM802_LPDDR2.blf` 为 V3.0.0，SPI-NOR，块 `0x10000`、FBF sector 4096，`ProductionMode=0`、`AB_System=0`、`Trusted=0`、`Erase_All_Flash=0`。全局开关之外还存在以下独立配置。
 
@@ -123,11 +123,11 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 ### 1.3 一键刷机的实施条件
 
-[核] 五个 app 都识别 `BOOT`。`bringup` 扫描历史缓冲中的四字节子串，其余四个有命令解析和 `PING`。见 [下载入口](../crates/ec200a-hal/src/download.rs)、[启动 ABI §5](boot_abi.md)。它写 `[0x07C7F048]=0x444B4E4F`，执行屏障和缓存维护，经 `ql_power_reset` 约 1 s 后复位。OBM `0x07805848` 检查标记，`0x07805F40` 清除，`0x07806A18 → 0x07806788` 等 USB 枚举。无主机时约 0.88–0.95 s 超时。此时间只对应 OBM 的枚举等待，不能作为整个 Windows 下载协议的超时值。
+[核] 五个 app 都识别 `BOOT`。`bringup` 扫描历史缓冲中的四字节子串，其余四个有命令解析和 `PING`。见 [下载入口](../../crates/ec200a-hal/src/download.rs)、[启动 ABI §5](../abi/boot_abi.md)。它写 `[0x07C7F048]=0x444B4E4F`，执行屏障和缓存维护，经 `ql_power_reset` 约 1 s 后复位。OBM `0x07805848` 检查标记，`0x07805F40` 清除，`0x07806A18 → 0x07806788` 等 USB 枚举。无主机时约 0.88–0.95 s 超时。此时间只对应 OBM 的枚举等待，不能作为整个 Windows 下载协议的超时值。
 
 [核] 本机 `E:/迅雷下载/QFlash_V7.4_CN/QFlash_V7.4/log/Debug_Log_File.log` 中 2026-12-26 的一个成功样本经过以下阶段。22:41:03.942 出现 `SetUEReset:BlfFilename`，22:41:05.989 开始 `Downloading Data`，22:41:07.321 到 100% 并开始 `Burning Flash`，22:42:12.076 首见烧录 100%，22:42:13.926 才到 `Passed Successfully` 和 `FW upgrade success`。约 70 s 的单次 GUI 样本可以指导超时设计，不能证明这次使用的具体包、CLI 的耗时或参数兼容性。
 
-[核] 在仓库根设置 §1 的 `$cli`，`--app` 仅选择 `bringup`、`embassy_demo`、`os_demo`、`net_demo`、`periph_demo` 之一。以下两条命令均离线。加 `--build` 需要 [build.ps1](../tools/build.ps1) 的完整环境。
+[核] 在仓库根设置 §1 的 `$cli`，`--app` 仅选择 `bringup`、`embassy_demo`、`os_demo`、`net_demo`、`periph_demo` 之一。以下两条命令均离线。加 `--build` 需要 [build.ps1](../../tools/build.ps1) 的完整环境。
 
 ```powershell
 & $cli flash --app net_demo --dry-run
@@ -176,7 +176,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 [核] 上述 `net_demo` 基线和时间线位于本机 `tools/scratch/rust_accept_20261227/` 的 `before.json`、`conpty_probe/`、`conpty/`，含敏感信息，不提交。
 
-**[核] `f9142b8` 周期 PING 已通过真实下载后的启动验收。** [wait_repl / ping_repl](../tools/ec200a-cli/src/flash.rs) 清一次输入缓冲，保持同一句柄，立即发送 PING，此后间隔至少 1 秒，最长 30 秒。只认可完整 `PONG` 或 `PING: PONG` 行。成功报告次数与耗时，超时附最近 512 B 的转义摘要，断线或短写立即报错。禁止重试下载和 BOOT。模拟延迟、分片、伪前缀、断开和超时的测试也通过。
+**[核] `f9142b8` 周期 PING 已通过真实下载后的启动验收。** [wait_repl / ping_repl](../../tools/ec200a-cli/src/flash.rs) 清一次输入缓冲，保持同一句柄，立即发送 PING，此后间隔至少 1 秒，最长 30 秒。只认可完整 `PONG` 或 `PING: PONG` 行。成功报告次数与耗时，超时附最近 512 B 的转义摘要，断线或短写立即报错。禁止重试下载和 BOOT。模拟延迟、分片、伪前缀、断开和超时的测试也通过。
 
 [核] 2026-12-27（UTC+8）在 `f77ecf0` 确认 `f9142b8` 为祖先，按 §1 离线锁定构建 Windows release。ec200a-cli.exe 的 SHA-256 为 `58174f2ea639bd7174bdcb569717c9e9a43d2d7ba9730713549be4ab659ab04c`。只执行一次 `ec200a-cli.exe flash --app periph_demo --repl-port COM19 --ping`。ZIP 为 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_periph_demo.zip`，15,704,451 B，SHA-256 为 `7cdf667b46119c0e9ffc264f9df3ae80a3fd4f36c67c3f9b34560b887abd7e93`。ZIP、FBF、20,787 B 的 `app.bin`、内置引擎和 13 项 FBF 描述均通过检查，沿用原厂 BLF 和擦写计划。
 
@@ -191,7 +191,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 | 21:12:32.917 | `REPL enumerated: COM19`，记录器单调钟 +85,213.002 ms |
 | 21:12:34.128 / .353 | `PING PASS attempts=2 elapsed=1193 ms`，记录器单调钟 +86,417.630 ms。CLI 退出 0，进程启动至退出约 86.635 s |
 
-[核] 主机从收到枚举日志到收到探测成功日志共 **1,204.628 ms**。CLI 的 **1,193 ms** 从打开串口并清空输入后起算。计时起点和管道调度不同，采用单调钟计算间隔。成功时已发送 **2 次 PING**，未重启下载。CLI 不回显成功应答的原始字节，协议也没有请求序号，无法判定应答对应哪次发送，也无法确认第一条请求是否丢失。刷后复查 USB 父设备和五个接口与刷前一致。随后 [13 条 COM19 只读诊断](power_and_onchip_periph.md) 首尾均直接收到 `PING: PONG`，`STATUS` 确认为 `periph_demo`。
+[核] 主机从收到枚举日志到收到探测成功日志共 **1,204.628 ms**。CLI 的 **1,193 ms** 从打开串口并清空输入后起算。计时起点和管道调度不同，采用单调钟计算间隔。成功时已发送 **2 次 PING**，未重启下载。CLI 不回显成功应答的原始字节，协议也没有请求序号，无法判定应答对应哪次发送，也无法确认第一条请求是否丢失。刷后复查 USB 父设备和五个接口与刷前一致。随后 [13 条 COM19 只读诊断](../hal/power_and_onchip_periph.md) 首尾均直接收到 `PING: PONG`，`STATUS` 确认为 `periph_demo`。
 
 [核] 忽略目录 `tools/scratch/accept_f77ecf0/` 保留 `flash.log`（墙钟和单调钟）、`cli.raw`（合并输出原始字节）、`usb-at-flash.json`、`usb-after.json` 及诊断记录。ConPTY 原始输出为 `tools/scratch/swd-Xejx4o.vt`。这些文件均不入库。
 
@@ -314,7 +314,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 [核] 本机 `C:/Program Files/SEGGER/JLink/` 有 `JLink.exe`、`JLinkGDBServerCL.exe`、`JLink_x64.dll` 和 `JLinkDevices.xml`。DLL 中存在 `Cortex-R5` 字样，在该 DLL 和 XML 中未找到 `ASR1803` 或 `EC200A` 的明确命名。PATH 所见 `jlink` 还可能是 JDK 工具，后续需指定 SEGGER 绝对路径。[未] 不能据此判断探针型号、R5 调试授权、目标复位策略、专用 Flash 算法或设备脚本可用。
 
-[核] 核对本机归档中的《Quectel EC200A 系列 QuecOpen 硬件设计手册 V1.2》引脚表、`EC200UA_C4-P01` 开发板原理图文本及 [引脚与外设](pinout_periph.md)。在本机可查文本中没有找到把 JTAG 信号和物理引脚对应起来的表格或网名。底板图也不能证明屏蔽罩内的连接。物理 11/12 是 1.8 V 的 `DBG_RXD/DBG_TXD` 调试 UART，20 是 `RESET_N`，115 是 `USB_BOOT`。它们不能充当 JTAG 接线依据。保留脚、启动绑带和复用脚不做试探性驱动。
+[核] 核对本机归档中的《Quectel EC200A 系列 QuecOpen 硬件设计手册 V1.2》引脚表、`EC200UA_C4-P01` 开发板原理图文本及 [引脚与外设](../hal/pinout_periph.md)。在本机可查文本中没有找到把 JTAG 信号和物理引脚对应起来的表格或网名。底板图也不能证明屏蔽罩内的连接。物理 11/12 是 1.8 V 的 `DBG_RXD/DBG_TXD` 调试 UART，20 是 `RESET_N`，115 是 `USB_BOOT`。它们不能充当 JTAG 接线依据。保留脚、启动绑带和复用脚不做试探性驱动。
 
 | 信号 | 从芯片看 | ASR1803S pad / MFPR 偏移 / AF | EC200A-CNHA 144 个 LCC+LGA 引脚或内测点 |
 |---|---|---|---|
@@ -328,7 +328,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 ### 2.2 从 GPIO 到 MFPR 的可核对部分
 
-[核] 用 [tools/ida](../tools/ida/README.md) 的 `ida_eval.py` 在 p3 副本上反编译 `0x067654CC`，逐分支复核至 `0x067655AE`。以 `0xD401E000` 为寄存器组基址，以下编号 `n` 均指**芯片 GPIO**。区间内地址为基址加首偏移再加 `4 × (n − 首号)`，单值和别名单列。这里的范围两端均含，偏移为十六进制。
+[核] 用 [tools/ida](../../tools/ida/README.md) 的 `ida_eval.py` 在 p3 副本上反编译 `0x067654CC`，逐分支复核至 `0x067655AE`。以 `0xD401E000` 为寄存器组基址，以下编号 `n` 均指**芯片 GPIO**。区间内地址为基址加首偏移再加 `4 × (n − 首号)`，单值和别名单列。这里的范围两端均含，偏移为十六进制。
 
 | n | 首偏移 | n | 首偏移 | n | 首偏移 |
 |---|---|---|---|---|---|
@@ -368,7 +368,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 | DBGAUTHSTATUS | [推] 架构候选 `MRC p14,0,Rt,c7,c14,6`。先确认本核有该 CP14 映射及读取权限 | 常用布局从低到高每两位依次为 NSID、NSNID、SID、SNID。`00` 未实现，`10` 实现但当前禁用，`11` 实现且当前使能，`01` 保留。仅按实际实现的安全状态解释，侵入式和非侵入式分开 |
 | MFPR / eFuse | [推] 仅允许已确认上电、可读、读取无副作用且有确切用途的地址白名单 | 有了 pad 资料再输出 AF 和原值。默认 `MFPR_JTAG=unknown`、`OTP=skipped`。不扫地址，不开时钟、不选 bank、不切引脚、不写调试寄存器 |
 
-[推] 先用 [入口指纹](../crates/ec200a-rt/src/lib.rs) 核对 `entry0` 保存的 `0x06B51BBC` 和 `[0x06BF2F84]=0x06ACB071`。先实现有依据的 CP15 读取，CP14 若缺少无陷阱保证或已验证的可恢复异常机制，输出 `skipped`。未实现的 MRC 可能引发 Undefined，未上电 MMIO 可能触发 Data Abort。现有异常记录只能事后诊断，不提供安全的试读恢复。禁止用 `BKPT` 作探测。初版不修改异常向量，也不以失败重启来探测。
+[推] 先用 [入口指纹](../../crates/ec200a-rt/src/lib.rs) 核对 `entry0` 保存的 `0x06B51BBC` 和 `[0x06BF2F84]=0x06ACB071`。先实现有依据的 CP15 读取，CP14 若缺少无陷阱保证或已验证的可恢复异常机制，输出 `skipped`。未实现的 MRC 可能引发 Undefined，未上电 MMIO 可能触发 Data Abort。现有异常记录只能事后诊断，不提供安全的试读恢复。禁止用 `BKPT` 作探测。初版不修改异常向量，也不以失败重启来探测。
 
 **[未] 即使读到 AUTHSTATUS，仍不能零拆罩断言“熔丝锁死”或“硬件断点可用”。** 授权位只是当前授权输入的结果，可能受封装绑带、调试门控或平台安全策略影响。永久状态需厂商明确锁定位及无副作用读法。Monitor Debug 另需比较器、事件路由、可恢复异常入口和任务调度验证。外部 J-Link 还需要物理信号和可达的 TAP/DAP。三者应各自输出结论。
 
@@ -376,7 +376,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 ### 3.1 黑匣子可以回答哪些 GDB 请求
 
-[核] [crash.rs](../crates/ec200a-rt/src/crash.rs) 与 [启动 ABI §6.7](boot_abi.md) 中的 `crash` 功能由 `periph_demo` 安装。`[0x07C7F200,0x07C7F3A4)` 共 420 B。`+0x00` 起为 magic、长度、checksum、generation，`+0x10` 为 19 字帧，`+0x5C` 文本长度，`+0x60` 为 256 B 文本，`+0x160` 为 16 个栈字，`+0x1A0` 为 `stack_valid`。热复位保留有现成路径，不能依赖掉电保留。
+[核] [crash.rs](../../crates/ec200a-rt/src/crash.rs) 与 [启动 ABI §6.7](../abi/boot_abi.md) 中的 `crash` 功能由 `periph_demo` 安装。`[0x07C7F200,0x07C7F3A4)` 共 420 B。`+0x00` 起为 magic、长度、checksum、generation，`+0x10` 为 19 字帧，`+0x5C` 文本长度，`+0x60` 为 256 B 文本，`+0x160` 为 16 个栈字，`+0x1A0` 为 `stack_valid`。热复位保留有现成路径，不能依赖掉电保留。
 
 | 捕获点 | [核] 本版保存内容 | [推] 回放边界 |
 |---|---|---|
@@ -397,7 +397,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 [核] 表中计算为 `0x160 + 栈容量 + 4`，未计新版元数据。当前记录的 14 次 DCCMVAC 与此吻合。[未] **新增地址均未获分配保证。** p3 中 `0x06760ACC`、`0x06766C54`、`0x067CD60C` 等从 `0x07C7F000` 按偏移访问，OBM 多处持有 `0x07C7FFFF`。p3 `0x069D5850` 的字面值 `0x07C7F4B7` 周围像数表，未见确定的指针引用。既不能据此认定占用，也不能凭没有精确 xref 就宣布安全。需核查整个复位链对高端保留 RAM 的块清零、动态偏移及别名，先取得明确所有权再做保留验证。现阶段仍以 420 B 为界。
 
-[推] 下一版写入直接落到已获准的目标缓冲，沿用 `magic → checksum → DCCMVAC → DSB`，记录长度、版本和有效标记参与校验。独立断言栈仅 1024 B，禁止在栈上构造整份扩展记录，回放也应分块。检查 4 字节对齐、地址加法溢出、[OSLO_STACK_RAM](../crates/ec200a-sys/src/addr.rs) 或 APP 可用区和任务真实栈边界的交集，取从 SP 向高地址的有效前缀。无效则保留原因。限制关中断时间，捕获端不做串口、socket、分配、OS 调度、日志或 GDB 协议。故障本身仍可能复位，零停核指调试器不主动 halt CPU。
+[推] 下一版写入直接落到已获准的目标缓冲，沿用 `magic → checksum → DCCMVAC → DSB`，记录长度、版本和有效标记参与校验。独立断言栈仅 1024 B，禁止在栈上构造整份扩展记录，回放也应分块。检查 4 字节对齐、地址加法溢出、[OSLO_STACK_RAM](../../crates/ec200a-sys/src/addr.rs) 或 APP 可用区和任务真实栈边界的交集，取从 SP 向高地址的有效前缀。无效则保留原因。限制关中断时间，捕获端不做串口、socket、分配、OS 调度、日志或 GDB 协议。故障本身仍可能复位，零停核指调试器不主动 halt CPU。
 
 ### 3.2 ThreadX 线程枚举
 
@@ -430,7 +430,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 ### 3.3 两种上下文帧与非停核一致性
 
-[核] 启动 `0x067CCE32..0x067CCE46` 把 p5 起始 `0xD6BC` 字节从 `0x06B02F58` 复制到地址 0，见 [低地址重定位依据](net_firewall_abi.md)。下表使用**运行低地址**。在原始 `oslo_p5.bin` 上按文件偏移作 ARM 反汇编即可复核。令 `S=*(TCB+8)`，`w[i]=*(u32 *)(S+4×i)`，以下 SP 是恢复完成后的值。
+[核] 启动 `0x067CCE32..0x067CCE46` 把 p5 起始 `0xD6BC` 字节从 `0x06B02F58` 复制到地址 0，见 [低地址重定位依据](../net/net_firewall_abi.md)。下表使用**运行低地址**。在原始 `oslo_p5.bin` 上按文件偏移作 ARM 反汇编即可复核。令 `S=*(TCB+8)`，`w[i]=*(u32 *)(S+4×i)`，以下 SP 是恢复完成后的值。
 
 | 情况 | 保存与恢复证据 | [核] 布局与 [推] GDB 重建 |
 |---|---|---|
@@ -449,7 +449,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 ### 3.4 本机 GDB 离线验证
 
-[核] [release 配置](../Cargo.toml) 保留 `debug=2`，使用 `opt-level="z"` 和 LTO。[链接脚本](../crates/ec200a-rt/link.ld) 丢弃 `.ARM.exidx/.ARM.extab`。实际检查五个 `dist/<app>/<app>.elf`，均有 `.symtab`、`.debug_info`、`.debug_line`、`.debug_frame`。用 pyelftools 统计该节 FDE（描述某段 PC 范围如何还原调用帧的记录），`bringup` 17、`embassy_demo` 73、`os_demo` 55、`net_demo` 251、`periph_demo` 174。FDE 数量不等于函数数或完整覆盖率，汇编桩、内联、尾调用和 OSLO 都可能限制 `bt`。
+[核] [release 配置](../../Cargo.toml) 保留 `debug=2`，使用 `opt-level="z"` 和 LTO。[链接脚本](../../crates/ec200a-rt/link.ld) 丢弃 `.ARM.exidx/.ARM.extab`。实际检查五个 `dist/<app>/<app>.elf`，均有 `.symtab`、`.debug_info`、`.debug_line`、`.debug_frame`。用 pyelftools 统计该节 FDE（描述某段 PC 范围如何还原调用帧的记录），`bringup` 17、`embassy_demo` 73、`os_demo` 55、`net_demo` 251、`periph_demo` 174。FDE 数量不等于函数数或完整覆盖率，汇编桩、内联、尾调用和 OSLO 都可能限制 `bt`。
 
 [核] 主机使用 Arm GNU Toolchain 15.2.Rel1 的 `arm-none-eabi-gdb`，`net_demo.elf` SHA-256 前 16 位 `4256dfebca5c8860`，raw 为 `489718674805dd31`。`info line rust_main` 定位到 `0x0733D780` 和 `apps/net_demo/src/main.rs:1133`，覆盖入口的 FDE 长 2800 B。`objdump` 在 `0x0733D780..0x0733D78C` 依次看到压入 R4、R5、FP、LR 共 16 B，建立 FP，再减 168 和 1024。函数序言总占用 **1208 B**，旧 LR 位于新 SP 加 `0x4B4`。
 
@@ -490,7 +490,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 | 只读 | `g` / `p` 返回 32 位小端，每个缺失寄存器为 `xxxxxxxx`。保留 LR 原值。文本的 SPSR/DFSR/DFAR 作为附加字段解析。`m` 读取文本的 SP 相对快照或 Dump 映射，单次至多 2048 B，空洞或越界返回 `E14`。APP 符号和行号由本机 ELF 提供 |
 | 拒绝 | `M/X/G/P`、`Z/z`、运行、单步、复位、`vFlash*` 及远程命令等返回 `E01`。不提供任何对模组、外设或主机地址空间的访问 |
 
-[核] 按 §1 运行 [单元测试](../tools/ec200a-cli/src/tests.rs) 与 [进程级测试](../tools/ec200a-cli/tests/offline.rs)，覆盖坏校验、NAK 重发、写拒绝、稀疏及截断输入、合成大栈、记录换代和两次真实 GDB 批处理。两条 `utilities.c:2167` 输入均为 `e19adff` 真机日志节选，仅含 PC、LR、SP、R6–R9、首行四个栈字和 FATAL。两次都读到 `PC=0x0680958C`、`LR=0x06809617`、`R6=0x0733A8CC`、`R7=0x0733ACE0`，R0、R12、CPSR 等均为 `<unavailable>`，最后成功 `detach`。
+[核] 按 §1 运行 [单元测试](../../tools/ec200a-cli/src/tests.rs) 与 [进程级测试](../../tools/ec200a-cli/tests/offline.rs)，覆盖坏校验、NAK 重发、写拒绝、稀疏及截断输入、合成大栈、记录换代和两次真实 GDB 批处理。两条 `utilities.c:2167` 输入均为 `e19adff` 真机日志节选，仅含 PC、LR、SP、R6–R9、首行四个栈字和 FATAL。两次都读到 `PC=0x0680958C`、`LR=0x06809617`、`R6=0x0733A8CC`、`R7=0x0733ACE0`，R0、R12、CPSR 等均为 `<unavailable>`，最后成功 `detach`。
 
 | 输入与通道 | 读回结果 | 独立检查本机 ELF 的 `info line rust_main` |
 |---|---|---|
@@ -528,11 +528,11 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 (gdb) detach
 ```
 
-[核] [dump.rs](../tools/ec200a-cli/src/dump.rs) 仅加载 §4.3.5 的 DDR、EE 和 DTCM 三个已定位文件，文件名忽略大小写。严格核对长度、DDR 中 `0x0676CBAE` 和 `0x06941874` 的各 16 B 指令、EE 魔数、反和、DDR 与独立 EE 的 764 B 正文一致性，拒绝无已核实寄存器布局的类型。两处指令是版本防误用检查，不验证 APP 与 ELF 配对。缺 DTCM 的既有样本可带告警回放 DDR，存在但长度错误则拒绝。EE 的 512 B 栈副本与同址 RAM 不同时告警，`m` 始终提供 RAM 原值，绝不拼接两个采样时点。
+[核] [dump.rs](../../tools/ec200a-cli/src/dump.rs) 仅加载 §4.3.5 的 DDR、EE 和 DTCM 三个已定位文件，文件名忽略大小写。严格核对长度、DDR 中 `0x0676CBAE` 和 `0x06941874` 的各 16 B 指令、EE 魔数、反和、DDR 与独立 EE 的 764 B 正文一致性，拒绝无已核实寄存器布局的类型。两处指令是版本防误用检查，不验证 APP 与 ELF 配对。缺 DTCM 的既有样本可带告警回放 DDR，存在但长度错误则拒绝。EE 的 512 B 栈副本与同址 RAM 不同时告警，`m` 始终提供 RAM 原值，绝不拼接两个采样时点。
 
 [核] 线程 1 固定为 EE。350 显示 `EE ASSERT handler`，450 显示 `EE exception`。按 §3.2 的创建环枚举，检查 head/count、上限 1024、TCB 对齐和跨度、THRD、双向链接及准确闭环。坏环退到 EE 并告警。current 的栈界与 EE SP 相符时合并，无法对应时单列 current 且寄存器不可用。其余按 §3.3 解帧，坏 SP、栈界或帧标记只令对应任务失去寄存器。主动帧按 `BX LR` 合成续行 PC 和 T 位，IRQ 使用已修正 PC。任务 ID 只在本次回放有效。不能从链上恢复已删除任务、独立 ISR 或任意 future。
 
-[核] §1 的主机测试包含 [YModem 模拟](../tools/ec200a-cli/src/ymodem/tests.rs) 和 [快照回放](../tools/ec200a-cli/src/tests.rs)。默认测试只在 `tools/scratch/` 构造少量有效页面，DDR 文件逻辑长度与真机表一致，嵌入当前 `net_demo.raw.bin` 和三个合成 TCB。合成测试用 `arm-none-eabi-readelf -Ws` 从当前 ELF 取 `rust_main + 0x38` 和 `__bss_start`，允许平坦镜像末尾与 BSS 之间的对齐填充。前者用内存发送端模拟分片、首包等待、CRC/反码/序号错误、短包、重发、回绕、重复 EOT、同名切片、占位长度、危险文件名、错误端口和损坏 EE，三份核心文件合计 **33,587,976 B**。后者覆盖坏环、坏帧、缺失区段、多页、EE 校验和跨界访问，另调用真实 ARM GDB，加载当前 `net_demo.elf`。
+[核] §1 的主机测试包含 [YModem 模拟](../../tools/ec200a-cli/src/ymodem/tests.rs) 和 [快照回放](../../tools/ec200a-cli/src/tests.rs)。默认测试只在 `tools/scratch/` 构造少量有效页面，DDR 文件逻辑长度与真机表一致，嵌入当前 `net_demo.raw.bin` 和三个合成 TCB。合成测试用 `arm-none-eabi-readelf -Ws` 从当前 ELF 取 `rust_main + 0x38` 和 `__bss_start`，允许平坦镜像末尾与 BSS 之间的对齐填充。前者用内存发送端模拟分片、首包等待、CRC/反码/序号错误、短包、重发、回绕、重复 EOT、同名切片、占位长度、危险文件名、错误端口和损坏 EE，三份核心文件合计 **33,587,976 B**。后者覆盖坏环、坏帧、缺失区段、多页、EE 校验和跨界访问，另调用真实 ARM GDB，加载当前 `net_demo.elf`。
 
 | 合成镜像操作 | [核] 本机 ARM GDB 观察 |
 |---|---|
@@ -583,7 +583,7 @@ r12      0000000A  SP=06C07938 LR=0676E217 PC=06949828 CPSR=20000153
 
 [核] `0x06949820` 保存寄存器时没有压栈。`0x0676E1E6` 和 `0x0680958C` 各压 24 B，`[SP+20]=0x068095DD`，**`[SP+44]=0x06A21B9B`**。后者对应 `0x06A21B96 BL 0x0680958C` 的 Thumb 返回地址。EE 自身 LR 指回 `0x0676E216`，不可将这两个 LR 混用。`REACTOR_TICKS` 比断言前最近心跳的 1,386,533 大 24，`REACTOR_CLAIM/READY` 均为 1。`x/wx &__bss_start` 在 `net_demo::STATE` 首字读到 0，DTCM 首字也能直接读回。
 
-**[核] 原生 `bt` 与补充展开信息的区别。** 三个 APP 线程切出时都在 OSLO 等待。仅有 APP ELF 时，GDB 在 `0x7460` 或 `0x0693D3D4` 报 `previous frame identical`，不会自动跳回 Rust。一键模式由 [cfi.rs](../tools/ec200a-cli/src/cfi.rs) 生成单个辅助 ELF，`add-symbol-file` 加载七个窗口，每个仅覆盖返回点前后各 4 B。下表给出按实际指令核实的 DWARF 调用帧信息（CFI）。标签为分析用名，未修改 RSP、镜像、寄存器或栈，也未写入预期返回值。
+**[核] 原生 `bt` 与补充展开信息的区别。** 三个 APP 线程切出时都在 OSLO 等待。仅有 APP ELF 时，GDB 在 `0x7460` 或 `0x0693D3D4` 报 `previous frame identical`，不会自动跳回 Rust。一键模式由 [cfi.rs](../../tools/ec200a-cli/src/cfi.rs) 生成单个辅助 ELF，`add-symbol-file` 加载七个窗口，每个仅覆盖返回点前后各 4 B。下表给出按实际指令核实的 DWARF 调用帧信息（CFI）。标签为分析用名，未修改 RSP、镜像、寄存器或栈，也未写入预期返回值。
 
 | 本机标签 | 展开 PC | 指令证据 | 调用者 SP / 返回地址 |
 |---|---|---|---|
@@ -623,7 +623,7 @@ cargo test --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --off
 Remove-Item Env:EC200A_TEST_RAMDUMP
 ```
 
-[核] `ec200a-cli` 的 [进程级测试](../tools/ec200a-cli/tests/offline.rs) 已分别用两份真机样本通过上述四条回溯和正常分离断言。未设置环境变量时 `real_net_demo` 使用首份样本，普通测试默认跳过该项。配对固件重建后 ELF 摘要未变。测试还覆盖合成镜像、指纹失配、错误 APP 和路径含空格与 `&`，用 `arm-none-eabi-readelf` 复核单条 FDE，运行工具无需它。GDB 在超出已核实的最外层仍可能输出 `previous frame identical`，不能把该行单独当成栈已损坏。
+[核] `ec200a-cli` 的 [进程级测试](../../tools/ec200a-cli/tests/offline.rs) 已分别用两份真机样本通过上述四条回溯和正常分离断言。未设置环境变量时 `real_net_demo` 使用首份样本，普通测试默认跳过该项。配对固件重建后 ELF 摘要未变。测试还覆盖合成镜像、指纹失配、错误 APP 和路径含空格与 `&`，用 `arm-none-eabi-readelf` 复核单条 FDE，运行工具无需它。GDB 在超出已核实的最外层仍可能输出 `previous frame identical`，不能把该行单独当成栈已损坏。
 
 ### 3.6 后续板端传输选择
 
@@ -752,10 +752,10 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 |---|---|
 | 分派 | `+QDBGCFG` 的动作 3 见 §4.3.2。索引 8，`0x06B39C20` 两字为 `0x06B00308`（`system/abort`）、`0x06A21B1D`。`0x06A2071C BLX R4` 进入 `0x06A21B1C`。**仅该键就可能触发，不能拿它探测支持情况** |
 | 前置动作 | `0x06A21B52..54` 写 AT 会话号，`0x06A21B62` 调参数计数后直接比较动作是否为 3，未按计数或确认值设第二道检查。`0x06A21B72 → 0x06A875F0` 走条件日志，字符串为 `quectel_exec_qdbgcfg_system_abort_cmd` 和 `ABORT initiative!!!`。`0x06A21B7E → 0x0662B90C(id,1,0,0)` 先请求成功响应 |
-| 触发 | `0x06A21B88 → 0x06838FF4 → 0x0693D344`，正常任务写入 5 个 ThreadX tick（约 25 ms，见[启动 ABI §6](boot_abi.md)），返回值未检查。`0x06A21B96 BL 0x0680958C` 传 `("0", "quec_atcmd_general.c", 4593, 1)`。调用处 LR `0x06A21B9B` 已由 §3.5.2 的真机栈确认，这是直接软件断言，不经过格式化调用点 `0x06809612`。收到成功响应不能证明已枚举 Dump 口 |
+| 触发 | `0x06A21B88 → 0x06838FF4 → 0x0693D344`，正常任务写入 5 个 ThreadX tick（约 25 ms，见[启动 ABI §6](../abi/boot_abi.md)），返回值未检查。`0x06A21B96 BL 0x0680958C` 传 `("0", "quec_atcmd_general.c", 4593, 1)`。调用处 LR `0x06A21B9B` 已由 §3.5.2 的真机栈确认，这是直接软件断言，不经过格式化调用点 `0x06809612`。收到成功响应不能证明已枚举 Dump 口 |
 | 增强路径 | 首次正常命中时经 `0x068095D8 → 0x0676E1E6 → 0x0676E212` 保存现场（`0x06949820`），类型 350 经 `0x0676DB76` 进入 `0x0676CF3E`。是否备份到 `EE_Hbuf`、复位或转 USB，见下列步骤和 §4.3.4。USB 分支可能无限等待。收尾 `0x0676DB36..3E` 仅在复位字等于 1 时调用 `0x067D0D84` |
 
-[核] 另见 `*LWIPCTRL` 的 `debug` 配置回调。`0x06B24480 → 0x06571ACE`，`0x06590E9A..A0` 将 `0x0659107C` 的键和 `0x0658E7CB` 注册到 `0x06590CFC`，`0x0659049E` 分派。`0x0658E7CA` 对非空值经 `0x0658E7F0` 比较小写 `assert` 的前六字节，匹配就由 `0x0658E800` 直接断言 `("0","lwip_atctl.c",1226,1)`。`delayassert` 与 `killassert` 另走延时任务管理。该入口使用前缀匹配，外层先回成功，详见[网络防火墙 ABI §2](net_firewall_abi.md)。本次未使用该入口。
+[核] 另见 `*LWIPCTRL` 的 `debug` 配置回调。`0x06B24480 → 0x06571ACE`，`0x06590E9A..A0` 将 `0x0659107C` 的键和 `0x0658E7CB` 注册到 `0x06590CFC`，`0x0659049E` 分派。`0x0658E7CA` 对非空值经 `0x0658E7F0` 比较小写 `assert` 的前六字节，匹配就由 `0x0658E800` 直接断言 `("0","lwip_atctl.c",1226,1)`。`delayassert` 与 `killassert` 另走延时任务管理。该入口使用前缀匹配，外层先回成功，详见[网络防火墙 ABI §2](../net/net_firewall_abi.md)。本次未使用该入口。
 
 **[推] 仅就触发分支，优先使用原厂 AT 层主动断言。** 两条直接分支未见保存 EE 配置、文件写入或烧写 NV 的操作。AT 分支仍有会话 RAM、条件日志、响应及调度副作用。**[未] 无法保证从触发、导出到重启的全过程绝无持久写入。** 还受日志后端、异常处理、旧记录转存阈值及其它配置保存路径影响。严格要求全程零 NV 时不执行。本次采集未改 Rust，故障源在 AT 层，回放时另选 APP 线程检查 `rust_main`，不能把处理器内保存的 PC/LR 当作调用点。若以后要验证 APP 自身触发栈，可在仅供测试的构建加入限时、一次性二次确认，禁止上电触发。`periph_demo` 的 `CRASH TEST` 只合成黑匣子记录。
 
@@ -789,7 +789,7 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 
 [核] `0x0676C9F8 → 0x0676CAAC` 对回调输出统一填写 **`0xA00000` 占位长度**。`0x06850F70 / 0x06851FA0` 经 `0x067E725C` 包装打开的 `com_IPCDump.bin` 和 `com_GBDump.bin` 分别单次写 `0x1008 / 0x100000` B。`0x0676301C` 的 `com_rti.bin` 多次调用 `0x0676C96E → 0x067D7DB8`。`0x067D7E36..38` 在每次调用的最后一块直接返回，下一片可复用同一序号，各片还有独立填充。RTI 不能按 10 MiB 截取或仅按同号去重。
 
-**主机接收。** [Rust 接收器](../tools/ec200a-cli/src/ymodem.rs) 使用 `serialport` 独占打开 Windows 串口，115200、8N1、无流控。仅 Dump 口拉高 DTR/RTS。`TimedOut` 交给协议按首包或帧内超时处理，其他读错误直接返回并保留现场。可加 `--port COMx`。以下示例仅用于获准的实际采集，会向 Dump 设备发送协议控制字节。使用新的私有目录或空目录，不能复用已有采集目录。
+**主机接收。** [Rust 接收器](../../tools/ec200a-cli/src/ymodem.rs) 使用 `serialport` 独占打开 Windows 串口，115200、8N1、无流控。仅 Dump 口拉高 DTR/RTS。`TimedOut` 交给协议按首包或帧内超时处理，其他读错误直接返回并保留现场。可加 `--port COMx`。以下示例仅用于获准的实际采集，会向 Dump 设备发送协议控制字节。使用新的私有目录或空目录，不能复用已有采集目录。
 
 ```powershell
 & $cli ramdump --wait 60 --timeout 15 --block-timeout 4 --out tools/scratch/capture
@@ -831,7 +831,7 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 | 02:35:28.505–30.880 | 重新驻网，PDP 激活，心跳 #1，`reactor=100`。02:35:30.818 收到 `PONG`，距触发约 72.27 s。`STATUS` 报 `sim=1 reg_a=1 reg_b=1 reg=1 online=1` |
 | 02:35:30.896 | COM15 只读复核 `1/1/0` 完成，全部串口已关闭 |
 
-[核] **`retries=2` 对应一次读超时和一次重复帧确认。** 主机收到 DDR 第 646 个数据帧（STX，序号 `0x86`）并 ACK，之后等待约 15.001 s 未读到下一标志，发一次 NAK。设备重发逐字节相同的 `0x86`，接收器再次 ACK 且未重复写入，下一帧为 `0x87`。无需重新触发。首份样本使用 15 秒串口超时。[Rust 模拟测试](../tools/ec200a-cli/src/ymodem/tests.rs) 在内存重演了第 646 帧停顿、NAK、重复帧确认及跨文件头超时，验证首次握手 15 秒与后续默认 4 秒分离，且数据不重复。[未] 仅凭首份串口记录无法区分设备、驱动或链路延迟。
+[核] **`retries=2` 对应一次读超时和一次重复帧确认。** 主机收到 DDR 第 646 个数据帧（STX，序号 `0x86`）并 ACK，之后等待约 15.001 s 未读到下一标志，发一次 NAK。设备重发逐字节相同的 `0x86`，接收器再次 ACK 且未重复写入，下一帧为 `0x87`。无需重新触发。首份样本使用 15 秒串口超时。[Rust 模拟测试](../../tools/ec200a-cli/src/ymodem/tests.rs) 在内存重演了第 646 帧停顿、NAK、重复帧确认及跨文件头超时，验证首次握手 15 秒与后续默认 4 秒分离，且数据不重复。[未] 仅凭首份串口记录无法区分设备、驱动或链路延迟。
 
 [核] 离线复查全程串口记录，主机共发送 1 个 C、1 个 NAK 和 36,897 个 ACK。检查 36,798 个 STX（含一次重复）、78 个 SOH（含 21 个文件头和空终帧）的序号、反码及 CRC16，均通过。21 个 EOT 各一次。按序去重后数据区含补齐共 37,687,296 B，裁去 610 B，**保存 21 个文件共 37,686,686 B**。按串口记录独立重组的每份内容和磁盘每份文件的 SHA-256 均匹配 `manifest.json`。清单自身的 SHA-256 为 `d2e2b4d1a4744356aaa67ee31a1d577bd2757c2edcef513ea596f616a978cc1d`。
 
@@ -909,7 +909,7 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 - [核] 默认 `u8[0x06B3A128]=0`。普通单文件查询在 `0x06A93910..1A` 调 `0x06A92002` 追加五字节 `_QUEC`，通配枚举 `0x06A979E0` 也经过 `0x06A93DBE` 后缀过滤。原厂日志是无后缀的原名。默认列表里看不到它，不能判定它不存在。
 - [核] 第二参数为 1 的精确文件名查询可跳过追加，走 `0x06A93922 → 0x0680AC8C(path,0)` 和 `0x06A93946 → 0x0680AB32` 取元数据。但参数先写共享 RAM 字节 `0x06B3A128`。正常完成在 `0x06A981CE` 清零，取大小失败的 `0x06A98012..2C` 直接返回，未经过清零点。这个分支可能改变后续文件操作语义，不能视作无副作用的探测。本轮未发送文件命令。`+QFDIR` 所见为 `pwd/cd` 目录操作，也不能据此判断指定文件。
 
-**[未] 当前板上是否存在该文件仍未知。** [推] 最直接的非创建式探测是现有 [HAL fs](../crates/ec200a-hal/src/fs.rs) 的 `fs::stat("EEhandlerV3_Log.bin")`。当前 `net_demo` 未提供该命令。后续可单独提供只读入口，区分不存在、无权限和 I/O 失败。若存在，可用 `File::open("EEhandlerV3_Log.bin", OpenMode::Read)`，配合 `File::seek(offset,0)` 和分段 `File::read`，无需新 FFI。先检查 `next >= 764`、`next % 764 == 0`、`next <= 文件长度`，再试读 `next - 764` 的完整一条，检查类型和时间。文件仅含正文，已改写复位原因，没有 DDR 的 `0x57E2` 和反和头，无法按 USB Dump 直接导入。遇 16 位溢出、半写、头损坏或重新创建时不能保证找到最新记录。[未] FDI 与物理 FS_U littlefs 或 NV 分区的对应关系见[外设 ABI §7.2](eth_pm_abi.md)，目前没有板上文件样本，也未证实 APP 的实际读取权限。
+**[未] 当前板上是否存在该文件仍未知。** [推] 最直接的非创建式探测是现有 [HAL fs](../../crates/ec200a-hal/src/fs.rs) 的 `fs::stat("EEhandlerV3_Log.bin")`。当前 `net_demo` 未提供该命令。后续可单独提供只读入口，区分不存在、无权限和 I/O 失败。若存在，可用 `File::open("EEhandlerV3_Log.bin", OpenMode::Read)`，配合 `File::seek(offset,0)` 和分段 `File::read`，无需新 FFI。先检查 `next >= 764`、`next % 764 == 0`、`next <= 文件长度`，再试读 `next - 764` 的完整一条，检查类型和时间。文件仅含正文，已改写复位原因，没有 DDR 的 `0x57E2` 和反和头，无法按 USB Dump 直接导入。遇 16 位溢出、半写、头损坏或重新创建时不能保证找到最新记录。[未] FDI 与物理 FS_U littlefs 或 NV 分区的对应关系见[外设 ABI §7.2](../abi/eth_pm_abi.md)，目前没有板上文件样本，也未证实 APP 的实际读取权限。
 
 **[推] 保留最小可选黑匣子。** 桌面开发优先复用原厂 USB Dump 与主机 GDB，避免在 `ec200a-rt` 增加整片 RAM 导出或另一个调试协议栈。需要无人值守自动复位留痕的应用继续启用 `crash`。默认文件阈值为 0，正常启动已清区，启用文件也无法保证断电原子性。更重要的是类型 350 保存的是处理器内部现场，单凭这组寄存器不能保证恢复 `0x0680958C` 的实参、原 SP/LR 和入口栈。§3.5.2 的返回地址另有完整 DDR、匹配代码与栈帧作为依据。USB 等待又与无人值守恢复存在冲突。缺少等价的入口证据与稳定的自动复位读取路径前，**不能彻底删除 `0x07C7F200` 记录**。
 

@@ -6,9 +6,9 @@
 > OSLO 导出函数、精确签名、结构体布局、常量与调用顺序。**只读调研，不含业务代码**。
 >
 > 底座：BETA0002（FBF `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_fbf.bin`）/ OSLO `FALCON_CP_MIFI_TX_lzma.bin`。
-> 地址全部取自 [`docs/oslo_exports.csv`](oslo_exports.csv)（`oslo_addr` 为偶地址，运行期函数指针 = `oslo_addr | 1`，
+> 地址全部取自 [`docs/abi/oslo_exports.csv`](../abi/oslo_exports.csv)（`oslo_addr` 为偶地址，运行期函数指针 = `oslo_addr | 1`，
 > 即 CSV 的 `fn`）；OSLO 段基址：p2=`0x06570000`（lwIP）、p4=`0x069F0000`（`ql_*` 与数据拨号）、
-> p5=`0x06B02F58`（数据/BSS），见 [`docs/memory_map.md`](memory_map.md) §3.1。
+> p5=`0x06B02F58`（数据/BSS），见 [`docs/abi/memory_map.md`](../abi/memory_map.md) §3.1。
 >
 > 证据等级标注（全文统一）：
 > * **[核]** 由 IDA 反编译/反汇编或原始字节直接核对（给出地址），或有标明版本的真机记录。
@@ -27,7 +27,7 @@
 > `DNS example.com` 645 ms、`SYNC example.com` 1350 ms、`ASYNC example.com` 640 ms 均返回 HTTP 200 OK。
 > 在 `0a23218` 构建上，`[async] 7:recv` 期间 `net alive` 心跳持续输出、`reactor` 计数稳定递增。
 > `4721b65` 已在 RNDIS 上验证本地监听、HTTP 转发和连续 3 次 HTTPS 转发，PC 严格校验证书，见 [§4.5](#45-ipv4-tcp-监听与接入)。
-> 以太网 RMII/低功耗/Flash 安全区另见 `docs/eth_pm_abi.md`。
+> 以太网 RMII/低功耗/Flash 安全区另见 `docs/abi/eth_pm_abi.md`。
 
 ---
 
@@ -198,7 +198,7 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 | `ql_nw_get_operator_name` | `0x06AB1F40` | `int (Operator *out)` | 四字段全空时失败 | [核] 74 B，长名、短名、MCC、MNC 各 33、33、4、4 B |
 | `ql_nw_get_config` / `ql_nw_set_config` | `0x06AB1DC0` / `0x06AB1EC6` | **[未]** | — | 仅登记 |
 | `ql_nw_add_event_handler` | `0x06AB352C` | `int (void (*cb)(u32,const void*,u32,void*),void *ctx)` | 0 | [核] 仅存 cb 和 ctx，注册事件 1/2 各借用 24 B 载荷 |
-| `ql_sim_add_event_handler` | `0x06A56BB8` | `int (void (*cb)(u32,void*),void *ctx)` | 0 | [核] flag 1 插入、2 移除，详见 [回调 ABI](qpy_onchip_abi.md#44-三类回调的调度和所有权) |
+| `ql_sim_add_event_handler` | `0x06A56BB8` | `int (void (*cb)(u32,void*),void *ctx)` | 0 | [核] flag 1 插入、2 移除，详见 [回调 ABI](../abi/qpy_onchip_abi.md#44-三类回调的调度和所有权) |
 | `ql_sim_get_imsi` / `ql_sim_get_iccid` | `0x06A562C6` / `0x06A56312` | 均为 `int (u8 *out, u32 capacity)` | 0 成功，1 失败 | **[核]** 要求 `ql_sim_get_card_status` 输出 1，容量不足可截断，见 [蜂窝诊断](cellular_abi.md) |
 | `ql_dev_get_imei` | `0x06AC9EA4` | `int ql_dev_get_imei(u8 *out, u32 capacity)` | 0 成功，1 失败 | **[核]** 按实际长度复制，不保证尾零 |
 
@@ -695,7 +695,7 @@ lwip_close(fd);
   它用 `0x066EE6CC` 表的第 1…3 项遍历 bound、active、TIME_WAIT 链，`+0xE0` 匹配时，`0x0663AC54` 以 STRH 清零 `+0x40`，`0x0663AC58` 再清 `+0xE0`。
   `tcp_input` 从 `[0x06B5209C]` 查 active PCB，`0x0664178A…94` 要求 `+0x40` 等于入包目的端口。未匹配且来包非 RST 时可经 `0x06691F6C` 发复位。
   [`39547e5` 真机 TCP 头](net_firewall_abi.md#71-已完成的主机与链路实测)也观察到源端口 0。同步和异步 `accept(&mut self)` 返回的 `TcpStream<'_>` / `AsyncTcpStream<'_>` 通过 `PhantomData` 独占借用父监听器，不额外保存指针或分配内存。
-  子流存活时不能释放父监听器或再次 `accept`。先结束收发、按需传播 FIN 并释放子流，再复用或释放监听器。出向 `connect` 不借用监听器。见 [HAL 迁移示例](hal_api.md) 和 [编译期反例](../tools/hal_contracts.rs)。
+  子流存活时不能释放父监听器或再次 `accept`。先结束收发、按需传播 FIN 并释放子流，再复用或释放监听器。出向 `connect` 不借用监听器。见 [HAL 迁移示例](../hal/hal_api.md) 和 [编译期反例](../../tools/hal_contracts.rs)。
 * **[核] 半关闭与地址**：`0x065FE724…34` 将 `how=1` 变成 `(conn,0,1)`，`0x06694BBE` 合成位 2 交给 `0x06693FEE`。
   `AsyncTcpStream::shutdown_write` 在锁内处理正错误码和 -1/errno，保留反向读。`0x065FE984` 置 R3=1 跳到 `0x065FE7AC`（getpeername 置 0）。
   `0x065FE826…46` 生成 16 B IPv4 地址，`0x065FE956…6A` 截断复制，长度 0 会当成完整长度。`local_addr` 提供非零容量，检查长度、首字节与 AF_INET，再解析网络序端口和 IPv4。
@@ -716,32 +716,32 @@ lwip_close(fd);
   本地端口依次为 49460…49463。4 次均记录两个方向的 `PROXY FIN`，`PROXY END client_eof` 无错误。
   另一轮 `18104` 的 `client_eof` 先到，最终 `PROXY END up_eof`，也完整收到正文。两种半关闭顺序均有板上证据。
   见[真机抓包与异常样本](net_firewall_abi.md#72-新镜像验收)。`up_local=n/a` 时先看建连结果，不能据此推断出口。
-* **[核]** [UsbNet](../crates/ec200a-hal/src/net/usbnet.rs) 用 #119/#122 执行固定的 CRLF 命令，后台任务完成整个查询。
+* **[核]** [UsbNet](../../crates/ec200a-hal/src/net/usbnet.rs) 用 #119/#122 执行固定的 CRLF 命令，后台任务完成整个查询。
   `USBNET` 只读 `QCFG` 第 1 列和 `QNETDEVCTL` 第 3 列（零基）。`worktype=1` 为 ECM，3 为 RNDIS，
   其他数字仅显示。`status` 是 OSLO 的 CID/PDP 绑定判定，与 USB 枚举、DHCP 租约及本地 TCP 可达性分别验收。
   `MODE 1`、`MODE 3` 写持久配置，等待人工重启。
   `OPEN` / `CLOSE` 操作 CID 1 并可能清除旧自动拨号设置，失败或超时先查询，不自动重试。没有开机写入、切换或自动共享。
-  切换前必须确认持久原值和独立恢复途径，详见 [USB 回退清单](qpy_onchip_abi.md#72-usb-防失联与回退清单)。
+  切换前必须确认持久原值和独立恢复途径，详见 [USB 回退清单](../abi/qpy_onchip_abi.md#72-usb-防失联与回退清单)。
 * **[推]** 优先沿用已枚举的网卡。先核对 AT 口、port3 的 `PING`、PC 网卡地址及网关，输入 `USBNET`。
   仅在确认模块的 USB 侧 IPv4 后输入 `LISTEN LAN`，看到监听提示再从 PC 执行
   `curl.exe --noproxy "*" --interface <PC的USB网卡IPv4> --max-time 5 http://<模块USB侧IPv4>:18101/`。
   目标不要填 `0.0.0.0` 或默认假设是 PDP 地址。核对 `EC200A peer=` 与串口记录。第二次请求需重新发命令。
   另测无客户端超时、超时后重新监听和非默认端口。入站成功只验证对本机服务的访问，4G 转发与过滤另验。
 * **[核]** `1fbd56b` 在 RNDIS 下实测 `worktype=3 status=0`，同时 `LISTEN LAN` 接入 `peer=192.168.43.100:55572`。
-  [第四列的判定条件](qpy_onchip_abi.md#2-usbnet端口与-pc-下游)不涉及本机监听。不要因读到 0 自动 OPEN。
+  [第四列的判定条件](../abi/qpy_onchip_abi.md#2-usbnet端口与-pc-下游)不涉及本机监听。不要因读到 0 自动 OPEN。
 * **[未]** 并发容量待验。建议用同网段主机核对对端 IP 和源端口，依次验证空队列、
   有限超时、取消后重等、满槽后释放一个连接再接入、fd 重用和双向收发，观察心跳与 reactor 计数。
 
 ### 4.6 蜂窝事件和后台命令
 
-* [核] [Events](../crates/ec200a-hal/src/net/events.rs) 在驻网前一次注册四个常驻槽。`ql_wan_start` 只注册 PDP 观察者，
+* [核] [Events](../../crates/ec200a-hal/src/net/events.rs) 在驻网前一次注册四个常驻槽。`ql_wan_start` 只注册 PDP 观察者，
   上电只发起一次 `ql_start_data_call`。失败后由用户手动 `DIAL` 停拨再激活，掉线事件不驱动重拨。
   `STATUS` 由 `net_bg` 查 SIM、注册和 `query_data_call(IP_VERSION_BOTH)`。IPv4 状态字为 1 才输出分配地址与 DNS，
   未激活时显示零地址。查询失败打印 `online=? pdp_err=`，不复用旧地址。心跳的 online 是最近成功采样、拨号结果或消费到的 CID 1 上下线通知，
   可能因事件延迟、丢弃或未知状态滞后，不代表公网可达。`EVENTS` 保留原始异步通知。接口与驱动流量另见 [网络统计与防火墙快照](net_firewall_abi.md)。
 * [核] `net` 同步调用 `try_recv_event()`，加 `embassy` 后可以 `next_event().await`。应用只用一个消费任务，
   事件互斥区只拷贝一条记录和计数，Waker 的注册、替换、取消及唤醒遵循锁外调用约束。
-  见 [回调所有权与数据布局](qpy_onchip_abi.md#44-三类回调的调度和所有权)。短信读发和 NV 命令由 `net_bg` 执行。
+  见 [回调所有权与数据布局](../abi/qpy_onchip_abi.md#44-三类回调的调度和所有权)。短信读发和 NV 命令由 `net_bg` 执行。
 
 ---
 
@@ -857,8 +857,8 @@ lwip_close(fd);
 
 | 事实 | 证据文件 / 地址 |
 |---|---|
-| 导出地址、Thumb 位、分类 | `docs/oslo_exports.csv`（idx 106/123–133/148–161/237–274/339+）；`docs/oslo_exports.md` |
-| 懒绑定 wrapper 表（APP 侧） | `docs/ql_symbols.csv`（`ql_start_data_call` idx 205 wrapper `0x07392BB8`；`ql_stop_data_call` 206；`ql_set_auto_connect` 171；`ql_set_data_call_asyn_mode` 172；`ql_set_lwip_dns` 174；`ql_wan_start` 231；`ql_get_data_call_info` 90；`ql_datacall_get_apn` 50；`ql_get_soc_errno` 等） |
+| 导出地址、Thumb 位、分类 | `docs/abi/oslo_exports.csv`（idx 106/123–133/148–161/237–274/339+）；`docs/abi/oslo_exports.md` |
+| 懒绑定 wrapper 表（APP 侧） | `docs/abi/ql_symbols.csv`（`ql_start_data_call` idx 205 wrapper `0x07392BB8`；`ql_stop_data_call` 206；`ql_set_auto_connect` 171；`ql_set_data_call_asyn_mode` 172；`ql_set_lwip_dns` 174；`ql_wan_start` 231；`ql_get_data_call_info` 90；`ql_datacall_get_apn` 50；`ql_get_soc_errno` 等） |
 | APP 模块表（`dial`/`net`/`usocket`/`sim`） | 归档 `modules_full.txt`（`dial` 表 `0x73D3EF4`、`net` 表 `0x73D4E34`、`usocket` 表 `0x73D5B7C`、`sim` 表 `0x73D5374`） |
 | `dial.start` → `app_datacall_start` → `ql_start_data_call` 调用链、6 个实参 | 反汇编 `app.dec`：`0x736093C`（`dial.start`）、`0x7360A72`（BL 到 `0x738FF88`）、`0x738FF88..0x7390026`（`app_datacall_start`）、`0x739010A..0x739011A`（实参装载 + `blx`） |
 | `ql_start_data_call` 参数校验/拷贝/同步-异步分支/返回 | `oslo_p4.bin` `0x06AB59A4..0x06AB5E5E`（objdump 全量：`tools/scratch/net_start_data_call.asm`；IDA 伪代码见 `net_p4_3`/`net_p4_4`） |

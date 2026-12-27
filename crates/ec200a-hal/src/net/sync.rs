@@ -362,7 +362,7 @@ impl Drop for UdpSocket {
 }
 
 /// Resolve `host` to its first IPv4 address (`lwip_getaddrinfo` with
-/// `SOCK_STREAM` hints, default netif selection as in `docs/net_abi.md` §3.4).
+/// `SOCK_STREAM` hints, default netif selection as in `docs/net/net_abi.md` §3.4).
 ///
 /// Blocking: may wait for a DNS response; call from a background thread or a
 /// task where blocking is acceptable.  Zero allocation (stack buffers only).

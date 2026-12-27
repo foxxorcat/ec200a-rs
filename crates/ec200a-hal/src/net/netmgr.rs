@@ -1,6 +1,6 @@
 //! Explicit, passive BETA0905 observations. No AT, lwIP calls, pointer chasing,
 //! IRQ masking, or writes to OSLO. Equal samples are not a transactional snapshot.
-//! See docs/net_firewall_abi.md for counter scope, exclusions and matching semantics.
+//! See docs/net/net_firewall_abi.md for counter scope, exclusions and matching semantics.
 
 use core::net::Ipv4Addr;
 use ec200a_sys::addr::netmgr as abi;

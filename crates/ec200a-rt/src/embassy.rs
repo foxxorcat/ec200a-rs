@@ -26,7 +26,7 @@
 //!   2 h = 7200 s) while its µs delay loop implies ~3.25 MHz (26 MHz / 8) —
 //!   i.e. ≈3.0–3.25 MHz, not 1 MHz.  Using it uncalibrated would fire every
 //!   timeout 3× early, so the statically known 5 ms ThreadX tick is used here.
-//!   (See `docs/memory_map.md` §5 / `docs/boot_abi.md` §6.2.)
+//!   (See `docs/abi/memory_map.md` §5 / `docs/abi/boot_abi.md` §6.2.)
 //! * **Waiting** — after `poll()`, the loop computes
 //!   `timeout_ms = max(next_deadline - now, 5)` (deadlines and `now` are in
 //!   1 ms ticks; minimum 5 ms because the OS tick is 5 ms and
@@ -41,7 +41,7 @@
 //!   waits forever), then **re-checks** the queue; [`TimeDriver::schedule_wake`]
 //!   compares the new `at` against `ARMED_WAIT` and releases the wake-up
 //!   semaphore (same effect as `__pender`) when the new timer is earlier.  See
-//!   `docs/boot_abi.md` §6.5 for the ordering proof.
+//!   `docs/abi/boot_abi.md` §6.5 for the ordering proof.
 //!
 //! # Usage
 //!
@@ -403,7 +403,7 @@ pub unsafe fn run() -> ! {
         };
 
         // 4) publish the deadline we are about to sleep until, then re-check
-        //    the queue before blocking.  Ordering (see docs/boot_abi.md §6.5):
+        //    the queue before blocking.  Ordering (see docs/abi/boot_abi.md §6.5):
         //    * store(Release) -> schedule_wake's load(Acquire): a timer
         //      enqueued after the store is seen by schedule_wake, which then
         //      calls pender() if it is earlier than `next`;

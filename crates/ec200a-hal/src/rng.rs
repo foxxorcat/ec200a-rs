@@ -3,7 +3,7 @@
 //! bytes for keys, security tokens or cryptographic nonces. No `CryptoRng`.
 //!
 //! Generation touches only the instance, with no FFI, allocator, global
-//! state or critical section. See `docs/hal_api.md` for the OSLO evidence.
+//! state or critical section. See `docs/hal/hal_api.md` for the OSLO evidence.
 
 use core::convert::Infallible;
 use rand_core::{Rng as _, SeedableRng as _};

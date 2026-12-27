@@ -21,7 +21,7 @@
 //!   once initialised.
 //!
 //! The full export list (name, address, Thumb bit, category) is
-//! `docs/oslo_exports.csv`.  The resolver runs entirely on OSLO data, takes no
+//! `docs/abi/oslo_exports.csv`.  The resolver runs entirely on OSLO data, takes no
 //! locks and is safe to call from the application task once the hand-off has
 //! happened (`[app+8]` and later).
 

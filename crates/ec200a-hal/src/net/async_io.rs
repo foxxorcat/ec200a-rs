@@ -353,7 +353,7 @@ impl Snap {
 /// One `select` call covers read-armers (`readfds`), write-armers
 /// (`writefds`) and — for write-armers — the exceptional set, because lwIP
 /// reports a failed connect through `errevent` and reports write-readiness as
-/// `sendevent != 0` (`docs/net_abi.md` §5.4); waiting on all three means a
+/// `sendevent != 0` (`docs/net/net_abi.md` §5.4); waiting on all three means a
 /// failed or completed connect always wakes the async connect loop.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn net_reactor_entry(_arg: usize) {

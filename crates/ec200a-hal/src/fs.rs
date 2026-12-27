@@ -6,7 +6,7 @@
 //!   skips a leading `/` or `\` and rejects any other `/` `\` `?` `*`, so
 //!   directories are not addressable.
 //! * `ql_fopen` uses FAT-style metadata (`FDI_*` layer); whether it lands on
-//!   the FS_U littlefs volume is unconfirmed (`docs/eth_pm_abi.md` §7.2).
+//!   the FS_U littlefs volume is unconfirmed (`docs/abi/eth_pm_abi.md` §7.2).
 //! * Nothing here touches raw flash; there is **no** `ql_ftell` — use
 //!   [`stat`] for the size and track the position yourself.
 

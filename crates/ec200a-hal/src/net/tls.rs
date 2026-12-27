@@ -1,4 +1,4 @@
-//! OSLO TLS 1.2 client. See docs/tls_abi.md for firmware-specific evidence.
+//! OSLO TLS 1.2 client. See docs/net/tls_abi.md for firmware-specific evidence.
 //!
 //! Wrap a connected nonblocking socket and lend a stable workspace to the
 //! session. No Rust heap. OSLO still needs >33 KiB per connection plus

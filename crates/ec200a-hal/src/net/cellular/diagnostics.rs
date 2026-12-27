@@ -1,5 +1,5 @@
 //! Active modem snapshots, independent of the PDP profile. Layout evidence
-//! in docs/qpy_onchip_abi.md §4. No string field can escape its own slot.
+//! in docs/abi/qpy_onchip_abi.md §4. No string field can escape its own slot.
 use super::{Error, Modem};
 use crate::net::at_transaction;
 use ec200a_sys::ffi;

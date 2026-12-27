@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Export the OSLO export table (474 entries on BETA0905) to docs/oslo_exports.csv.
+"""Export the OSLO export table (474 entries on BETA0905) to docs/abi/oslo_exports.csv.
 
 The table lives in OSLO (BREMAIN segment, p5) at 0x06BF4898:
     { u32 hash, u32 fn }   x 474   (+ runtime-sorted by ql_sym_lookup's boot init)
@@ -22,7 +22,7 @@ namehash(name) == entry hash); nothing is guessed.  Candidate strings come from:
 Usage (archive is the read-only reverse-engineering folder):
     python tools/ida/export_oslo_exports.py \
         --archive ../<archive> --extra-names tools/scratch/oslo_names.json \
-        --out docs/oslo_exports.csv
+        --out docs/abi/oslo_exports.csv
 
 The archive is only read; nothing is written outside --out.
 """
@@ -169,11 +169,11 @@ def main():
     ap = argparse.ArgumentParser(description='Export OSLO exports table to CSV')
     ap.add_argument('--archive', required=True, help='read-only reverse-engineering archive root')
     ap.add_argument('--extra-names', default=None, help='optional JSON/txt of candidate names (hash-verified)')
-    ap.add_argument('--out', default=None, help='output CSV (default: docs/oslo_exports.csv)')
+    ap.add_argument('--out', default=None, help='output CSV (default: docs/abi/oslo_exports.csv)')
     args = ap.parse_args()
     out = args.out or (globals().get('__file__') and
                        (__import__('os').path.join(__import__('os').path.dirname(__import__('os').path.dirname(
-                           __import__('os').path.dirname(__import__('os').path.abspath(__file__)))), 'docs', 'oslo_exports.csv')))
+                           __import__('os').path.dirname(__import__('os').path.abspath(__file__)))), 'docs', 'abi', 'oslo_exports.csv')))
     entries = read_table(args.archive)
     cands = collect_candidates(args.archive, args.extra_names)
     byhash = {}

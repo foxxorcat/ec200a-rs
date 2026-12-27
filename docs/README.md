@@ -1,0 +1,27 @@
+# EC200A-CNHA 文档索引
+
+本文档集适用于 BETA0002 包内的 BETA0905 底座。首次构建从[项目说明](../README.md)开始，改动前查阅[仓库约定](../AGENTS.md)。[核] 表示有原始材料或实测支持，[推] 表示推断，[未] 表示证据不足。
+
+## HAL 与硬件
+
+- [HAL 接口与迁移](hal/hal_api.md)涵盖可选 feature、Trait、所有权、错误及回归方法。
+- [模组引脚与总线](hal/pinout_periph.md)对照模组脚、芯片 GPIO 和 Rust 令牌。接线前先核对电压域和复用冲突。
+- [低功耗、片上外设与选脚](hal/power_and_onchip_periph.md)给出 ADC、RTC、看门狗、PWM、睡眠投票及 EVB 验收证据。
+
+## 底座 ABI
+
+- [内存地图](abi/memory_map.md)、[启动交接和 RTOS](abi/boot_abi.md)、[USB port 3 与诊断记录](abi/usb_port3.md)按上电到应用接管的顺序说明运行条件。
+- [OSLO 能力](abi/oslo_capabilities.md)、[QuecPython 片内接口](abi/qpy_onchip_abi.md)、[以太网、低功耗与文件系统](abi/eth_pm_abi.md)记录各服务的调用前提与边界。
+- 接入 FFI 时同时核对[导出表说明](abi/oslo_exports.md)、[导出地址 CSV](abi/oslo_exports.csv) 和 [ql 符号 CSV](abi/ql_symbols.csv)。
+
+## 网络
+
+- [蜂窝信号与小区](net/cellular_abi.md)、[驻网、PDP 和 lwIP](net/net_abi.md)覆盖联网及同步、异步 socket。
+- [TLS 客户端](net/tls_abi.md)说明证书与连接生命周期。[RNDIS、转发与防火墙](net/net_firewall_abi.md)区分原生 NAT 和显式代理。
+
+## 主机工具链
+
+- [下载、调试与故障回放](tooling/dev_debug_toolchain.md)涵盖全包擦写范围、CLI 验收、JTAG、原厂 Dump 和 GDB。
+- [原厂输入](../vendor/README.md)记录包的用途与摘要。[IDA 工具](../tools/ida/README.md)说明如何只读复核 ABI。
+
+从仓库根执行 `python -B tools/check_docs.py` 检查仓库内的 Markdown 相对链接和锚点。

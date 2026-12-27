@@ -4,7 +4,7 @@
 
 ## 选择功能和 Trait
 
-[核] [HAL 清单](../crates/ec200a-hal/Cargo.toml) 默认关闭全部 feature，默认只依赖 `ec200a-sys`。本轮不新增依赖，沿用根 [Cargo.lock](../Cargo.lock)，未启用 `std`、`alloc` 或额外执行器。HAL 保持 `no_std`，固定缓冲和泛型静态分派。ThreadX、lwIP 与 TLS 在 OSLO 内部管理各自的资源。
+[核] [HAL 清单](../../crates/ec200a-hal/Cargo.toml) 默认关闭全部 feature，默认只依赖 `ec200a-sys`。本轮不新增依赖，沿用根 [Cargo.lock](../../Cargo.lock)，未启用 `std`、`alloc` 或额外执行器。HAL 保持 `no_std`，固定缓冲和泛型静态分派。ThreadX、lwIP 与 TLS 在 OSLO 内部管理各自的资源。
 
 | feature | 可用模块 | 从 `ec200a_hal` 导入的 Trait crate |
 |---|---|---|
@@ -20,11 +20,11 @@
 | `rng` | `rng::Rng` 和 `rand_pcg` 0.10.3 的 PCG32 | `rand_core` 0.10.1 |
 | `rand-core-06`、`rand-core-09` | 各自开启 `rng`，三个版本可叠加 | `rand_core_06` 0.6.4、`rand_core_09` 0.9.5 |
 
-兼容 feature 默认关闭，开启后保留 1.0 / 0.7。直接使用重导出可以避免泛型约束来自另一版 Trait。异步应用还需安装 [运行时](boot_abi.md) 时间驱动，参见 [periph_demo](../apps/periph_demo/Cargo.toml)。
+兼容 feature 默认关闭，开启后保留 1.0 / 0.7。直接使用重导出可以避免泛型约束来自另一版 Trait。异步应用还需安装 [运行时](../abi/boot_abi.md) 时间驱动，参见 [periph_demo](../../apps/periph_demo/Cargo.toml)。
 
 ### 同一实例接入两版驱动
 
-[核] 开启 `eh02` 后，已有类型直接实现以下 [0.2 Trait](../crates/ec200a-hal/src/compat02.rs)，无须再领令牌。旧版和新版同时导入时，`delay_us`、`write` 等同名方法可能产生 `E0034`。按模块起别名并用 Trait 限定调用即可。
+[核] 开启 `eh02` 后，已有类型直接实现以下 [0.2 Trait](../../crates/ec200a-hal/src/compat02.rs)，无须再领令牌。旧版和新版同时导入时，`delay_us`、`write` 等同名方法可能产生 `E0034`。按模块起别名并用 Trait 限定调用即可。
 
 | 驱动 | 0.2 接口 | 与 1.0 共用的行为 |
 |---|---|---|
@@ -43,13 +43,13 @@ pub fn settle(delay: &mut Delay) {
 }
 ```
 
-[核] `eio06` 只引入兼容 Trait。与 `periph` 或 `eh02` 共用时，`Uart` 双向、`UartRx` 只读、`UartTx` 只写、`Port3` 双向。与 `net` 共用时覆盖 `TcpStream`。叠加 `embassy` 会为异步 UART、Port3 和 `AsyncTcpStream` 增加对应异步实现。[0.6 适配](../crates/ec200a-hal/src/io06.rs) 委托给 0.7，沿用同一错误值、短读写、EOF、等待和 `flush` 行为。`ErrorKind` 在版本间按已知种类映射，未知种类保留 `Other`。`eio06` 单独开启不会引入外设或网络栈。
+[核] `eio06` 只引入兼容 Trait。与 `periph` 或 `eh02` 共用时，`Uart` 双向、`UartRx` 只读、`UartTx` 只写、`Port3` 双向。与 `net` 共用时覆盖 `TcpStream`。叠加 `embassy` 会为异步 UART、Port3 和 `AsyncTcpStream` 增加对应异步实现。[0.6 适配](../../crates/ec200a-hal/src/io06.rs) 委托给 0.7，沿用同一错误值、短读写、EOF、等待和 `flush` 行为。`ErrorKind` 在版本间按已知种类映射，未知种类保留 `Other`。`eio06` 单独开启不会引入外设或网络栈。
 
-[核] **不提供 `nb` 读写。** `embedded-hal` 0.2.7 自身依赖 `nb` 0.1.3 → 1.1.0，HAL 无直接依赖、重导出或单独的 `embedded-hal-nb` feature。UART 和 Port3 只提供现有固有接口和字节流 Trait。[串口写入口](usb_port3.md) 可能永久等待内部信号量，HAL 不增设发送任务或队列。OSLO SPI 全双工传输是同步整笔调用，没有可独立轮询的单字发送和接收接口，故不实现 `FullDuplex<u8>`。
+[核] **不提供 `nb` 读写。** `embedded-hal` 0.2.7 自身依赖 `nb` 0.1.3 → 1.1.0，HAL 无直接依赖、重导出或单独的 `embedded-hal-nb` feature。UART 和 Port3 只提供现有固有接口和字节流 Trait。[串口写入口](../abi/usb_port3.md) 可能永久等待内部信号量，HAL 不增设发送任务或队列。OSLO SPI 全双工传输是同步整笔调用，没有可独立轮询的单字发送和接收接口，故不实现 `FullDuplex<u8>`。
 
 ## RNG 与熵源
 
-**仅用于非安全用途。** [核] [Rng](../crates/ec200a-hal/src/rng.rs) 采用独立的 16 B PCG32 状态，适合退避、抖动、可复现测试。禁止用于密钥、令牌、密码学 nonce 或 TLS。所有版本均不实现 `CryptoRng`。没有隐式系统熵、`getrandom` 或全局随机状态。
+**仅用于非安全用途。** [核] [Rng](../../crates/ec200a-hal/src/rng.rs) 采用独立的 16 B PCG32 状态，适合退避、抖动、可复现测试。禁止用于密钥、令牌、密码学 nonce 或 TLS。所有版本均不实现 `CryptoRng`。没有隐式系统熵、`getrandom` 或全局随机状态。
 
 - `Rng::seed_from_u64(seed)` 或 `Rng::from_seed([u8; 16])` 可复现。`Rng::from_ticks(stream)` 只在构造时调用一次 OS 的 5 ms 系统计数，流编号取低 63 位。交接完成后在任务中使用，重启或计数回绕都可能重复。
 - `next_u32`、`next_u64`、`fill_bytes(&mut [u8])` 和 `try_fill_bytes` 只需独占 `&mut self`，不调 FFI，不关 IRQ，不依赖调度或锁。最后一项的固有方法返回 `Result<(), Infallible>`。各版 `SeedableRng` 和 0.6/0.9 `RngCore`、0.10 `TryRng` / `Rng` 共享同一实例和序列。多任务各持自己的实例或由调用者同步。
@@ -70,7 +70,7 @@ pub fn jitter(seed: u64) -> u32 {
 
 ### BETA0905 熵源核查
 
-[核] 在 p4 的 IDA 副本对照 Thumb 原始指令，以 [导出表](oslo_exports.csv) 和 [名称散列脚本](../tools/ida/export_oslo_exports.py) 复核。474 个静态项和 1 个预置项中未命中 `rand`、`ql_rand`、`os_random`、`mbedtls_hardware_poll` 等 114 个候选拼写，两个内部采集回调也没有按地址直接导出。可定位的 mbedTLS 偶入口包括 #349 `ctr_drbg_init` `0x06AC238C`、#352 `entropy_init` `0x06AC27B2`、#355 `ctr_drbg_seed` `0x06AC266C`、#378 `entropy_func` `0x06AC290E`、#379 `ctr_drbg_random` `0x06AC2772`。[TLS](tls_abi.md) 在 `0x06AB0518..052C` 用 `entropy_func` 播种 CTR_DRBG，再绑定 `ctr_drbg_random`。本轮保留 TLS 原路径。
+[核] 在 p4 的 IDA 副本对照 Thumb 原始指令，以 [导出表](../abi/oslo_exports.csv) 和 [名称散列脚本](../../tools/ida/export_oslo_exports.py) 复核。474 个静态项和 1 个预置项中未命中 `rand`、`ql_rand`、`os_random`、`mbedtls_hardware_poll` 等 114 个候选拼写，两个内部采集回调也没有按地址直接导出。可定位的 mbedTLS 偶入口包括 #349 `ctr_drbg_init` `0x06AC238C`、#352 `entropy_init` `0x06AC27B2`、#355 `ctr_drbg_seed` `0x06AC266C`、#378 `entropy_func` `0x06AC290E`、#379 `ctr_drbg_random` `0x06AC2772`。[TLS](../net/tls_abi.md) 在 `0x06AB0518..052C` 用 `entropy_func` 播种 CTR_DRBG，再绑定 `ctr_drbg_random`。本轮保留 TLS 原路径。
 
 [核] 初始化反编译受 `noreturn` 误标影响。原始 `0x06AC27DE/27EE` 两次调用 `0x06AC2780`，源描述符每项 20 B。`0x06AC2888` 用 128 B 暂存采集，`entropy_func` 单次输出至多 64 B。
 
@@ -127,9 +127,9 @@ fn read_reg<B: I2c>(bus: &mut B, addr: u8, reg: u8) -> Result<u8, B::Error> {
 | `TcpListener`、`AsyncTcpListener` | `net::Error` | `bind(SocketAddrV4)` 后调用一次 `listen(backlog: u8)`。`accept(&mut self)` 成功得到子流和 `SocketAddrV4`，子流借用监听器。异步取消等待保留监听器 |
 | `UdpSocket`、`AsyncUdpSocket`、`sync::resolve_v4(&str)` | `net::Error` | 数据报用 `bind_addr/send_to/recv_from`。DNS 是同步接口。`TlsStream<'a>` 和 `AsyncTlsStream<'a>` 是字节流，独占借用 `TlsWorkspace` 并持有底层 TCP 流 |
 
-- [核] UART 和 Port3 暂无数据时等待，非空写返回 0 时让出任务再试。环满或内部错误 `-8` 仍上报。异步 Port3 Trait 首次非空读会尝试注册，直接调用 `read_async` 时未注册可按 5 ms 回退轮询。裸 `port3::read` 为非阻塞，返回 0 表示暂时为空。启动胶水使用的 `unsafe` 自由函数与拥有令牌的 API 不可并发抢读。见 [USB 与硬件 UART](usb_port3.md)。
+- [核] UART 和 Port3 暂无数据时等待，非空写返回 0 时让出任务再试。环满或内部错误 `-8` 仍上报。异步 Port3 Trait 首次非空读会尝试注册，直接调用 `read_async` 时未注册可按 5 ms 回退轮询。裸 `port3::read` 为非阻塞，返回 0 表示暂时为空。启动胶水使用的 `unsafe` 自由函数与拥有令牌的 API 不可并发抢读。见 [USB 与硬件 UART](../abi/usb_port3.md)。
 - [核] 网络先 `net::init()`，异步再 `net::async_io::init()`。非空 TCP 读得到 `Ok(0)` 表示 EOF。异步 `EAGAIN` 交给 reactor，`EINTR` 重试。非空发送零进度返回 `WriteZero`。`Error::Socket(errno)` 保留实际正 errno，`Error::WriteZero.code()` 的 `-5` 为 HAL 诊断值。穷举 `net::Error` 的调用点须处理新增变体。串口和 TCP 的 `flush` 只表示 HAL 无积压，无法证明线路送达或对端 ACK。
-- [核] BETA0905 在 `0x0663AC54` 清除提前关闭的监听器所关联的子连接本地端口。同步和异步 `accept` 直接用生命周期约束这一顺序，保留原方法名。显式类型改写为 `TcpStream<'_>` / `AsyncTcpStream<'_>`。同一监听器一次持有一条接入流，子流释放后才能再次接入。出向 `connect` 不借用父监听器，可保存为 `'static` 流。见 [lwIP 证据](net_abi.md)、[LAN](../apps/net_demo/src/lan.rs) 与 [代理](../apps/net_demo/src/proxy.rs)。
+- [核] BETA0905 在 `0x0663AC54` 清除提前关闭的监听器所关联的子连接本地端口。同步和异步 `accept` 直接用生命周期约束这一顺序，保留原方法名。显式类型改写为 `TcpStream<'_>` / `AsyncTcpStream<'_>`。同一监听器一次持有一条接入流，子流释放后才能再次接入。出向 `connect` 不借用父监听器，可保存为 `'static` 流。见 [lwIP 证据](../net/net_abi.md)、[LAN](../../apps/net_demo/src/lan.rs) 与 [代理](../../apps/net_demo/src/proxy.rs)。
 
 ```rust
 use ec200a_hal::{
@@ -153,7 +153,7 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 | `Fs::new(p.fs)`、`open(&self, path: &str, OpenMode)` | `Result<File, periph::Error>`。平坦文件名，路径缓冲 96 B 含 NUL。`File` 独立持有句柄，`Drop` 关闭。自由函数和 `File::open` 仍存在，`Fs` 令牌不提供全局文件互斥 |
 | `File::read/write`、`write_all`、`seek_from(offset: i32, SeekOrigin)` | `SeekOrigin::{Start, Current, End}` 替代裸整数。兼容入口 `seek(offset, whence: u8)` 只接受 0…2。无 `ftell`，调用方跟踪位置。`write_atomic` 拒绝忽略 ASCII 大小写或前导斜杠后同名的临时路径，其删除再改名回退无法保证掉电原子性 |
 | `Fs::nv(&mut self, key: &str) -> Result<NvStore<'_>, nv::Error>` | `fs::nv::Error` 单独区分损坏、冲突、验证失败等。借用期间独占 `Fs`。键限 1…16 个小写 ASCII 字母、数字和下划线，仅生成 `rust_<key>_a/b` 两个 APP 槽名 |
-| `NvStore::load(&self)`、`save(&mut self, data: &[u8])` | 分别得到 `Result<Option<Record>, _>` 和 `Result<Record, _>`。容量 128 B，按 `u64` 序号择优，CRC32 和写后完整回读。写入报错后先重读。`remove_corrupt_backup` 仅显式维护损坏的备用槽。见 [NV ABI](qpy_onchip_abi.md) |
+| `NvStore::load(&self)`、`save(&mut self, data: &[u8])` | 分别得到 `Result<Option<Record>, _>` 和 `Result<Record, _>`。容量 128 B，按 `u64` 序号择优，CRC32 和写后完整回读。写入报错后先重读。`remove_corrupt_backup` 仅显式维护损坏的备用槽。见 [NV ABI](../abi/qpy_onchip_abi.md) |
 | `Adc::read_mv(Channel)`、`Rtc::read()`、`Wdt::start(token, seconds)` | 分别返回 `Result<u16, periph::Error>`、`Result<(DateTime, u8), rtc::Error>`、`Result<Wdt<'_>, wdt::StartError>`。RTC 设置可写系统持久配置。软件 WDT 每次启动限一次有效初始化尝试 |
 | `Pm::get_vbatt() -> u32`、`power_on_reason/power_down_reason`、`sleep_lock(key)` | 电压单位 mV。原因保留 `i32` 原码。锁返回 `Result<SleepLockGuard, periph::Error>`，按作用域释放 |
 
@@ -213,11 +213,11 @@ cargo doc -p ec200a-hal --all-features --no-deps --offline --locked
 python -B tools/test_hal.py
 ```
 
-[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../tools/hal_contracts.rs)，再要求 15 个反例分别触发指定的错误。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。主机用[外设模拟](../tools/hal_host.rs) 执行 18 个测试，包括四线程 PM 事务、逐项破坏 56 个探针且拒读数据、PWM 双向停机与部分失败、WDT 任务停滞、计数回绕和 RTC 写前校验。另有 [TCP 与代理模拟](../tools/proxy_host.rs)，覆盖两版同步和异步字节流以及 11 轮代理场景。
+[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/hal_contracts.rs)，再要求 15 个反例分别触发指定的错误。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。主机用[外设模拟](../../tools/hal_host.rs) 执行 18 个测试，包括四线程 PM 事务、逐项破坏 56 个探针且拒读数据、PWM 双向停机与部分失败、WDT 任务停滞、计数回绕和 RTC 写前校验。另有 [TCP 与代理模拟](../../tools/proxy_host.rs)，覆盖两版同步和异步字节流以及 11 轮代理场景。
 
 [核] 本机 Rust 1.97.1，按 feature 依赖闭包去重后的 **300 组配置** 均通过 HAL Clippy 与 Rustdoc 的 `-D warnings`。组合是 5 种外设状态（关、periph、eh02、pwm、eh02+pwm）× 3 种网络状态（关、net、tls）× 2 种 embassy × 2 种 eio06 × 5 种随机数状态（关、rng、两个旧版本各自单开、两者同时开）。全开配置另通过 ARM release 构建。整个工作区常规 Clippy 仍报告运行时、应用和主机链接器的既有警告。
 
-[核] 按 [构建规范](../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。除扩展命令并启用 `rng` 的 `periph_demo`，其余四个镜像的 SHA-256 与 `28d69fe` 完全相同。五套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。
+[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。除扩展命令并启用 `rng` 的 `periph_demo`，其余四个镜像的 SHA-256 与 `28d69fe` 完全相同。五套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。
 
 | 应用 | 基线 `28d69fe` | HAL 第三阶段 | 增量 | 镜像检查通过数 |
 |---|---:|---:|---:|---:|

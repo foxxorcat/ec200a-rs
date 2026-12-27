@@ -11,9 +11,9 @@
 //! * Timeouts are **milliseconds** (`u32`): [`WAIT_FOREVER_MS`] = `0xFFFF_FFFF`,
 //!   `0` = try.  The OS tick is 5 ms (`ql_rtos_get_systicks`), so a wait
 //!   truncates ms → ticks by `/5` (1..4 ms behave as try; see
-//!   `docs/boot_abi.md` §6).
+//!   `docs/abi/boot_abi.md` §6).
 //!
-//! | type | exported wrapper | verified ABI (§6.1/§6.6 of `docs/boot_abi.md`) |
+//! | type | exported wrapper | verified ABI (§6.1/§6.6 of `docs/abi/boot_abi.md`) |
 //! |---|---|---|
 //! | [`Semaphore`] | counting semaphore; `init=0` → max `0xFFFF_FFFE`, `init!=0` → max `init` | `ql_rtos_semaphore_*` |
 //! | [`Mutex`] / [`MutexGuard`] | binary mutual exclusion (OSA object `initial=1, max=1`; **not** recursive, no owner check in the OS); `!Send` guard | `ql_rtos_mutex_*` |

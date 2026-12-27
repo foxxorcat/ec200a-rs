@@ -31,8 +31,8 @@
 //! Hardware access wraps `ec200a-sys` FFI (plus the optional
 //! `embedded-io`/`embedded-hal`/`embedded-io-async` traits on feature
 //! `periph`/`net`/`embassy`).  The crate is `#![no_std]`, zero-alloc and never
-//! declares a global allocator.  See `docs/usb_port3.md`, `docs/boot_abi.md`,
-//! `docs/net_abi.md`, `docs/pinout_periph.md` and `docs/eth_pm_abi.md`.
+//! declares a global allocator.  See `docs/abi/usb_port3.md`, `docs/abi/boot_abi.md`,
+//! `docs/net/net_abi.md`, `docs/hal/pinout_periph.md` and `docs/abi/eth_pm_abi.md`.
 
 #![no_std]
 

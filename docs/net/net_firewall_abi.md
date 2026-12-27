@@ -13,8 +13,8 @@
 
 ## 1. 证据范围和地址还原
 
-- **[核]** 来自本版 p0…p5 字节、[IDA 辅助工具](../tools/ida/) 的反编译或交叉引用、ARM/Thumb 反汇编、源码及明确标注的用户实测或主机模拟。**[推]** 表示按指令用途恢复的语义。**[未]** 表示静态证据不足或待本板采集。内部函数名只表示角色，C 原型按 AAPCS 寄存器表达。代码用偶地址，函数指针保留 Thumb 位。
-- [核] BETA0002 包内的 BETA0905，OSLO `FALCON_CP_MIFI_TX_lzma.bin` 共 6,111,232 B，SHA-256 为 `06e5d5963ae19e43ee8b9da9cfe9ef394b138f0f76f83a00868477d0e40b82bc`。检查 [导出表](oslo_exports.csv) 及 [已有符号](ql_symbols.csv) 后，在工作副本上用 `ida_eval.py` 查 p0…p5，按段原字节复核直接跳转、BLX、字面量和字段偏移。没有给匿名导出补造名字。
+- **[核]** 来自本版 p0…p5 字节、[IDA 辅助工具](../../tools/ida/) 的反编译或交叉引用、ARM/Thumb 反汇编、源码及明确标注的用户实测或主机模拟。**[推]** 表示按指令用途恢复的语义。**[未]** 表示静态证据不足或待本板采集。内部函数名只表示角色，C 原型按 AAPCS 寄存器表达。代码用偶地址，函数指针保留 Thumb 位。
+- [核] BETA0002 包内的 BETA0905，OSLO `FALCON_CP_MIFI_TX_lzma.bin` 共 6,111,232 B，SHA-256 为 `06e5d5963ae19e43ee8b9da9cfe9ef394b138f0f76f83a00868477d0e40b82bc`。检查 [导出表](../abi/oslo_exports.csv) 及 [已有符号](../abi/ql_symbols.csv) 后，在工作副本上用 `ida_eval.py` 查 p0…p5，按段原字节复核直接跳转、BLX、字面量和字段偏移。没有给匿名导出补造名字。
 - [核] 启动 `0x067CCE32…46` 经 `0x067CCBE4/DC/D4` 取目的 0、源 `0x06B02F58`、长度 `0xD6BC`，`0x06875D58` 调换源和目的后尾调复制。p5 源区间 `[0x06B02F58,0x06B10614)` 映到低地址。**下文一律列 p5 源地址**，运行 PC 为源地址减 `0x06B02F58`。例如 `0x95D9` 清 bit0 后对应 `0x06B0C530`。所用 p5 数据库按 16 B 对齐，显示值比源地址小 8 B，按文件偏移和跳板目标复核。数据区 `0x06B3…` 不做上述减法。
 
 ## 2. 全局规则与匹配器
@@ -144,7 +144,7 @@ typedef struct Node {
 
 - [核] `0x065870E4…110` 检查 group < 2、pcid < 16 后计算槽地址，`0x065873C4` 清表跨度 `0x2480`。打印的 group 和 pcid 来自槽位置，均从 0 开始。重拨可复用同一槽，标签存在不保证当前已连接。`0x06EEE200` 的 wl 与 USB pc 分开。
 - [核] LAN 接收检查 flags bit11、bit0。bit6 在队列消费时选择二层入口，bit5 参与 IPv4 处理。`0x06629996` 以 bit16 找 USB。`0x06ACB0A6` 读默认网络指针并检查两个标志字的 bit0。`NETSTAT` 原样显示两个字，不遍历 `[0x06B51F4C]` 链、不持有 `[0x06B51F50]` 指针。断网后残留的槽或计数也可能可见。
-- [核] `usbpath` 由 `0x0658932E/0x06589324` 读写 `0x06B34498`，见 [USB 控制面](qpy_onchip_abi.md#23-原生转发nat-与规则边界)。`0x0662843C → 0x06628488 → 0x066283E4(netif *)` 设置默认接口时给 flags 置 `0x4000`。`0x06626954 → 0x06626970 → 0x066268F0(netif *)` 清位并可能调 `0x06646ACE` 清理状态。全局模式字节 `0x06B52068`、接口 NAT 位和 USB 共享开关彼此独立。均不由观测接口修改。
+- [核] `usbpath` 由 `0x0658932E/0x06589324` 读写 `0x06B34498`，见 [USB 控制面](../abi/qpy_onchip_abi.md#23-原生转发nat-与规则边界)。`0x0662843C → 0x06628488 → 0x066283E4(netif *)` 设置默认接口时给 flags 置 `0x4000`。`0x06626954 → 0x06626970 → 0x066268F0(netif *)` 清位并可能调 `0x06646ACE` 清理状态。全局模式字节 `0x06B52068`、接口 NAT 位和 USB 共享开关彼此独立。均不由观测接口修改。
 
 ### 3.2 USB 上行和 WAN 下行
 
@@ -169,7 +169,7 @@ typedef struct Node {
 |---|---|
 | USB 转发许可 | [核] p2 `0x06583E7C` 在 `0x06583EB4/CC` 调 `0x066517FA(pbuf)`。`0x0658934E` 读 `ipfwd`（`0x06B34490`）。值为 0 时按 `pbuf+0x17` 的接口索引调 `0x06627BE0`。若 netif `+0xD4` 的 bit16 置位，返回 `0x0658932E()` 即 `[0x06B34498]`。返回 0 时不再取公网出口。接口找不到时默认返回 1。p5 初值分别为 0、1。`0x0664A380 → 0x0665183A` 的一条 IPv6 路径也检查 USB 位。 |
 | 其他分支 | [核] `ipfwd!=0` 时改调 `0x066467DC → 0x06646066`，对 IPv4 TCP/UDP 的源地址、源端口和协议查 `0x06EE5F08` 的 32×16 B 表，不查 `usbpath`。`0x0658F502` 按 key 分派，`0x0658F54A` 写 `usbpath`，`0x0658F5AE` 写 `ipfwd`，两者仅保存低位。`0x066029F0` 的 RNDIS 配置分支也能重设 `usbpath`。 |
-| QNETDEVCTL | [核] p4 `0x06A5ACA2` 查绑定 CID、PDP 和配置位，未读上述两个许可位。`0x06A5A6E0` 的关闭分支要求 CID 匹配，才经 `0x06A59816 → 0x06A58FDE` 进入配置。netdev 分支 `0x06A5931C/34` 可置 `usbpath` 为 0/1，另有 `0x06585504` 网卡配置。`0x06A59FBC → 0x06A6228E` 还可能写 `auto_activity_cid_urc`。不能以 `AT+QNETDEVCTL=0` 当作无副作用的隔离命令。详见[绑定判据](qpy_onchip_abi.md#2-usbnet端口与-pc-下游)。 |
+| QNETDEVCTL | [核] p4 `0x06A5ACA2` 查绑定 CID、PDP 和配置位，未读上述两个许可位。`0x06A5A6E0` 的关闭分支要求 CID 匹配，才经 `0x06A59816 → 0x06A58FDE` 进入配置。netdev 分支 `0x06A5931C/34` 可置 `usbpath` 为 0/1，另有 `0x06585504` 网卡配置。`0x06A59FBC → 0x06A6228E` 还可能写 `auto_activity_cid_urc`。不能以 `AT+QNETDEVCTL=0` 当作无副作用的隔离命令。详见[绑定判据](../abi/qpy_onchip_abi.md#2-usbnet端口与-pc-下游)。 |
 | WAN NAT | [核] `0x06626954` 在接口等于默认接口时清 `[0x06B51F50]`，再走 `0x066268F0` 清标志及条件性清理会话。这个操作影响共享出口，不能只隔离 PC。`0x0662843C` 也可在设默认接口时重加 NAT。 |
 
 [推] 对希望保留 PC 到模组本地 TCP 的方案，应优先区分本地投递与非本机转发。普通路径的 `usbpath` 是后者的候选控制点。[未] 当前板上两个运行值、快速路径、存量 NAT 会话、反向或 IPv6 全覆盖、重拨后的保持性均未通过切换试验证明。现阶段不能据此签收双向隔离。HAL 和演示程序未新增写入口。
@@ -202,10 +202,10 @@ typedef struct Node {
 
 [核] 在 HAL 的 `net` feature 下，`ec200a_hal::net::netmgr::netstat()` 返回 `Result<NetStats, Error>`，`firewall()` 返回 `Result<FirewallSnapshot, Error>`。对应的串口命令为 `NETSTAT` 和 `FW DUMP`。
 
-- [核] [地址与指纹](../crates/ec200a-sys/src/addr.rs)、[HAL](../crates/ec200a-hal/src/net/netmgr.rs)、[命令](../apps/net_demo/src/netmgr.rs)。每次显式采样先核对 11 对地址和值，包括 resolver、装载指令、表与控制块字面量、三张网卡、汇总计数地址及三个驱动指针槽。失败返回 `BETA0905 fingerprint mismatch`，不采业务 RAM。指纹为防误用检查，不提供固件签名认证。
+- [核] [地址与指纹](../../crates/ec200a-sys/src/addr.rs)、[HAL](../../crates/ec200a-hal/src/net/netmgr.rs)、[命令](../../apps/net_demo/src/netmgr.rs)。每次显式采样先核对 11 对地址和值，包括 resolver、装载指令、表与控制块字面量、三张网卡、汇总计数地址及三个驱动指针槽。失败返回 `BETA0905 fingerprint mismatch`，不采业务 RAM。指纹为防误用检查，不提供固件签名认证。
 - [核] 只用对齐 volatile u32 读取固定地址，绝不跟随读到的指针。网卡核对标签和 input 指针，两者均零报 absent，异常时不解析。每个对象最多三轮双读。表按 112 个字完整复采，末尾重查控制字。读数不稳定报告 `unstable, retry`。不锁 OSLO、不关 IRQ、不用堆、不插入 waker 或阻塞调用。等样仍可能遇到写者暂停或先改后还原，没有全局瞬时一致性保证。
-- [核] [镜像检查 N16](../tools/check_image.py) 独立核对链接后指纹、只读 LDR、HAL 调用边界、32 槽步距、表长和重复采样。只允许命令分派进入两个公开采样函数。与 `IRQ1`、`N14/N15` 同时运行。主机替身验证了端序、端口、超过 4 GiB 的进位、异常余数、指纹失败早退、槽类型和变化中的表。本板的命令输出见第 6 节。
-- [核] 串口 `0x06A5552A → 0x06A54946` 以请求长和可读长的较小值拷贝，环绕分两段，推进读位置后返回实际长度。原 shell 只分派有效前缀，未复现 `EVENTS` 被下一行重新执行。[分帧器](../apps/net_demo/src/framing.rs) 现在在 await 前一次取走长度，跳过空 CR/LF，只消费本次返回范围，异常长度拒绝，非法或超过 255 B 的行丢弃至分隔符。仅保留 PING、STATUS、BOOT 在接收队列读空时的裸命令兼容。建议始终用 CR/LF。
+- [核] [镜像检查 N16](../../tools/check_image.py) 独立核对链接后指纹、只读 LDR、HAL 调用边界、32 槽步距、表长和重复采样。只允许命令分派进入两个公开采样函数。与 `IRQ1`、`N14/N15` 同时运行。主机替身验证了端序、端口、超过 4 GiB 的进位、异常余数、指纹失败早退、槽类型和变化中的表。本板的命令输出见第 6 节。
+- [核] 串口 `0x06A5552A → 0x06A54946` 以请求长和可读长的较小值拷贝，环绕分两段，推进读位置后返回实际长度。原 shell 只分派有效前缀，未复现 `EVENTS` 被下一行重新执行。[分帧器](../../apps/net_demo/src/framing.rs) 现在在 await 前一次取走长度，跳过空 CR/LF，只消费本次返回范围，异常长度拒绝，非法或超过 255 B 的行丢弃至分隔符。仅保留 PING、STATUS、BOOT 在接收队列读空时的裸命令兼容。建议始终用 CR/LF。
 - [核] 主机测试覆盖 `EVENTS`、空行、两次 `SMS`、`NETSTAT` 和 `FW DUMP` 的每个分包位置及非法行。可用 `rustc --edition 2024 --test apps/net_demo/src/framing.rs -o tools/scratch/framing.exe` 后执行测试。两次完整命令都应生效，不能按相同文本去重。`EVENTS` 每次会重印最近历史，`SMS WATCH` 可独立打印到达通知。[未] 若仍见重复，记录 PC TX/RX 原始字节、方向与时间，区分重发、终端回显、历史及新通知。
 
 ## 6. 当前 RNDIS 实机验收单
@@ -234,7 +234,7 @@ typedef struct Node {
 
 ## 7. 单次 TCP 转发实验
 
-[核] [net_demo 的 PROXY](../apps/net_demo/src/proxy.rs) 只接受串口命令 `PROXY <lan_port> <dst_ipv4:port>`。目标由本地操作员指定，TCP 客户端不能通过请求修改目标。不解析 HTTP，不终止 TLS，也不会改变普通 RNDIS 连接的路由。
+[核] [net_demo 的 PROXY](../../apps/net_demo/src/proxy.rs) 只接受串口命令 `PROXY <lan_port> <dst_ipv4:port>`。目标由本地操作员指定，TCP 客户端不能通过请求修改目标。不解析 HTTP，不终止 TLS，也不会改变普通 RNDIS 连接的路由。
 
 | 阶段 | 约束和退出条件 |
 |---|---|
