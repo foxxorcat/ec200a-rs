@@ -1,12 +1,12 @@
 # EC200A-CNHA 开发与调试工具链评估
 
-本报告以 BETA0002 包内的 BETA0905 OSLO 和本板 `net_demo` 为基准。本文实机采集时的五套固件源码与 `4721b65` 一致。RNDIS 验收见 [网络 ABI](net_abi.md) 和 [网络管理与防火墙](net_firewall_abi.md)。Windows 主机统一使用 `ec200a-cli`。§1.4 记录全包下载和刷前刷后对照，§4.3.4 给出两次原厂 Dump 的实测数据，§3.5.2 核对 ThreadX 任务与源码回溯。
+本报告针对 BETA0002 包内的 BETA0905 OSLO。两份原厂 Dump 对应 `4721b65` 的 `net_demo`，刷后周期 PING 验收使用 `f77ecf0` 的 `periph_demo`。RNDIS 验收见 [网络 ABI](net_abi.md) 和 [网络管理与防火墙](net_firewall_abi.md)。Windows 主机统一使用 `ec200a-cli`。§1.4 记录全包下载和刷前刷后对照，§4.3.4 给出两次原厂 Dump 的实测数据，§3.5.2 核对 ThreadX 任务与源码回溯。
 
 **[核]** 表示本机原始字节、反汇编、源码、手册或标明来源的日志与离线试验直接支持。**[推]** 表示由这些证据推导的工程判断和拟议方案。**[未]** 表示缺少器件资料、运行态数据或实机验证。固定地址均限本版，区间右端不含，Thumb 函数按指令地址列出。
 
 | 要决定的事 | 结论 | 还缺的关键证据 |
 |---|---|---|
-| [命令行刷机](../tools/ec200a-cli/src/flash.rs) | [核] 五包离线预检通过。`eed247b` 单次下载 `net_demo` 完成，USB 重枚举。首个 5 秒探测超时，随后同一现场心跳、PONG、联网、RNDIS 与 APP 测试槽均通过 | [未] 各分区逐字节变化。`f9142b8` 的周期探测只做了模拟回归，未再次擦写 |
+| [命令行刷机](../tools/ec200a-cli/src/flash.rs) | [核] 五包离线预检通过。`net_demo` 全包下载后独立核对联网、RNDIS 与 APP 测试槽。`periph_demo` 全包下载后 `f9142b8` 周期探测第 2 次发送后成功，见 §1.4 | [未] 各分区逐字节变化，以及其他主机和应用上的启动时间分布 |
 | 只更新 APP | [核] 现有工具可替换整包内的 APP。BLF 另启用了地址 0 起的擦除区。[推] 当前缺少安全生成和下发 APP-only 刷写包的依据 | [未] 厂商单分区模式及主机与目标侧都只改 APP 的证据 |
 | 用 J-Link 接开发板 | [核] 可定位 MFPR 和调试 UART。五根 JTAG 信号均无可据以接线的映射 | [未] 芯片 pad 复用表、模组走线、调试授权、TAP/DAP 拓扑 |
 | [离线 GDB](../tools/ec200a-cli/src/gdb.rs) | [核] Rust CLI 用本板样本列出 187 个 ThreadX 任务，186 个有寄存器上下文。`--ramdump` 和 `--elf` 自动载入七处已核验的 OSLO 调用帧信息后，三个 APP 线程可回溯到 Rust 源码 | [未] 通用 OSLO 展开信息及未导出的 `tcpip_th` 栈。仅配 APP ELF 时 `bt` 在 OSLO 停止 |
@@ -174,7 +174,26 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 [核] 本次注册和数据业务恢复，测试槽可读。[未] 未逐字节比对射频校准区、整个 FS_U 或其它分区，单次结果不能保证其他包或设备也保留。首个 5 秒窗口未留原始 RX。[推] USB 枚举可能早于应用开始消费串口命令，无法据此确定首个 PING 丢失的具体环节。
 
-[核] `f9142b8` 在 [wait_repl / ping_repl](../tools/ec200a-cli/src/flash.rs) 清一次输入缓冲，保持同一句柄，立即发送 PING，此后间隔至少 1 秒，最长 30 秒。只认可完整 `PONG` 或 `PING: PONG` 行。成功报告次数与耗时，超时附最近 512 B 的转义摘要，断线或短写立即报错。禁止重试下载和 BOOT。模拟延迟、分片、伪前缀、断开和超时的测试通过。按本次边界未再实刷，**周期探测在真实下载后的时序仍待下次获准实刷时验证**。本机基线和时间线位于 `tools/scratch/rust_accept_20261227/` 的 `before.json`、`conpty_probe/`、`conpty/`，含敏感信息，不提交。
+[核] 上述 `net_demo` 基线和时间线位于本机 `tools/scratch/rust_accept_20261227/` 的 `before.json`、`conpty_probe/`、`conpty/`，含敏感信息，不提交。
+
+**[核] `f9142b8` 周期 PING 已通过真实下载后的启动验收。** [wait_repl / ping_repl](../tools/ec200a-cli/src/flash.rs) 清一次输入缓冲，保持同一句柄，立即发送 PING，此后间隔至少 1 秒，最长 30 秒。只认可完整 `PONG` 或 `PING: PONG` 行。成功报告次数与耗时，超时附最近 512 B 的转义摘要，断线或短写立即报错。禁止重试下载和 BOOT。模拟延迟、分片、伪前缀、断开和超时的测试也通过。
+
+[核] 2026-12-27（UTC+8）在 `f77ecf0` 确认 `f9142b8` 为祖先，按 §1 离线锁定构建 Windows release。ec200a-cli.exe 的 SHA-256 为 `58174f2ea639bd7174bdcb569717c9e9a43d2d7ba9730713549be4ab659ab04c`。只执行一次 `ec200a-cli.exe flash --app periph_demo --repl-port COM19 --ping`。ZIP 为 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_periph_demo.zip`，15,704,451 B，SHA-256 为 `7cdf667b46119c0e9ffc264f9df3ae80a3fd4f36c67c3f9b34560b887abd7e93`。ZIP、FBF、20,787 B 的 `app.bin`、内置引擎和 13 项 FBF 描述均通过检查，沿用原厂 BLF 和擦写计划。
+
+| 主机本地时间 | 观察到的事件 |
+|---|---|
+| 21:11:07.716 | 唯一 `2C7C:6005`，COM15、COM19 独占打开并立即关闭，启动 CLI |
+| 21:11:07.774–08.351 | TEMP 错误 5，按设计回退至 `tools/scratch/fw-IRBw3z`。BLF 写探针、进程冲突检查和单目标复核通过 |
+| 21:11:09.601 / .648 | 引擎 +1,235 ms 依次出现 `InitializeBL successfully` 和 `please plug in USB device`。随后只发一次 BOOT |
+| 21:11:12.961 / 17.617 | WTPTP 识别 Device 1，随后数据传输 100% |
+| 21:12:20.447 / 21.476 | 实际写入首次 100%（引擎 +72,080 ms），随后收到 `Download Completed successfully`（+73,109 ms） |
+| 21:12:21.902 | ConPTY EOF、读线程回收，`SWDConsole exit=Some(0), completed=true`，暂存目录已清理 |
+| 21:12:32.917 | `REPL enumerated: COM19`，记录器单调钟 +85,213.002 ms |
+| 21:12:34.128 / .353 | `PING PASS attempts=2 elapsed=1193 ms`，记录器单调钟 +86,417.630 ms。CLI 退出 0，进程启动至退出约 86.635 s |
+
+[核] 主机从收到枚举日志到收到探测成功日志共 **1,204.628 ms**。CLI 的 **1,193 ms** 从打开串口并清空输入后起算。计时起点和管道调度不同，采用单调钟计算间隔。成功时已发送 **2 次 PING**，未重启下载。CLI 不回显成功应答的原始字节，协议也没有请求序号，无法判定应答对应哪次发送，也无法确认第一条请求是否丢失。刷后复查 USB 父设备和五个接口与刷前一致。随后 [13 条 COM19 只读诊断](power_and_onchip_periph.md) 首尾均直接收到 `PING: PONG`，`STATUS` 确认为 `periph_demo`。
+
+[核] 忽略目录 `tools/scratch/accept_f77ecf0/` 保留 `flash.log`（墙钟和单调钟）、`cli.raw`（合并输出原始字节）、`usb-at-flash.json`、`usb-after.json` 及诊断记录。ConPTY 原始输出为 `tools/scratch/swd-Xejx4o.vt`。这些文件均不入库。
 
 #### 1.4.1 原始布局核对
 
@@ -913,7 +932,7 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 | P0 已验收 | Rust CLI 主机回归 | 34 个单元测试、6 个集成测试通过，私有样本用两份真机采集分别验证。见 §1、§3.5 |
 | P0 已验收 | 本板原厂 Dump 与多线程回放 | §4.3.4 的 21 个文件、自动复位、联网和三项回读均核对。§3.5.2 列出 187 个任务，完成断言和三个 APP 线程回溯 |
 | P0 已验收 | 本板 `net_demo` 全包烧录 | §1.4 记录单次切换、下载成功、重枚举以及独立复核。测试槽保留不构成分区安全承诺 |
-| P1 | 下次已授权实刷的应用就绪验证 | 记录周期 PING 的次数与耗时。失败保留尾部输出和现场，禁止自动重刷 |
+| P0 已验收 | 本板 `periph_demo` 下载后自动就绪探测 | §1.4 的第 2 次 PING 发送后成功，探测窗口内用时 1,193 ms，CLI 退出 0。失败仍须保留尾部输出和现场，禁止自动重刷 |
 | P1 | 只读 CPU 身份和有资料支持的调试字段 | 先交付 MIDR 和明确的 `skipped` 说明。取得 R5 与 ASR 资料后才引入 CP14。无电气图纸不接探针，无锁定位定义不下熔丝结论 |
 | P2 | 归一化异常帧、栈扩容、ThreadX 任务列表和顶帧 | 先确认 RAM 所有权、热复位保留、短临界区上界、变动任务与坏指针处理。检查 `IRQ1`、心跳、内存水位与采样失败行为。可先用普通 RAM 做运行时快照 |
 | P2 | USB 独占或受限 RNDIS RSP 直连 | 单客户端，超时恢复，跨区读与所有写请求被拒。保持系统心跳、网络和看门狗正常，确认停用后没有监听和串口占用 |
