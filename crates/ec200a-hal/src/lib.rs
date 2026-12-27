@@ -1,26 +1,27 @@
 //! `ec200a-hal` — hardware / OS / network abstraction for the EC200A firmware.
 //!
 //! * [`port3`]    — the USB REPL virtual COM port (UART port 3): TX gate, open,
-//!                  write, read, RX-length polling.
+//!   write, read, RX-length polling.
 //! * [`download`] — soft download entry: write the OBM magic word, flush the
-//!                  caches and reset the module.
+//!   caches and reset the module.
 //! * [`os`]       — zero-allocation OS primitives (`Semaphore`, `Mutex`,
-//!                  `Queue`, `Task`, `block_on`, `systicks`) over OSLO's
-//!                  ThreadX / `ql_rtos_*` exports.
-//! * [`peripherals`] — singleton `Peripherals` + `Peri<'d, T>` ownership tokens
-//!                  (30 typed pins, UART/SPI/I2C pin-consumption constraints).
-//! * [`adc`], [`rtc`], [`wdt`] (feature `periph`) — voltage sampling, calendar
-//!                  time and the OSLO software task watchdog.
-//! * [`gpio`], [`uart`], [`spi`], [`i2c`], [`fs`], [`pm`] (feature `periph`) —
-//!                  typed blocking drivers; with feature `embassy`, async
-//!                  GPIO/EXTI, UART, SPI and I2C use HISR callbacks or the
-//!                  single semaphore-driven offload worker (priority 101).
-//!                  `embedded-hal` v1.0 + `embedded-io` traits and their async
-//!                  counterparts, still zero-alloc.
-//! * [`net`] (feature `net`) — EC200A cellular management (`Modem`/`DataCall`,
-//!                  SIM/registration/PDP/IPv4+DNS) and lwIP sockets (blocking
-//!                  [`net::sync`] +, with feature `embassy`,
-//!                  [`net::async_io`]); zero-allocation, sync/async coexist.
+//!   `Queue`, `Task`, `block_on`, `systicks`) over OSLO's
+//!   ThreadX / `ql_rtos_*` exports.
+//! * `peripherals` — singleton `Peripherals` + `Peri<'d, T>` ownership tokens
+//!   (30 typed pins, UART/SPI/I2C pin-consumption constraints).
+//! * `adc`, `rtc`, `wdt` (feature `periph`) — voltage sampling, calendar
+//!   time and the OSLO software task watchdog.
+//! * `delay` — task-context `DelayNs` with a 5 ms ThreadX clock.
+//! * `gpio`, `uart`, `spi`, `i2c`, `fs`, `pm` (feature `periph`) —
+//!   typed blocking drivers; with feature `embassy`, async
+//!   GPIO/EXTI, UART, SPI and I2C use HISR callbacks or the
+//!   single semaphore-driven offload worker (priority 101).
+//!   `embedded-hal` v1.0 + `embedded-io` traits and their async
+//!   counterparts, still zero-alloc.
+//! * `net` (feature `net`) — EC200A cellular management (`Modem`/`DataCall`,
+//!   SIM/registration/PDP/IPv4+DNS) and lwIP sockets (blocking
+//!   `net::sync` +, with feature `embassy`,
+//!   `net::async_io`); zero-allocation, sync/async coexist.
 //!
 //! Everything here is a thin wrapper over `ec200a-sys` FFI (plus the optional
 //! `embedded-io`/`embedded-hal`/`embedded-io-async` traits on feature
@@ -30,8 +31,20 @@
 
 #![no_std]
 
+// Export the exact trait versions used here, including when only periph is on.
+#[cfg(feature = "periph")]
+pub use embedded_hal;
+#[cfg(all(feature = "periph", feature = "embassy"))]
+pub use embedded_hal_async;
+#[cfg(any(feature = "periph", feature = "net"))]
+pub use embedded_io;
+#[cfg(feature = "embassy")]
+pub use embedded_io_async;
+
 #[cfg(feature = "periph")]
 pub mod adc;
+#[cfg(feature = "periph")]
+pub mod delay;
 pub mod download;
 #[cfg(feature = "periph")]
 pub mod fs;

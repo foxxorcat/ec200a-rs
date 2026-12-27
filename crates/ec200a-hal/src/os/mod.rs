@@ -19,7 +19,7 @@
 //! | [`Mutex`] / [`MutexGuard`] | binary mutual exclusion (OSA object `initial=1, max=1`; **not** recursive, no owner check in the OS); `!Send` guard | `ql_rtos_mutex_*` |
 //! | [`Queue`] | fixed-capacity value-copy queue (`size_of::<T>()` bytes/msg) | `ql_rtos_queue_*` |
 //! | [`Task`] | spawn/sleep/current/delete wrappers around a ThreadX thread | `ql_rtos_task_*` |
-//! | [`block_on`] | drive any `Future` from a ThreadX thread with a stack-local semaphore + hand-written `RawWaker` | local `ql_rtos_semaphore_*` |
+//! | [`block_on()`] | drive a future with no delayed wakes from a ThreadX thread with a stack-local semaphore + hand-written `RawWaker` | local `ql_rtos_semaphore_*` |
 //!
 //! ## Rules of use
 //! * [`Mutex`]: **non-recursive** binary mutex (OSA implements it with the same
@@ -34,7 +34,7 @@
 //!   queue (`size_of::<T>()` bytes; OSA allocates `(msg_size+4)*max_msgs`);
 //!   no pointers into caller memory are stored.  `msg_size` limit 256 bytes
 //!   (`> 256` → `-6743`).
-//! * [`block_on`]: waker lifetime is bound to the call; only futures whose
+//! * [`block_on()`]: waker lifetime is bound to the call; only futures whose
 //!   wake-ups happen before `block_on` returns (e.g. `embassy_time::Timer`)
 //!   are supported.  It blocks the calling ThreadX thread (other tasks and the
 //!   embassy executor keep running; the executor's time driver wakes timers).

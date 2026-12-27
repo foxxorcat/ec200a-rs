@@ -6,7 +6,7 @@
 //!   skips a leading `/` or `\` and rejects any other `/` `\` `?` `*`, so
 //!   directories are not addressable.
 //! * `ql_fopen` uses FAT-style metadata (`FDI_*` layer); whether it lands on
-//!   the FS_U littlefs volume is **[未]** (`docs/eth_pm_abi.md` §7.2).
+//!   the FS_U littlefs volume is unconfirmed (`docs/eth_pm_abi.md` §7.2).
 //! * Nothing here touches raw flash; there is **no** `ql_ftell` — use
 //!   [`stat`] for the size and track the position yourself.
 
@@ -58,6 +58,15 @@ fn cstr(path: &str, buf: &mut [u8; MAX_PATH]) -> Result<*const u8, Error> {
     buf[..b.len()].copy_from_slice(b);
     buf[b.len()] = 0;
     Ok(buf.as_ptr())
+}
+
+/// OSLO `ql_fseek` origin. There is no `ql_ftell` to report a new position.
+#[derive(Copy, Clone, Debug, Eq, PartialEq)]
+#[repr(u8)]
+pub enum SeekOrigin {
+    Start = 0,
+    Current = 1,
+    End = 2,
 }
 
 /// An open file handle; `Drop` closes it (`ql_fclose`).
@@ -116,9 +125,19 @@ impl File {
         Ok(())
     }
 
-    /// Seek: `whence` 0 = SET, 1 = CUR, 2 = END.
+    pub fn seek_from(&mut self, offset: i32, origin: SeekOrigin) -> Result<(), Error> {
+        Error::check(unsafe { ffi::ql_fseek(self.fp, offset, origin as i32) })
+    }
+
+    /// Compatibility entry point. Prefer [`Self::seek_from`].
     pub fn seek(&mut self, offset: i32, whence: u8) -> Result<(), Error> {
-        Error::check(unsafe { ffi::ql_fseek(self.fp, offset, whence as i32) })
+        let origin = match whence {
+            0 => SeekOrigin::Start,
+            1 => SeekOrigin::Current,
+            2 => SeekOrigin::End,
+            _ => return Err(Error::INVALID_ARG),
+        };
+        self.seek_from(offset, origin)
     }
 
     /// Close the handle explicitly (the same as dropping it).
@@ -185,10 +204,19 @@ pub fn rename(from: &str, to: &str) -> Result<(), Error> {
     Error::check(unsafe { ffi::ql_rename(f, t) })
 }
 
-/// Atomically replace `path` with `data`: write `tmp_path`, close it, then
+/// Best-effort replacement (the fallback is not power-fail atomic).
+/// Write `tmp_path`, close it, then
 /// rename it over `path` (removing an existing destination only if the first
 /// rename is rejected).
 pub fn write_atomic(path: &str, tmp_path: &str, data: &[u8]) -> Result<(), Error> {
+    // Reject aliases before truncating the temporary file.
+    let root = ['/', '\\'];
+    if path
+        .trim_start_matches(root)
+        .eq_ignore_ascii_case(tmp_path.trim_start_matches(root))
+    {
+        return Err(Error::INVALID_ARG);
+    }
     {
         let mut f = File::open(tmp_path, OpenMode::Write)?;
         f.write_all(data)?;

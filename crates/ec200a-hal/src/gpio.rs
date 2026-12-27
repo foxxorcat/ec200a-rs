@@ -204,7 +204,7 @@ pub enum Trigger {
 const GPIO5_CHIP: u32 = 123;
 const GPIO27_CHIP: u32 = 37;
 
-pub(crate) fn init_pin(pin: PinId, dir: u32, pull: Pull, level: u32) -> Result<(), Error> {
+fn init_pin(pin: PinId, dir: u32, pull: Pull, level: u32) -> Result<(), Error> {
     let chip = pin.chip() as u32;
     Error::check(unsafe { ffi::ql_gpio_init(chip, dir, pull as u32, level) })?;
     if chip == GPIO5_CHIP {
@@ -213,7 +213,7 @@ pub(crate) fn init_pin(pin: PinId, dir: u32, pull: Pull, level: u32) -> Result<(
     Ok(())
 }
 
-pub(crate) fn deinit_pin(pin: PinId) {
+fn deinit_pin(pin: PinId) {
     let chip = pin.chip() as u32;
     let _ = unsafe { ffi::ql_gpio_deinit(chip) };
     if chip == GPIO5_CHIP {
@@ -223,6 +223,7 @@ pub(crate) fn deinit_pin(pin: PinId) {
 
 /// A GPIO configured as an output.
 pub struct Output<'d> {
+    high: bool,
     pin: Option<Peri<'d, AnyPin>>,
 }
 
@@ -234,7 +235,10 @@ impl<'d> Output<'d> {
     pub fn new_with<P: Pin>(pin: Peri<'d, P>, initial_high: bool) -> Result<Self, Error> {
         let pin = pin.degrade();
         init_pin(pin.pin_id(), 1, Pull::Disable, initial_high as u32)?;
-        Ok(Self { pin: Some(pin) })
+        Ok(Self {
+            pin: Some(pin),
+            high: initial_high,
+        })
     }
 
     pub fn pin(&self) -> PinId {
@@ -242,7 +246,9 @@ impl<'d> Output<'d> {
     }
 
     pub fn set_level(&mut self, high: bool) -> Result<(), Error> {
-        Error::check(unsafe { ffi::ql_gpio_set_level(self.pin().chip() as u32, high as u32) })
+        Error::check(unsafe { ffi::ql_gpio_set_level(self.pin().chip() as u32, high as u32) })?;
+        self.high = high;
+        Ok(())
     }
     pub fn set_high(&mut self) -> Result<(), Error> {
         self.set_level(true)
@@ -275,6 +281,16 @@ impl<'d> embedded_hal::digital::OutputPin for Output<'d> {
     }
     fn set_high(&mut self) -> Result<(), Error> {
         Output::set_high(self)
+    }
+}
+
+/// Track drive state only after a successful write. Pad voltage can differ.
+impl embedded_hal::digital::StatefulOutputPin for Output<'_> {
+    fn is_set_high(&mut self) -> Result<bool, Error> {
+        Ok(self.high)
+    }
+    fn is_set_low(&mut self) -> Result<bool, Error> {
+        Ok(!self.high)
     }
 }
 
@@ -332,6 +348,7 @@ impl<'d> embedded_hal::digital::InputPin for Input<'d> {
 pub struct Flex<'d> {
     pin: Option<Peri<'d, AnyPin>>,
     output: bool,
+    high: Option<bool>,
 }
 
 impl<'d> Flex<'d> {
@@ -341,6 +358,7 @@ impl<'d> Flex<'d> {
         Ok(Self {
             pin: Some(pin),
             output: false,
+            high: None,
         })
     }
     pub fn pin(&self) -> PinId {
@@ -348,13 +366,14 @@ impl<'d> Flex<'d> {
     }
     pub fn set_input(&mut self, pull: Pull) -> Result<(), Error> {
         Error::check(unsafe { ffi::ql_gpio_set_direction(self.pin().chip() as u32, 0) })?;
-        Error::check(unsafe { ffi::ql_gpio_set_pull(self.pin().chip() as u32, pull as u32) })?;
         self.output = false;
-        Ok(())
+        self.high = None;
+        Error::check(unsafe { ffi::ql_gpio_set_pull(self.pin().chip() as u32, pull as u32) })
     }
     pub fn set_output(&mut self, high: bool) -> Result<(), Error> {
         Error::check(unsafe { ffi::ql_gpio_set_direction(self.pin().chip() as u32, 1) })?;
         self.output = true;
+        self.high = None;
         self.set_level(high)
     }
     pub fn is_output(&self) -> bool {
@@ -369,7 +388,12 @@ impl<'d> Flex<'d> {
         self.is_high().map(|v| !v)
     }
     pub fn set_level(&mut self, high: bool) -> Result<(), Error> {
-        Error::check(unsafe { ffi::ql_gpio_set_level(self.pin().chip() as u32, high as u32) })
+        if !self.output {
+            return Err(Error::INVALID_ARG);
+        }
+        Error::check(unsafe { ffi::ql_gpio_set_level(self.pin().chip() as u32, high as u32) })?;
+        self.high = Some(high);
+        Ok(())
     }
     pub fn set_high(&mut self) -> Result<(), Error> {
         self.set_level(true)
@@ -410,15 +434,25 @@ impl<'d> embedded_hal::digital::InputPin for Flex<'d> {
     }
 }
 
+/// No valid drive state until `set_output` has successfully set a level.
+impl embedded_hal::digital::StatefulOutputPin for Flex<'_> {
+    fn is_set_high(&mut self) -> Result<bool, Error> {
+        self.high.ok_or(Error::INVALID_ARG)
+    }
+    fn is_set_low(&mut self) -> Result<bool, Error> {
+        self.is_set_high().map(|high| !high)
+    }
+}
+
 /// Number of typed pins / external interrupt slots.
-pub const NPINS: usize = 30;
+const NPINS: usize = 30;
 
 /// Monotonic edge counters used by ExtiInput (also useful for diagnostics).
-pub static COUNTS: [AtomicU32; NPINS] = [const { AtomicU32::new(0) }; NPINS];
+static COUNTS: [AtomicU32; NPINS] = [const { AtomicU32::new(0) }; NPINS];
 
 /// Return a pin's current level without constructing a driver (used by the
 /// asynchronous high/low waiters).
-pub fn read_level(pin: PinId) -> Result<bool, Error> {
+fn read_level(pin: PinId) -> Result<bool, Error> {
     let mut v = 0u8;
     Error::check(unsafe { ffi::ql_gpio_get_level(pin.chip() as u32, &mut v) })?;
     Ok(v != 0)
@@ -454,7 +488,7 @@ macro_rules! exti_isrs {
         $(
             extern "C" fn $name() { exti_event($idx); }
         )+
-        pub(crate) const ISRS: [extern "C" fn(); NPINS] = [$($name),+];
+        const ISRS: [extern "C" fn(); NPINS] = [$($name),+];
     };
 }
 
@@ -531,7 +565,10 @@ impl<'d> ExtiInput<'d> {
         } else {
             unsafe { ffi::ql_eint_enable_wakeup(chip, trigger as u32) }
         };
-        Error::check(rc)?;
+        if let Err(e) = Error::check(rc) {
+            let _ = unsafe { ffi::ql_eint_unregister(chip) };
+            return Err(e);
+        }
         self.trigger = trigger;
         self.active = true;
         Ok(())
@@ -595,8 +632,17 @@ impl<'d> embedded_hal::digital::ErrorType for ExtiInput<'d> {
     type Error = Error;
 }
 
-/// A single armed wait.  The event counter is sampled after arming, then
-/// checked before and after waker registration, so no edge is lost.
+impl embedded_hal::digital::InputPin for ExtiInput<'_> {
+    fn is_high(&mut self) -> Result<bool, Error> {
+        ExtiInput::is_high(self)
+    }
+    fn is_low(&mut self) -> Result<bool, Error> {
+        ExtiInput::is_low(self)
+    }
+}
+
+/// A single armed wait. The event counter is sampled before arming, then
+/// checked before and after waker registration to catch concurrent callbacks.
 #[cfg(feature = "embassy")]
 pub struct EdgeFuture<'a, 'd> {
     owner: Option<&'a mut ExtiInput<'d>>,
@@ -609,6 +655,7 @@ pub struct EdgeFuture<'a, 'd> {
 #[cfg(feature = "embassy")]
 impl<'a, 'd> EdgeFuture<'a, 'd> {
     fn new(owner: &'a mut ExtiInput<'d>, trigger: Trigger, level: Option<bool>) -> Self {
+        let baseline = owner.count();
         let mut immediate = false;
         let mut error = None;
         if let Some(wanted) = level {
@@ -619,11 +666,19 @@ impl<'a, 'd> EdgeFuture<'a, 'd> {
             }
         }
         if !immediate && error.is_none() {
-            if let Err(e) = owner.arm(trigger) {
-                error = Some(e);
+            match owner.arm(trigger) {
+                Err(e) => error = Some(e),
+                Ok(()) => {
+                    // The pin may have changed between the first sample and enable.
+                    if let Some(wanted) = level {
+                        match read_level(owner.pin()) {
+                            Ok(v) => immediate = v == wanted,
+                            Err(e) => error = Some(e),
+                        }
+                    }
+                }
             }
         }
-        let baseline = owner.count();
         Self {
             owner: Some(owner),
             baseline,
@@ -683,10 +738,7 @@ impl<'a, 'd> Future for EdgeFuture<'a, 'd> {
 impl<'a, 'd> Drop for EdgeFuture<'a, 'd> {
     fn drop(&mut self) {
         if !self.finished {
-            if let Some(owner) = self.owner.as_mut() {
-                owner.disarm();
-                EXTI_WAKERS[owner.pin.as_ref().unwrap().value.index()].clear();
-            }
+            let _ = self.finish();
         }
     }
 }

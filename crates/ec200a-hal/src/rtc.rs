@@ -27,7 +27,7 @@ impl DateTime {
     /// conversion rejects pre-1970 values. Year 2100 is a Gregorian exception.
     pub fn is_valid(&self) -> bool {
         let days = match self.month {
-            2 if self.year % 4 == 0 => 29,
+            2 if self.year & 3 == 0 => 29,
             2 => 28,
             4 | 6 | 9 | 11 => 30,
             1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,

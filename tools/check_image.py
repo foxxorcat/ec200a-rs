@@ -1590,14 +1590,26 @@ def checks_periph_demo(img, ck):
     ins = img.disasm(cp)
     ts = set(t for (_, _, t) in img.calls(ins))
     timerish = [n for n in syms if 'embassy_time' in n and 'timer' in n]
+    # UART and Port3 share RxFuture. Only follow the specific helpers on
+    # command_task's RX path, never a ql_uart_read from another task.
+    rx = img.find_code('4uart', '8RxFuture', '4poll')
+    read = img.find_code('4uart9read_once')
+    read_addr = img.addr('ql_uart_read')
+    def reaches_read(calls):
+        if read_addr in calls:
+            return True
+        return (read and img.addr(read) in calls and
+                read_addr in img.call_targets(img.disasm(read)))
+
+    rx_ok = reaches_read(ts) and (not rx or (img.addr(rx) in ts and
+                                             reaches_read(img.call_targets(img.disasm(rx)))))
     req = {
-        'read': img.addr('ql_uart_read'),
+        'callback': img.addr('ql_uart_register_cb'),
         'dispatch': img.addr(disp) if disp else None,
     }
-    cb_ok = img.addr('ql_uart_register_cb') in reach
-    ck.check(all(a is not None and a in ts for a in req.values()) and cb_ok and timerish,
+    ck.check(all(a is not None and a in ts for a in req.values()) and rx_ok and timerish,
              'P9 command_task: port3 ql_uart_read + ql_uart_register_cb（超时轮询回退）→ dispatch；Timer 驱动',
-             'missing=%s callback=%s timer=%d' % ([k for k, v in req.items() if not v or v not in ts], cb_ok, len(timerish)))
+             'missing=%s rx=%s timer=%d' % ([k for k, v in req.items() if not v or v not in ts], rx_ok, len(timerish)))
 
     # P10: BOOT → soft download
     dl = img.addr('enter_download') if 'enter_download' in syms else img.find_addr('enter_download')

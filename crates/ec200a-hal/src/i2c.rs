@@ -8,8 +8,21 @@ use core::marker::PhantomData;
 
 use ec200a_sys::ffi;
 
-use crate::periph::{Async, Blocking, Error};
+#[cfg(feature = "embassy")]
+use crate::periph::Async;
+use crate::periph::{Blocking, Error};
 use crate::peripherals::{I2cToken, Peri};
+use embedded_hal::i2c::Operation::{self, Read, Write};
+
+// BETA0905 shifts the address without masking and underflows on empty
+// writes. A zero-byte read sends an address but misses the final STOP.
+fn validate(addr: u8, nonempty: bool) -> Result<(), Error> {
+    if addr > 0x7f || !nonempty {
+        Err(Error::INVALID_ARG)
+    } else {
+        Ok(())
+    }
+}
 
 /// Bus speed.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
@@ -19,7 +32,10 @@ pub enum I2cMode {
     Fast = 1,
 }
 
-/// The single bonded-out I2C master, parameterized by mode and lifetime.
+/// Single bonded-out master. Supply an unshifted 7-bit address and nonempty
+/// buffers. OSLO supports one write phase followed by one read phase, or
+/// either phase alone. Other direction changes fail before any bus access.
+/// The worker and scatter/gather adapter each bound a phase to 256 bytes.
 pub struct I2c0<'d, M> {
     init_rc: i32,
     _mode: PhantomData<M>,
@@ -54,6 +70,7 @@ impl<'d> I2c0<'d, Blocking> {
     }
 
     pub fn write(&mut self, addr: u8, data: &[u8]) -> Result<(), Error> {
+        validate(addr, !data.is_empty())?;
         Error::check(unsafe {
             ffi::ql_i2c_write_ext(
                 0,
@@ -67,6 +84,7 @@ impl<'d> I2c0<'d, Blocking> {
     }
 
     pub fn read(&mut self, addr: u8, buf: &mut [u8]) -> Result<(), Error> {
+        validate(addr, !buf.is_empty())?;
         Error::check(unsafe {
             ffi::ql_i2c_read_ext_delay(
                 0,
@@ -81,6 +99,7 @@ impl<'d> I2c0<'d, Blocking> {
     }
 
     pub fn write_read(&mut self, addr: u8, wr: &[u8], rd: &mut [u8]) -> Result<(), Error> {
+        validate(addr, !wr.is_empty() && !rd.is_empty())?;
         Error::check(unsafe {
             ffi::ql_i2c_read_ext_delay(
                 0,
@@ -101,6 +120,7 @@ impl<'d> I2c0<'d, Blocking> {
     }
 }
 
+#[cfg(feature = "embassy")]
 impl<'d> I2c0<'d, Async> {
     pub fn new_async<T: I2cToken>(
         _token: Peri<'d, T>,
@@ -134,28 +154,28 @@ impl<'d> embedded_hal::i2c::I2c<embedded_hal::i2c::SevenBitAddress> for I2c0<'d,
         I2c0::write_read(self, address, write, read)
     }
 
-    fn transaction(
-        &mut self,
-        address: u8,
-        operations: &mut [embedded_hal::i2c::Operation<'_>],
-    ) -> Result<(), Error> {
-        let mut i = 0usize;
-        while i < operations.len() {
-            let (head, tail) = operations.split_at_mut(i + 1);
-            match &mut head[i] {
-                embedded_hal::i2c::Operation::Write(w) => {
-                    if let Some(embedded_hal::i2c::Operation::Read(r)) = tail.first_mut() {
-                        I2c0::write_read(self, address, w, r)?;
-                        i += 2;
-                        continue;
-                    }
-                    I2c0::write(self, address, w)?;
+    fn transaction(&mut self, address: u8, ops: &mut [Operation<'_>]) -> Result<(), Error> {
+        validate(address, true)?;
+        match ops {
+            [] => Ok(()),
+            [Read(r)] => self.read(address, r),
+            [Write(w)] => self.write(address, w),
+            [Write(w), Read(r)] => self.write_read(address, w, r),
+            _ => {
+                let mut packed = Packed::new(ops)?;
+                let (w, r) = packed.buffers();
+                if r.is_empty() {
+                    return self.write(address, w);
                 }
-                embedded_hal::i2c::Operation::Read(r) => I2c0::read(self, address, r)?,
+                if w.is_empty() {
+                    self.read(address, r)?;
+                } else {
+                    self.write_read(address, w, r)?;
+                }
+                packed.scatter(ops);
+                Ok(())
             }
-            i += 1;
         }
-        Ok(())
     }
 }
 
@@ -169,10 +189,12 @@ impl<'d> embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>
     for I2c0<'d, Async>
 {
     async fn read(&mut self, address: u8, read: &mut [u8]) -> Result<(), Error> {
+        validate(address, !read.is_empty())?;
         crate::worker::i2c_read(0, address, read).await
     }
 
     async fn write(&mut self, address: u8, write: &[u8]) -> Result<(), Error> {
+        validate(address, !write.is_empty())?;
         crate::worker::i2c_write(0, address, write).await
     }
 
@@ -182,32 +204,76 @@ impl<'d> embedded_hal_async::i2c::I2c<embedded_hal_async::i2c::SevenBitAddress>
         write: &[u8],
         read: &mut [u8],
     ) -> Result<(), Error> {
+        validate(address, !write.is_empty() && !read.is_empty())?;
         crate::worker::i2c_write_read(0, address, write, read).await
     }
 
-    async fn transaction(
-        &mut self,
-        address: u8,
-        operations: &mut [embedded_hal_async::i2c::Operation<'_>],
-    ) -> Result<(), Error> {
-        let mut i = 0usize;
-        while i < operations.len() {
-            let (head, tail) = operations.split_at_mut(i + 1);
-            match &mut head[i] {
-                embedded_hal_async::i2c::Operation::Write(w) => {
-                    if let Some(embedded_hal_async::i2c::Operation::Read(r)) = tail.first_mut() {
-                        crate::worker::i2c_write_read(0, address, w, r).await?;
-                        i += 2;
-                        continue;
-                    }
-                    crate::worker::i2c_write(0, address, w).await?;
+    async fn transaction(&mut self, address: u8, ops: &mut [Operation<'_>]) -> Result<(), Error> {
+        validate(address, true)?;
+        match ops {
+            [] => Ok(()),
+            [Read(r)] => self.read(address, r).await,
+            [Write(w)] => self.write(address, w).await,
+            [Write(w), Read(r)] => self.write_read(address, w, r).await,
+            _ => {
+                let mut packed = Packed::new(ops)?;
+                let (w, r) = packed.buffers();
+                if r.is_empty() {
+                    return self.write(address, w).await;
                 }
-                embedded_hal_async::i2c::Operation::Read(r) => {
-                    crate::worker::i2c_read(0, address, r).await?;
+                if w.is_empty() {
+                    self.read(address, r).await?;
+                } else {
+                    self.write_read(address, w, r).await?;
                 }
+                packed.scatter(ops);
+                Ok(())
             }
-            i += 1;
         }
-        Ok(())
+    }
+}
+
+// Adjacent operations of the same direction must share a single address
+// phase. Stage fragmented requests only. Validate the entire sequence before
+// dispatch so an unsupported repeated START cannot leave partial writes.
+const LIMIT: usize = 256;
+struct Packed {
+    tx: [u8; LIMIT],
+    rx: [u8; LIMIT],
+    written: usize,
+    read: usize,
+}
+impl Packed {
+    fn new(ops: &[Operation<'_>]) -> Result<Self, Error> {
+        let mut p = Self {
+            tx: [0; LIMIT],
+            rx: [0; LIMIT],
+            written: 0,
+            read: 0,
+        };
+        for op in ops {
+            match op {
+                Write(_) if p.read != 0 => return Err(Error::UNSUPPORTED),
+                Write(w) if !w.is_empty() && w.len() <= LIMIT - p.written => {
+                    p.tx[p.written..p.written + w.len()].copy_from_slice(w);
+                    p.written += w.len();
+                }
+                Read(r) if !r.is_empty() && r.len() <= LIMIT - p.read => p.read += r.len(),
+                _ => return Err(Error::INVALID_ARG),
+            }
+        }
+        Ok(p)
+    }
+    fn buffers(&mut self) -> (&[u8], &mut [u8]) {
+        (&self.tx[..self.written], &mut self.rx[..self.read])
+    }
+    fn scatter(&self, ops: &mut [Operation<'_>]) {
+        let mut offset = 0;
+        for op in ops {
+            if let Read(r) = op {
+                r.copy_from_slice(&self.rx[offset..offset + r.len()]);
+                offset += r.len();
+            }
+        }
     }
 }

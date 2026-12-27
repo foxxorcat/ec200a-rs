@@ -196,7 +196,7 @@ fn ensure_worker() -> Result<(), Error> {
 
 /// Completion future.  Its raw output pointer is used only during `poll`, never
 /// by the worker, so cancellation is memory-safe.
-pub(crate) struct WorkerFuture {
+struct WorkerFuture {
     out: *mut u8,
     len: usize,
     copy_rx: bool,
@@ -237,7 +237,8 @@ impl Future for WorkerFuture {
             return Poll::Ready(Err(Error(-110)));
         }
         let job = unsafe { &*JOB.0.get() };
-        if this.copy_rx && this.len != 0 {
+        // An unsuccessful OSLO read can leave bytes from an earlier job.
+        if job.result == 0 && this.copy_rx && this.len != 0 {
             // The job length is always the chunk length submitted with this
             // future.  Do not read beyond either static buffer or the caller's
             // slice.
@@ -365,6 +366,12 @@ async fn start(
         }
         BusyFuture.await;
     }
+}
+
+/// Only cancellation can leave the submitting bus idle while its FFI is
+/// still running. The worker publishes IDLE after the call has returned.
+pub(crate) fn cancellation_pending() -> bool {
+    STATE.load(Ordering::Acquire) == ABANDONED
 }
 
 pub(crate) async fn spi_read(port: u32, out: &mut [u8]) -> Result<(), Error> {

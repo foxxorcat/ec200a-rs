@@ -4,15 +4,22 @@
 //! port 2 (CS 26, CLK 27, MOSI 25, MISO 24).  Construction consumes the
 //! peripheral and all four pin tokens.  There is no OSLO `ql_spi_release`:
 //! dropping a driver is only a software ownership release.
+//!
+//! `SpiBus<u8>` exposes a dedicated bus. OSLO owns the hardware CS pin.
+//! Completed transfers need no drain. After cancelling an async transfer,
+//! await `flush` before reconfiguring the pins. CS continuity across OSLO calls or DMA
+//! chunks is unverified. Do not treat this bus as a `SpiDevice` transaction.
 
 use core::marker::PhantomData;
 
 use ec200a_sys::ffi;
 
-use crate::periph::{Async, Blocking, Error};
+#[cfg(feature = "embassy")]
+use crate::periph::Async;
+use crate::periph::{Blocking, Error};
 use crate::peripherals::{Peri, SpiToken};
 
-/// SPI master handle.  `M` is [`Blocking`] or [`Async`].
+/// SPI master handle.  `M` is [`Blocking`] or [`crate::periph::Async`].
 pub struct Spi<'d, M> {
     port: u32,
     init_rc: i32,
@@ -89,6 +96,7 @@ impl<'d> Spi<'d, Blocking> {
     }
 }
 
+#[cfg(feature = "embassy")]
 impl<'d> Spi<'d, Async> {
     /// Initialise an async SPI master.  Transfers are executed by the shared
     /// ThreadX offload worker, never by polling the executor thread.
@@ -118,10 +126,16 @@ impl<'d> embedded_hal::spi::ErrorType for Spi<'d, Blocking> {
 
 impl<'d> embedded_hal::spi::SpiBus<u8> for Spi<'d, Blocking> {
     fn read(&mut self, words: &mut [u8]) -> Result<(), Error> {
+        if words.is_empty() {
+            return Ok(());
+        }
         Error::check(unsafe { ffi::ql_spi_read(self.port, words.as_mut_ptr(), words.len() as u32) })
     }
 
     fn write(&mut self, words: &[u8]) -> Result<(), Error> {
+        if words.is_empty() {
+            return Ok(());
+        }
         Error::check(unsafe { ffi::ql_spi_write(self.port, words.as_ptr(), words.len() as u32) })
     }
 
@@ -176,6 +190,11 @@ impl<'d> embedded_hal_async::spi::SpiBus<u8> for Spi<'d, Async> {
     }
 
     async fn flush(&mut self) -> Result<(), Error> {
+        // A cancelled worker job can still be in blocking FFI. Don't steal
+        // the shared worker's single submitter waker from another bus.
+        while crate::worker::cancellation_pending() {
+            embassy_time::Timer::after_millis(5).await;
+        }
         Ok(())
     }
 }

@@ -2,6 +2,8 @@
 //!
 //! UART0 (debug console) is intentionally not represented.  UART2 is the AT
 //! channel and must only be used by an application that owns that channel.
+//! Writes report bytes queued to OSLO. No HAL buffer remains for `flush`.
+//! OSLO exposes no reliable wire-drained event (docs/usb_port3.md section 2.1).
 //! UART3 is the USB CDC REPL and lives in `port3`.
 
 use core::marker::PhantomData;
@@ -36,7 +38,7 @@ static RX_WAKERS: [WakerSlot; 4] = [const { WakerSlot::new() }; 4];
 static RX_EVENTS: [AtomicU32; 4] = [const { AtomicU32::new(0) }; 4];
 
 #[cfg(feature = "embassy")]
-fn rx_event(port: u32) {
+pub(crate) fn rx_event(port: u32) {
     let i = port as usize;
     if i < RX_EVENTS.len() {
         RX_EVENTS[i].fetch_add(1, Ordering::Release);
@@ -105,17 +107,11 @@ fn close_port(port: u32) {
     if idx >= PORT_REFS.len() {
         return;
     }
-    let old = PORT_REFS[idx].load(Ordering::Acquire);
-    if old == 0 {
-        return;
-    }
-    if old == 1 {
-        PORT_REFS[idx].store(0, Ordering::Release);
+    // The two halves may be dropped simultaneously on different tasks.
+    if PORT_REFS[idx].fetch_sub(1, Ordering::AcqRel) == 1 {
         #[cfg(feature = "embassy")]
         RX_WAKERS[idx].clear();
         let _ = unsafe { ffi::ql_uart_close(port) };
-    } else {
-        PORT_REFS[idx].store(old - 1, Ordering::Release);
     }
 }
 
@@ -252,7 +248,7 @@ impl<'d, M> UartRx<'d, M> {
     }
 }
 
-fn read_once(port: u32, buf: &mut [u8]) -> Result<usize, Error> {
+pub(crate) fn read_once(port: u32, buf: &mut [u8]) -> Result<usize, Error> {
     if buf.is_empty() {
         return Ok(0);
     }
@@ -268,23 +264,23 @@ fn write_once(port: u32, buf: &[u8]) -> Result<usize, Error> {
     if n < 0 { Err(Error(n)) } else { Ok(n as usize) }
 }
 
-fn blocking_read(port: u32, buf: &mut [u8]) -> Result<usize, Error> {
+pub(crate) fn blocking_read(port: u32, buf: &mut [u8]) -> Result<usize, Error> {
     loop {
         let n = read_once(port, buf)?;
         if n != 0 || buf.is_empty() {
             return Ok(n);
         }
-        let _ = Task::sleep_ms(1);
+        Task::sleep_ms(1).map_err(|e| Error(e.code()))?;
     }
 }
 
-fn blocking_write(port: u32, buf: &[u8]) -> Result<usize, Error> {
+pub(crate) fn blocking_write(port: u32, buf: &[u8]) -> Result<usize, Error> {
     loop {
         let n = write_once(port, buf)?;
         if n != 0 || buf.is_empty() {
             return Ok(n);
         }
-        let _ = Task::sleep_ms(1);
+        Task::sleep_ms(1).map_err(|e| Error(e.code()))?;
     }
 }
 
@@ -306,6 +302,13 @@ impl<'d> UartTx<'d, Blocking> {
 pub struct RxFuture<'a> {
     port: u32,
     buf: &'a mut [u8],
+}
+
+#[cfg(feature = "embassy")]
+impl<'a> RxFuture<'a> {
+    pub(crate) fn new(port: u32, buf: &'a mut [u8]) -> Self {
+        Self { port, buf }
+    }
 }
 
 #[cfg(feature = "embassy")]
@@ -340,16 +343,13 @@ impl<'a> Drop for RxFuture<'a> {
 
 #[cfg(feature = "embassy")]
 impl<'d> UartRx<'d, Async> {
-    pub fn read<'a>(&mut self, buf: &'a mut [u8]) -> RxFuture<'a> {
-        RxFuture {
-            port: self.port,
-            buf,
-        }
+    pub fn read<'a>(&'a mut self, buf: &'a mut [u8]) -> RxFuture<'a> {
+        RxFuture::new(self.port, buf)
     }
 }
 
 #[cfg(feature = "embassy")]
-async fn async_write(port: u32, buf: &[u8]) -> Result<usize, Error> {
+pub(crate) async fn async_write(port: u32, buf: &[u8]) -> Result<usize, Error> {
     loop {
         let n = write_once(port, buf)?;
         if n != 0 || buf.is_empty() {
@@ -386,11 +386,7 @@ impl<'d> Uart<'d, Blocking> {
 #[cfg(feature = "embassy")]
 impl<'d> Uart<'d, Async> {
     pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
-        RxFuture {
-            port: self.port,
-            buf,
-        }
-        .await
+        RxFuture::new(self.port, buf).await
     }
     pub async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         async_write(self.port, buf).await

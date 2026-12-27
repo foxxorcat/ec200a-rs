@@ -14,7 +14,7 @@ use crate::gpio::PinId;
 /// A zero-sized, lifetime-carrying ownership token.
 pub struct Peri<'d, T> {
     pub(crate) value: T,
-    pub(crate) _lifetime: PhantomData<&'d mut T>,
+    _lifetime: PhantomData<&'d mut T>,
 }
 
 impl<'d, T: Copy> Peri<'d, T> {
@@ -57,8 +57,8 @@ pub trait Pin: sealed::Sealed + Copy + 'static {
 /// Type-erased pin owner.  The original pin token is consumed by `degrade`.
 #[derive(Copy, Clone, PartialEq, Eq, Debug)]
 pub struct AnyPin {
-    pub(crate) id: PinId,
-    pub(crate) index: u8,
+    id: PinId,
+    index: u8,
 }
 
 impl AnyPin {

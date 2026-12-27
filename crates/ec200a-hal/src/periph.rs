@@ -16,6 +16,11 @@ pub struct Async;
 pub struct Error(pub i32);
 
 impl Error {
+    /// A HAL argument or pin mode was invalid. No I/O was attempted.
+    pub const INVALID_ARG: Self = Self(-22);
+    /// OSLO cannot encode this transaction without inserting extra STOPs.
+    pub const UNSUPPORTED: Self = Self(-95);
+
     /// Raw OSLO return code.
     #[inline(always)]
     pub const fn code(self) -> i32 {
@@ -51,12 +56,22 @@ impl embedded_hal::spi::Error for Error {
 
 impl embedded_hal::i2c::Error for Error {
     fn kind(&self) -> embedded_hal::i2c::ErrorKind {
-        embedded_hal::i2c::ErrorKind::Other
+        // The same OSLO status covers bus errors and a status wait timeout.
+        // There is no evidence for a specific NACK or arbitration loss.
+        match self.0 {
+            -308 => embedded_hal::i2c::ErrorKind::Bus,
+            _ => embedded_hal::i2c::ErrorKind::Other,
+        }
     }
 }
 
 impl embedded_io::Error for Error {
     fn kind(&self) -> embedded_io::ErrorKind {
-        embedded_io::ErrorKind::Other
+        match *self {
+            Self::INVALID_ARG => embedded_io::ErrorKind::InvalidInput,
+            Self::UNSUPPORTED => embedded_io::ErrorKind::Unsupported,
+            Self(-9) => embedded_io::ErrorKind::NotConnected,
+            _ => embedded_io::ErrorKind::Other,
+        }
     }
 }

@@ -983,14 +983,14 @@ async fn command_task() {
     let mut idle_polls = 0u8;
     let mut tmp = [0u8; 32];
     loop {
-        // Keep the port3 token only for this read.  It must be dropped before
-        // dispatch borrows the whole Peripherals set for a command.
-        let mut repl = Port3::new(p.port3.reborrow());
-        if let Err(e) = repl.enable_async() {
-            put_err(b"port3 callback (polling fallback)", e.code());
-        }
-        let incoming = with_timeout(Duration::from_millis(10), repl.read_async(&mut tmp)).await;
-        drop(repl);
+        // End the RX borrow before dispatch needs the entire peripheral set.
+        let incoming = {
+            let mut repl = Port3::new(p.port3.reborrow());
+            if let Err(e) = repl.enable_async() {
+                put_err(b"port3 callback (polling fallback)", e.code());
+            }
+            with_timeout(Duration::from_millis(10), repl.read_async(&mut tmp)).await
+        };
         match incoming {
             Ok(Ok(got)) if got > 0 => {
                 idle_polls = 0;

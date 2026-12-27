@@ -86,7 +86,7 @@ pub struct NvStore<'a> {
 }
 impl Fs<'_> {
     /// A key of 1..=16 lowercase ASCII letters, digits or underscores yields
-    /// exactly rust_<key>_a and rust_<key>_b. No system names, extensions or paths.
+    /// exactly `rust_<key>_a` and `rust_<key>_b`. No system names, extensions or paths.
     pub fn nv(&mut self, key: &str) -> Result<NvStore<'_>, Error> {
         if key.is_empty()
             || key.len() > 16

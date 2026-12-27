@@ -27,6 +27,10 @@ use crate::port3;
 pub const PROMPT: &[u8] = b"DL magic set, reset to download\r\n";
 
 /// Put the module into soft download mode.  Never returns.
+///
+/// # Safety
+/// Only call after BETA0905 hand-off in a task with the REPL open. Quiesce
+/// storage operations first. This resets the entire module without returning.
 #[unsafe(no_mangle)]
 #[inline(never)]
 pub unsafe extern "C" fn enter_download() -> ! {

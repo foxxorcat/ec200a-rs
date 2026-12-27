@@ -29,12 +29,18 @@ pub const PORT: u32 = UART_PORT_REPL;
 pub const BAUD: u32 = UART_BAUD;
 
 /// Current value of the REPL TX gate (`*(u8*)0x06B32F54`).
+///
+/// # Safety
+/// The BETA0905 gate address must be mapped and readable.
 #[inline(always)]
 pub unsafe fn tx_gate() -> u8 {
     unsafe { read_volatile(USB_TX_GATE as *const u8) }
 }
 
 /// Force the REPL TX gate to 1 (plus `dsb sy`) and return its previous value.
+///
+/// # Safety
+/// Only call during BETA0905 startup with the gate mapped and writable.
 #[inline(always)]
 pub unsafe fn enable_tx() -> u8 {
     unsafe {
@@ -46,18 +52,27 @@ pub unsafe fn enable_tx() -> u8 {
 }
 
 /// Open UART port 3 (`ql_uart_open(3, 115200, 0)`).
+///
+/// # Safety
+/// Call in task context after OS hand-off, before installing an RX callback.
 #[inline(always)]
 pub unsafe fn open() -> i32 {
     unsafe { ql_uart_open(PORT, BAUD, 0) }
 }
 
 /// Single `ql_uart_write(3, buf, len)`; returns bytes queued or a negative error.
+///
+/// # Safety
+/// Use an open BETA0905 REPL in task context with interrupts enabled.
 #[inline(always)]
 pub unsafe fn write(buf: &[u8]) -> i32 {
     unsafe { ql_uart_write(PORT, buf.as_ptr(), buf.len() as u32) }
 }
 
 /// Write the whole buffer, continuing after short writes (at most 64 calls).
+///
+/// # Safety
+/// Same requirements as [`write()`]. The result is the last OSLO status only.
 #[inline(never)]
 pub unsafe fn write_all(buf: &[u8]) -> i32 {
     let mut off = 0usize;
@@ -76,12 +91,18 @@ pub unsafe fn write_all(buf: &[u8]) -> i32 {
 }
 
 /// Single non-blocking `ql_uart_read(3, buf, len)`; returns bytes read or `< 0`.
+///
+/// # Safety
+/// Use an open REPL and serialize access with the RX token owner.
 #[inline(always)]
 pub unsafe fn read(buf: &mut [u8]) -> i32 {
     unsafe { ql_uart_read(PORT, buf.as_mut_ptr(), buf.len() as u32) }
 }
 
 /// Number of bytes readable on port 3 (`0` when empty / not open).
+///
+/// # Safety
+/// Use in task context after OS hand-off on BETA0905.
 #[inline(always)]
 pub unsafe fn rx_len() -> i32 {
     unsafe { ql_uart_get_rx_data_len(PORT) }
@@ -92,145 +113,136 @@ pub unsafe fn rx_len() -> i32 {
 // ---------------------------------------------------------------------------
 
 #[cfg(feature = "periph")]
-use crate::os::Task;
-#[cfg(feature = "periph")]
-use crate::periph::Error;
-#[cfg(feature = "periph")]
-use crate::peripherals::Peri;
-#[cfg(all(feature = "periph", feature = "embassy"))]
-use crate::waker::WakerSlot;
-#[cfg(all(feature = "periph", feature = "embassy"))]
-use core::future::Future;
-#[cfg(all(feature = "periph", feature = "embassy"))]
-use core::pin::Pin;
-#[cfg(all(feature = "periph", feature = "embassy"))]
-use core::sync::atomic::{AtomicU32, Ordering};
-#[cfg(all(feature = "periph", feature = "embassy"))]
-use core::task::{Context, Poll};
-#[cfg(all(feature = "periph", feature = "embassy"))]
-use ec200a_sys::ffi;
-
-#[cfg(all(feature = "periph", feature = "embassy"))]
-static P3_WAKER: WakerSlot = WakerSlot::new();
-#[cfg(all(feature = "periph", feature = "embassy"))]
-static P3_EVENTS: AtomicU32 = AtomicU32::new(0);
+use crate::{periph::Error, peripherals::Peri, uart};
 
 #[cfg(all(feature = "periph", feature = "embassy"))]
 extern "C" fn port3_rx_cb(_port: u32, _readable_len: *const u32) {
-    P3_EVENTS.fetch_add(1, Ordering::Release);
-    P3_WAKER.wake();
+    uart::rx_event(PORT);
 }
 
-/// Owned USB CDC service.  It does not close the global REPL port on drop:
-/// the application boot code owns `port3::enable_tx()`/`open()` lifetime.
+/// Owned USB CDC service. The boot code enables TX and opens the global
+/// REPL. Dropping this token does not close it. Keep raw RX users separate.
+/// Writes report actual OSLO queue progress, not USB delivery. No HAL buffer
+/// remains after `write`, so `flush` cannot wait for the host to consume data.
 #[cfg(feature = "periph")]
 pub struct Port3<'d> {
-    token: Option<Peri<'d, crate::peripherals::Port3>>,
+    token: Peri<'d, crate::peripherals::Port3>,
+    #[cfg(feature = "embassy")]
+    registered: bool,
 }
 
 #[cfg(feature = "periph")]
 impl<'d> Port3<'d> {
     pub fn new(token: Peri<'d, crate::peripherals::Port3>) -> Self {
-        Self { token: Some(token) }
+        Self {
+            token,
+            #[cfg(feature = "embassy")]
+            registered: false,
+        }
     }
 
-    /// Attach the confirmed legacy callback `(port, &readable_len)` for async
-    /// RX.  The callback only wakes a future; it never reads the RX ring.
-    #[cfg(all(feature = "periph", feature = "embassy"))]
+    /// Register the RX notification in task context. Reading remains the
+    /// future's responsibility. Repeated calls on this token are harmless.
+    #[cfg(feature = "embassy")]
     pub fn enable_async(&mut self) -> Result<(), Error> {
-        let rc = unsafe { ffi::ql_uart_register_cb(PORT, port3_rx_cb as *const ()) };
-        if rc < 0 { Err(Error(rc)) } else { Ok(()) }
+        if !self.registered {
+            let rc =
+                unsafe { ec200a_sys::ffi::ql_uart_register_cb(PORT, port3_rx_cb as *const ()) };
+            if rc < 0 {
+                return Err(Error(rc));
+            }
+            self.registered = true;
+        }
+        Ok(())
     }
 
-    #[cfg(all(feature = "periph", feature = "embassy"))]
+    #[cfg(feature = "embassy")]
     pub fn new_async(token: Peri<'d, crate::peripherals::Port3>) -> Result<Self, Error> {
         let mut port = Self::new(token);
         port.enable_async()?;
         Ok(port)
     }
 
+    /// Like `embedded_io::Write::write`, a successful write can be short.
     pub fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
-        let rc = unsafe { write_all(buf) };
-        if rc < 0 {
-            Err(Error(rc))
-        } else {
-            Ok(buf.len())
-        }
+        uart::blocking_write(PORT, buf)
     }
 
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        uart::blocking_read(PORT, buf)
+    }
+
+    /// Inherent `read`/`write` are blocking. Use these explicit async methods
+    /// or the async traits in executor tasks. Fall back to a timer if the
+    /// callback was unavailable (e.g. the diagnostic shell).
+    #[cfg(feature = "embassy")]
+    pub async fn read_async(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        if self.registered {
+            return uart::RxFuture::new(PORT, buf).await;
+        }
         loop {
-            let n = unsafe { read(buf) };
-            if n >= 0 {
-                if n > 0 || buf.is_empty() {
-                    return Ok(n as usize);
-                }
-            } else {
-                return Err(Error(n));
+            let n = uart::read_once(PORT, buf)?;
+            if n > 0 || buf.is_empty() {
+                return Ok(n);
             }
-            let _ = Task::sleep_ms(1);
+            embassy_time::Timer::after_millis(5).await;
         }
     }
 
-    #[cfg(all(feature = "periph", feature = "embassy"))]
-    pub fn read_async<'a>(&mut self, buf: &'a mut [u8]) -> Port3RxFuture<'a> {
-        Port3RxFuture { buf }
+    #[cfg(feature = "embassy")]
+    pub async fn write_async(&mut self, buf: &[u8]) -> Result<usize, Error> {
+        uart::async_write(PORT, buf).await
     }
 
-    #[cfg(all(feature = "periph", feature = "embassy"))]
+    #[cfg(feature = "embassy")]
     pub fn rx_event_count(&self) -> u32 {
-        P3_EVENTS.load(Ordering::Acquire)
+        uart::rx_event_count(PORT)
     }
 
-    pub fn release(mut self) -> Peri<'d, crate::peripherals::Port3> {
-        self.token.take().unwrap()
+    pub fn release(self) -> Peri<'d, crate::peripherals::Port3> {
+        self.token
     }
 }
 
 #[cfg(feature = "periph")]
-impl<'d> Drop for Port3<'d> {
-    fn drop(&mut self) {
-        #[cfg(all(feature = "periph", feature = "embassy"))]
-        P3_WAKER.clear();
+impl embedded_io::ErrorType for Port3<'_> {
+    type Error = Error;
+}
+
+#[cfg(feature = "periph")]
+impl embedded_io::Read for Port3<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        Port3::read(self, buf)
+    }
+}
+
+#[cfg(feature = "periph")]
+impl embedded_io::Write for Port3<'_> {
+    fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
+        Port3::write(self, buf)
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        Ok(())
     }
 }
 
 #[cfg(all(feature = "periph", feature = "embassy"))]
-pub struct Port3RxFuture<'a> {
-    buf: &'a mut [u8],
-}
-
-#[cfg(all(feature = "periph", feature = "embassy"))]
-impl<'a> Future for Port3RxFuture<'a> {
-    type Output = Result<usize, Error>;
-
-    fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let this = self.get_mut();
-        if this.buf.is_empty() {
-            return Poll::Ready(Ok(0));
+impl embedded_io_async::Read for Port3<'_> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        if buf.is_empty() {
+            return Ok(0);
         }
-        let first = unsafe { read(this.buf) };
-        if first > 0 {
-            return Poll::Ready(Ok(first as usize));
-        }
-        if first < 0 {
-            return Poll::Ready(Err(Error(first)));
-        }
-        P3_WAKER.register(cx.waker());
-        let second = unsafe { read(this.buf) };
-        if second > 0 {
-            Poll::Ready(Ok(second as usize))
-        } else if second < 0 {
-            Poll::Ready(Err(Error(second)))
-        } else {
-            Poll::Pending
-        }
+        self.enable_async()?;
+        self.read_async(buf).await
     }
 }
 
 #[cfg(all(feature = "periph", feature = "embassy"))]
-impl<'a> Drop for Port3RxFuture<'a> {
-    fn drop(&mut self) {
-        P3_WAKER.clear();
+impl embedded_io_async::Write for Port3<'_> {
+    async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
+        self.write_async(buf).await
+    }
+    async fn flush(&mut self) -> Result<(), Error> {
+        Ok(())
     }
 }
