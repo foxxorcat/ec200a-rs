@@ -102,6 +102,37 @@ async fn static_level(ext: &mut ExtiInput<'_>, high: bool) -> Test {
     )
 }
 
+#[derive(Default)]
+struct Levels {
+    high: u32,
+    low: u32,
+    transitions: u32,
+    max_gap: u32,
+    ticks: u32,
+}
+
+// EXTI remains disarmed here. Measure the input independently of the HISR.
+async fn sample_levels(ext: &ExtiInput<'_>) -> Result<Levels, Error> {
+    let end = embassy_time::Instant::now() + Duration::from_secs(1);
+    let start = Instant::now();
+    let mut last = start;
+    let mut previous = None;
+    let mut levels = Levels::default();
+    while embassy_time::Instant::now() < end {
+        let high = ext.is_high()?;
+        let now = Instant::now();
+        levels.max_gap = levels.max_gap.max(now.ticks_since(last));
+        last = now;
+        levels.high += u32::from(high);
+        levels.low += u32::from(!high);
+        levels.transitions += u32::from(previous.is_some_and(|v| v != high));
+        previous = Some(high);
+        Timer::after_millis(5).await;
+    }
+    levels.ticks = Instant::now().ticks_since(start);
+    Ok(levels)
+}
+
 pub(super) async fn pwm(p: &mut Peripherals) -> Test {
     let config = |high| Config::new(Clock::Slow, 4, 512, high);
     let mut ext = ExtiInput::new(p.gpio29.reborrow(), Pull::Down)?;
@@ -111,22 +142,48 @@ pub(super) async fn pwm(p: &mut Peripherals) -> Test {
         pwm.configure(config(512)?)?;
         static_level(&mut ext, true).await?;
         pwm.configure(config(256)?)?;
+        let levels = sample_levels(&ext).await?;
         let start = Instant::now();
-        let edges = ext.count_edges_for(Trigger::Both, 1000).await?;
-        Ok::<_, Failure>((edges, Instant::now().ticks_since(start)))
+        let stats = ext.count_edges_with_stats(Trigger::Both, 1000).await?;
+        Ok::<_, Failure>((levels, stats, Instant::now().ticks_since(start)))
     }
     .await;
     pwm.stop()?;
     let _ = ext.release();
-    let (edges, ticks) = measured?;
+    let (levels, stats, ticks) = measured?;
     Line::new()
-        .s(b"PWM0 low high 16Hz edges=")
-        .u(edges)
+        .s(b"PWM0 low high 16Hz poll samples=")
+        .u(levels.high + levels.low)
+        .s(b" high=")
+        .u(levels.high)
+        .s(b" low=")
+        .u(levels.low)
+        .s(b" transitions=")
+        .u(levels.transitions)
+        .s(b" max_gap_ticks=")
+        .u(levels.max_gap)
+        .s(b" rtc_ticks=")
+        .u(levels.ticks)
+        .s(b"\r\nPWM0 exti edges=")
+        .u(stats.edges)
+        .s(b" rearms=")
+        .u(stats.rearms)
         .s(b" rtc_ticks=")
         .u(ticks)
         .s(b" stopped\r\n")
         .send();
-    check((28..=36).contains(&edges), b"expected 28..36 edges in 1s")
+    check(
+        (28..=36).contains(&levels.transitions),
+        b"expected 28..36 polled transitions in 1s",
+    )?;
+    check(
+        (28..=36).contains(&stats.edges),
+        b"expected 28..36 edges in 1s",
+    )?;
+    check(
+        stats.edges.wrapping_sub(stats.rearms) <= 1,
+        b"unexpected EXTI rearm count",
+    )
 }
 
 fn rx_error(e: io::ReadExactError<Error>) -> Failure {

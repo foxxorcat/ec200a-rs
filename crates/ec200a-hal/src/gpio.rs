@@ -504,13 +504,22 @@ exti_isrs! {
     isr_gpio46 => 28, isr_gpio47 => 29,
 }
 
+/// Callback and re-enable counts for one EXTI measurement window.
+#[cfg(feature = "embassy")]
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct EdgeStats {
+    /// HISR callbacks observed, including any delivered during initial setup.
+    pub edges: u32,
+    /// Successful re-enables after observing progress, excluding initial setup.
+    /// A callback seen at the deadline does not require another enable.
+    pub rearms: u32,
+}
+
 /// An input pin with interrupt-driven edge waits.  The pin is initialized on
 /// construction, but the interrupt is armed only while a wait future is alive.
 pub struct ExtiInput<'d> {
     pin: Option<Peri<'d, AnyPin>>,
     active: bool,
-    #[cfg(feature = "embassy")]
-    trigger: Trigger,
     #[cfg(feature = "embassy")]
     pull: Pull,
 }
@@ -522,8 +531,6 @@ impl<'d> ExtiInput<'d> {
         Ok(Self {
             pin: Some(pin),
             active: false,
-            #[cfg(feature = "embassy")]
-            trigger: Trigger::Both,
             #[cfg(feature = "embassy")]
             pull,
         })
@@ -542,29 +549,60 @@ impl<'d> ExtiInput<'d> {
         COUNTS[self.pin.as_ref().unwrap().value.index()].load(Ordering::Acquire)
     }
 
-    /// Count callbacks over one continuously armed interval. No per-edge
-    /// re-registration gap. Dropping this future also disarms the input.
-    /// A slow HISR can coalesce edges, so this is not a hardware counter.
+    /// Count callbacks over one window. BETA0905 masks each delivered edge
+    /// until the task re-enables it. Edges in that gap can be lost.
     #[cfg(feature = "embassy")]
     pub async fn count_edges_for(&mut self, trigger: Trigger, ms: u32) -> Result<u32, Error> {
+        Ok(self.count_edges_with_stats(trigger, ms).await?.edges)
+    }
+
+    /// Like [Self::count_edges_for], with the actual re-enable count.
+    /// Registers once. Timeout, cancellation and errors release the slot.
+    #[cfg(feature = "embassy")]
+    pub async fn count_edges_with_stats(
+        &mut self,
+        trigger: Trigger,
+        ms: u32,
+    ) -> Result<EdgeStats, Error> {
         struct Armed<'a, 'd>(&'a mut ExtiInput<'d>);
         impl Drop for Armed<'_, '_> {
             fn drop(&mut self) {
                 self.0.disarm();
             }
         }
+        let start = self.count();
         self.arm(trigger)?;
         let armed = Armed(self);
-        let start = armed.0.count();
-        embassy_time::Timer::after_millis(ms.into()).await;
-        Ok(armed.0.count().wrapping_sub(start))
+        let slot = &EXTI_WAKERS[armed.0.pin.as_ref().unwrap().value.index()];
+        let mut deadline = core::pin::pin!(embassy_time::Timer::after_millis(ms.into()));
+        let mut seen = start;
+        let mut rearms = 0u32;
+        core::future::poll_fn(|cx| {
+            if deadline.as_mut().poll(cx).is_ready() {
+                return Poll::Ready(Ok(EdgeStats {
+                    edges: armed.0.count().wrapping_sub(start),
+                    rearms,
+                }));
+            }
+            let current = armed.0.count();
+            if current != seen {
+                seen = current;
+                armed.0.enable(trigger)?;
+                rearms = rearms.wrapping_add(1);
+            }
+            // An edge can arrive inside enable() or before registration.
+            // Yield to the executor instead of spinning under a fast source.
+            slot.register(cx.waker());
+            if armed.0.count() != seen {
+                cx.waker().wake_by_ref();
+            }
+            Poll::Pending
+        })
+        .await
     }
 
     #[cfg(feature = "embassy")]
     fn arm(&mut self, trigger: Trigger) -> Result<(), Error> {
-        if self.active && self.trigger == trigger {
-            return Ok(());
-        }
         self.disarm();
         let pin = self.pin();
         let index = self.pin.as_ref().unwrap().value.index();
@@ -578,18 +616,25 @@ impl<'d> ExtiInput<'d> {
         Error::check(unsafe {
             ffi::ql_eint_register(chip, trigger as u32, self.pull as u32, irq, wake)
         })?;
+        self.active = true;
+        if let Err(e) = self.enable(trigger) {
+            self.disarm();
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    // Registration survives delivery, but both IRQ and wake paths are one-shot.
+    // Only the waiting task may re-enable the line, never the HISR.
+    #[cfg(feature = "embassy")]
+    fn enable(&self, trigger: Trigger) -> Result<(), Error> {
+        let chip = self.pin().chip() as u32;
         let rc = if chip == GPIO27_CHIP {
             unsafe { ffi::ql_eint_enable(chip, trigger as u32) }
         } else {
             unsafe { ffi::ql_eint_enable_wakeup(chip, trigger as u32) }
         };
-        if let Err(e) = Error::check(rc) {
-            let _ = unsafe { ffi::ql_eint_unregister(chip) };
-            return Err(e);
-        }
-        self.trigger = trigger;
-        self.active = true;
-        Ok(())
+        Error::check(rc)
     }
 
     fn disarm(&mut self) {
@@ -606,6 +651,8 @@ impl<'d> ExtiInput<'d> {
             let _ = ffi::ql_eint_unregister(chip);
         }
         self.active = false;
+        #[cfg(feature = "embassy")]
+        EXTI_WAKERS[self.pin.as_ref().unwrap().value.index()].clear();
     }
 
     pub fn release(mut self) -> Peri<'d, AnyPin> {
@@ -710,7 +757,6 @@ impl<'a, 'd> EdgeFuture<'a, 'd> {
         self.finished = true;
         if let Some(owner) = self.owner.as_mut() {
             owner.disarm();
-            EXTI_WAKERS[owner.pin.as_ref().unwrap().value.index()].clear();
         }
         match self.error.take() {
             Some(e) => Err(e),

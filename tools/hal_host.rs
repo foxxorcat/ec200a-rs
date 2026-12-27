@@ -4,7 +4,7 @@
 extern crate self as ec200a_sys;
 extern crate self as embassy_time;
 
-use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::task::{Context, Poll, Wake, Waker};
 use std::{future::Future, pin::pin, sync::Arc, thread};
 
@@ -215,11 +215,17 @@ fn run<T>(f: impl Future<Output = T>) -> T {
     }
 }
 struct Timer;
+// EXTI tests drive the deadline manually so only an edge can wake the task.
+static HOLD_TIMER: AtomicBool = AtomicBool::new(false);
 impl Timer {
     async fn after_millis(_: u64) {
         // Yield once so a test can observe timer-based waits without sleeping.
         let mut yielded = false;
         std::future::poll_fn(|cx| {
+            if HOLD_TIMER.load(SeqCst) {
+                yielded = true;
+                return Poll::Pending;
+            }
             if yielded {
                 return Poll::Ready(());
             }
@@ -568,12 +574,28 @@ mod ffi {
     }
     pub static LEVEL: AtomicU32 = AtomicU32::new(0);
     pub static UNREGISTER: AtomicU32 = AtomicU32::new(0);
-    static EDGE: std::sync::Mutex<Option<extern "C" fn()>> = std::sync::Mutex::new(None);
-    pub fn emit_edges(n: u32) {
-        let cb = EDGE.lock().unwrap().expect("EXTI must be armed");
-        for _ in 0..n {
-            cb();
-        }
+    struct Edge {
+        chip: u32,
+        trigger: u32,
+        cb: extern "C" fn(),
+        enabled: bool,
+    }
+    static EDGE: std::sync::Mutex<Option<Edge>> = std::sync::Mutex::new(None);
+    pub static DURING_ENABLE: AtomicBool = AtomicBool::new(false);
+    pub static ENABLES: AtomicU32 = AtomicU32::new(0);
+    pub fn emit_edge() -> bool {
+        let cb = {
+            let mut slot = EDGE.lock().unwrap();
+            let Some(edge) = slot.as_mut() else {
+                return false;
+            };
+            if !std::mem::take(&mut edge.enabled) {
+                return false;
+            }
+            edge.cb
+        };
+        cb();
+        true
     }
     pub unsafe fn ql_gpio_get_level(_: u32, b: *mut u8) -> i32 {
         unsafe { b.write(LEVEL.load(SeqCst) as u8) };
@@ -581,33 +603,66 @@ mod ffi {
     }
     pub unsafe fn ql_eint_register(
         chip: u32,
-        _: u32,
+        trigger: u32,
         _: u32,
         irq: *const (),
         wake: *const (),
     ) -> i32 {
+        let entry = match chip {
+            37 if wake.is_null() => irq,
+            120 if irq.is_null() => wake,
+            _ => panic!("wrong EXTI callback slot"),
+        };
+        assert!(!entry.is_null());
+        // SAFETY: ExtiInput::arm passes a static extern "C" fn() in this slot.
+        let cb = unsafe { std::mem::transmute::<*const (), extern "C" fn()>(entry) };
+        let edge = Edge {
+            chip,
+            trigger,
+            cb,
+            enabled: false,
+        };
+        assert!(EDGE.lock().unwrap().replace(edge).is_none());
+        0
+    }
+    fn enable(chip: u32, trigger: u32) -> i32 {
+        let result = GPIO_RESULT.load(SeqCst);
+        {
+            let mut slot = EDGE.lock().unwrap();
+            let edge = slot.as_mut().unwrap();
+            assert_eq!((chip, trigger), (edge.chip, edge.trigger));
+            assert!(!edge.enabled, "spurious rearm without an edge");
+            edge.enabled = result == 0;
+        }
+        ENABLES.fetch_add(1, SeqCst);
+        if DURING_ENABLE.swap(false, SeqCst) {
+            assert!(emit_edge());
+        }
+        result
+    }
+    pub unsafe fn ql_eint_enable(chip: u32, trigger: u32) -> i32 {
+        assert_eq!(chip, 37);
+        enable(chip, trigger)
+    }
+    pub unsafe fn ql_eint_enable_wakeup(chip: u32, trigger: u32) -> i32 {
         assert_eq!(chip, 120);
-        assert!(irq.is_null() && !wake.is_null());
-        // SAFETY: ExtiInput::arm passes its static extern "C" fn() for GPIO29.
-        let cb = unsafe { std::mem::transmute::<*const (), extern "C" fn()>(wake) };
-        assert!(EDGE.lock().unwrap().replace(cb).is_none());
-        0
-    }
-    pub unsafe fn ql_eint_enable(_: u32, _: u32) -> i32 {
-        unreachable!()
-    }
-    pub unsafe fn ql_eint_enable_wakeup(_: u32, _: u32) -> i32 {
         LEVEL.store(1, SeqCst); // level changed just before the interrupt was enabled
-        GPIO_RESULT.load(SeqCst)
+        enable(chip, trigger)
     }
-    pub unsafe fn ql_eint_disable(_: u32) -> i32 {
-        unreachable!()
-    }
-    pub unsafe fn ql_eint_disable_wakeup(_: u32) -> i32 {
+    pub unsafe fn ql_eint_disable(chip: u32) -> i32 {
+        assert_eq!(chip, 37);
+        EDGE.lock().unwrap().as_mut().unwrap().enabled = false;
         0
     }
-    pub unsafe fn ql_eint_unregister(_: u32) -> i32 {
-        assert!(EDGE.lock().unwrap().take().is_some());
+    pub unsafe fn ql_eint_disable_wakeup(chip: u32) -> i32 {
+        assert_eq!(chip, 120);
+        EDGE.lock().unwrap().as_mut().unwrap().enabled = false;
+        0
+    }
+    pub unsafe fn ql_eint_unregister(chip: u32) -> i32 {
+        let edge = EDGE.lock().unwrap().take().unwrap();
+        assert_eq!(chip, edge.chip);
+        assert!(!edge.enabled);
         UNREGISTER.fetch_add(1, SeqCst);
         0
     }
@@ -923,6 +978,8 @@ fn uart_dual_io_short_transfers_and_error_kinds() {
 
 #[test]
 fn exti_rechecks_level_and_releases_cancelled_or_failed_registration() {
+    ffi::LEVEL.store(0, SeqCst);
+    ffi::UNREGISTER.store(0, SeqCst);
     let mut input =
         gpio::ExtiInput::new(Peri::new(peripherals::Gpio29), gpio::Pull::Disable).unwrap();
     run(input.wait_for_high()).unwrap();
@@ -943,18 +1000,114 @@ fn exti_rechecks_level_and_releases_cancelled_or_failed_registration() {
         );
     }
     assert_eq!(ffi::UNREGISTER.load(SeqCst), 4);
-    let before = input.count();
-    {
-        let mut window = pin!(input.count_edges_for(gpio::Trigger::Both, 1000));
-        let mut cx = Context::from_waker(Waker::noop());
-        assert!(window.as_mut().poll(&mut cx).is_pending());
-        ffi::emit_edges(32);
-        assert_eq!(window.as_mut().poll(&mut cx), Poll::Ready(Ok(32)));
-    }
-    assert_eq!(input.count().wrapping_sub(before), 32);
-    assert_eq!(ffi::UNREGISTER.load(SeqCst), 5);
+    assert!(!ffi::emit_edge());
     assert_eq!(run(input.count_edges_for(gpio::Trigger::Both, 20)), Ok(0));
-    assert_eq!(ffi::UNREGISTER.load(SeqCst), 6);
+}
+
+#[derive(Default)]
+struct EdgeWake(AtomicU32);
+impl Wake for EdgeWake {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, SeqCst);
+    }
+}
+
+#[test]
+fn exti_rearms_each_masked_edge_from_the_task() {
+    for mut input in [
+        gpio::ExtiInput::new(Peri::new(peripherals::Gpio29), gpio::Pull::Down).unwrap(),
+        gpio::ExtiInput::new(Peri::new(peripherals::Gpio27), gpio::Pull::Down).unwrap(),
+    ] {
+        let before = input.count();
+        ffi::ENABLES.store(0, SeqCst);
+        ffi::UNREGISTER.store(0, SeqCst);
+        HOLD_TIMER.store(true, SeqCst);
+        {
+            let mut window = pin!(input.count_edges_for(gpio::Trigger::Both, 1000));
+            let wakes = Arc::new(EdgeWake::default());
+            let waker = Waker::from(wakes.clone());
+            let mut cx = Context::from_waker(&waker);
+            assert!(window.as_mut().poll(&mut cx).is_pending());
+            for n in 1..=32 {
+                assert!(ffi::emit_edge());
+                assert!(!ffi::emit_edge(), "line must stay masked until task poll");
+                assert_eq!(wakes.0.load(SeqCst), n);
+                assert_eq!(ffi::ENABLES.load(SeqCst), n);
+                assert!(window.as_mut().poll(&mut cx).is_pending());
+                assert_eq!(ffi::ENABLES.load(SeqCst), n + 1);
+                assert_eq!(ffi::UNREGISTER.load(SeqCst), 0);
+            }
+            HOLD_TIMER.store(false, SeqCst);
+            assert_eq!(window.as_mut().poll(&mut cx), Poll::Ready(Ok(32)));
+        }
+        assert_eq!(input.count().wrapping_sub(before), 32);
+        assert_eq!(ffi::UNREGISTER.load(SeqCst), 1);
+        assert!(!ffi::emit_edge());
+    }
+}
+
+#[test]
+fn exti_catches_setup_and_rearm_races_and_releases_on_error() {
+    let mut input = gpio::ExtiInput::new(Peri::new(peripherals::Gpio29), gpio::Pull::Down).unwrap();
+    let wakes = Arc::new(EdgeWake::default());
+    let waker = Waker::from(wakes.clone());
+    let mut cx = Context::from_waker(&waker);
+    HOLD_TIMER.store(true, SeqCst);
+    ffi::DURING_ENABLE.store(true, SeqCst);
+    {
+        let mut window = pin!(input.count_edges_with_stats(gpio::Trigger::Both, 1000));
+        assert!(window.as_mut().poll(&mut cx).is_pending());
+        assert!(ffi::emit_edge());
+        ffi::DURING_ENABLE.store(true, SeqCst);
+        assert!(window.as_mut().poll(&mut cx).is_pending());
+        assert_eq!(wakes.0.load(SeqCst), 2, "rearm race must reschedule poll");
+        assert!(window.as_mut().poll(&mut cx).is_pending());
+        assert!(ffi::emit_edge()); // the last callback races the deadline
+        HOLD_TIMER.store(false, SeqCst);
+        assert_eq!(
+            window.as_mut().poll(&mut cx),
+            Poll::Ready(Ok(gpio::EdgeStats {
+                edges: 4,
+                rearms: 3
+            }))
+        );
+    }
+    HOLD_TIMER.store(true, SeqCst);
+    {
+        let mut window = pin!(input.count_edges_for(gpio::Trigger::Rising, 1000));
+        assert!(window.as_mut().poll(&mut cx).is_pending());
+        assert!(ffi::emit_edge());
+        ffi::GPIO_RESULT.store(-7, SeqCst);
+        assert_eq!(window.as_mut().poll(&mut cx), Poll::Ready(Err(Error(-7))));
+        ffi::GPIO_RESULT.store(0, SeqCst);
+    }
+    HOLD_TIMER.store(false, SeqCst);
+    assert!(!ffi::emit_edge());
+    assert_eq!(run(input.count_edges_for(gpio::Trigger::Both, 20)), Ok(0));
+}
+
+#[test]
+fn exti_repeated_waits_enable_even_with_the_same_trigger() {
+    use gpio::Trigger::*;
+    let mut input = gpio::ExtiInput::new(Peri::new(peripherals::Gpio29), gpio::Pull::Down).unwrap();
+    let before = input.count();
+    for trigger in [Rising, Falling, Both] {
+        for _ in 0..3 {
+            let wait = match trigger {
+                Rising => input.wait_for_rising_edge(),
+                Falling => input.wait_for_falling_edge(),
+                Both => input.wait_for_any_edge(),
+            };
+            let mut wait = pin!(wait);
+            let mut cx = Context::from_waker(Waker::noop());
+            assert!(wait.as_mut().poll(&mut cx).is_pending());
+            assert!(ffi::emit_edge());
+            assert!(!ffi::emit_edge());
+            assert_eq!(wait.as_mut().poll(&mut cx), Poll::Ready(Ok(())));
+            assert!(!ffi::emit_edge());
+        }
+    }
+    assert_eq!(input.count().wrapping_sub(before), 9);
 }
 
 #[test]
