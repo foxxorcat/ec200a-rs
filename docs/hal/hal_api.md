@@ -1,6 +1,6 @@
 # ec200a-hal 接口与迁移指南
 
-适用于 EC200A-CNHA、BETA0905 和 `armv7r-none-eabi`。[核] 表示可由源码、编译、离线测试或链接的 ABI 证据核对。[推] 表示根据证据作出的判断。[未] 标出有待实板验证的行为。本文的回归数字均来自离线构建，未驱动模组引脚。
+适用于 EC200A-CNHA、BETA0905 和 `armv7r-none-eabi`。[核] 表示可由源码、编译、离线测试、实板记录或链接的 ABI 证据核对。[推] 表示根据证据作出的判断。[未] 标出有待实板验证的行为。离线回归与实板记录分列，实测限于注明的 EVB、底座、接线和测试窗口。
 
 ## 选择功能和 Trait
 
@@ -92,7 +92,8 @@ pub fn jitter(seed: u64) -> u32 {
 | 类型与主要签名 | 标准接口 | 使用约束 |
 |---|---|---|
 | `Input::new(pin)`、`Input::with_pull(pin, Pull)`、`ExtiInput::new(pin, Pull)` | `InputPin`，EXTI 叠加 `embassy` 支持 `digital::Wait` | 电平等待读取初值、使能后复查。边沿以事件计数判断，取消或完成时注销。回调只计数并在临界区外唤醒 |
-| `ExtiInput::count_edges_for(trigger, ms).await` | `Result<u32, periph::Error>`，需 `embassy` | 窗口内持续武装，返回回调计数的回绕差，完成或取消时注销。计数受 HISR 合并与调度延迟影响 |
+| `ExtiInput::count_edges_for(trigger, ms).await` | `Result<u32, periph::Error>`，需 `embassy` | 武装前读基线，窗口内只注册一次。任务消费回调后重使能，按回绕差返回次数 |
+| `ExtiInput::count_edges_with_stats(trigger, ms).await` | `Result<gpio::EdgeStats, periph::Error>`，需 `embassy` | `edges` 为回调数，`rearms` 为成功重使能调用数，不含首次使能。截止时最后一次回调可计入且不再重使能 |
 | `Output::new(pin)`、`new_with(pin, initial_high: bool)`、`set_level(bool)` | `OutputPin`、`StatefulOutputPin` | 默认低。`is_set_high` 和 `toggle` 使用最近成功设置的驱动值，实际引脚采样用输入接口 |
 | `Flex::new(pin)`、`set_input(Pull)`、`set_output(bool)` | `InputPin`、`OutputPin`、`StatefulOutputPin` | 初始为输入。未切为输出时写入、驱动值未知时查询均返回 `INVALID_ARG`。切回输入会清除缓存 |
 | `delay::Delay`、`try_delay_ms(u32) -> Result<(), os::Error>` | `DelayNs` 的 `delay_ns/us/ms` | 仅在 IRQ 开启的任务上下文阻塞。零延时直接返回。正值按 5 ms 向上取整并多留一个 tick 补偿相位，按回绕差值检查。Trait 无错误返回，OS 错误会 panic。纳秒参数不代表纳秒精度 |
@@ -171,11 +172,15 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 - `Pm::autosleep_enable`、`Pm::sleep_lock`、自由函数和 `SleepLockGuard` 释放共用一把按需创建的 OS 任务互斥量。获取期间保护 create + set，释放期间保护 clear + delete。持票期间不占互斥量，可同时持多票。`SleepLock` 是兼容别名。需要检查失败时用 `guard.release()?`，否则 Drop 尽力释放。即使删除返回错误也不能重用句柄。
 - [推] 建议单一任务决定是否允许睡眠。准备阶段先禁睡、拿到首票再按需打开总闸，避免底座在 create 与 set 之间求值时看到空票。HAL 锁不能串行化外部直接调用 OSLO 的代码。仅凭释放成功不能断定进入 D2。
 
+[核] USB 活跃时，`PM VOTE` 的 baseline → locked → enabled → released → restored 实测节点数为 0 → 1 → 1 → 0 → 0，bit3 为 1 → 1 → 1 → 0 → 1，bit6 始终为 1。最终 `blockers=0x4a`、`autosleep=0`。此窗口未观察到 D2 返回。
+
 ### ADC 和 RTC
 
 [核] `Adc::read_mv` 和 `Adc::read_timed` 只接受 `Channel::Adc0`（脚 45）、`Adc1`（脚 44）。输入 0…VBAT_BB，掉电不得反灌。每次正常采样 14 次 PMIC 事务，可等锁和重传。`Sample` 含 `millivolts`、`os_ticks`（5 ms）和 `rtc_ticks`（#111 原始时基）。零系统 tick 表示没有跨过 5 ms 边界。底层可能吞掉总线错误。
 
 [核] `rtc::Instant::now()` 只读 #111，不持有日历令牌，无全局状态。`ticks()` 返回 u32 原值。`end.ticks_since(start)` 做回绕减法，`end.micros_since(start)` 用 u64 按 `Instant::HZ = 32_768` 向下取整。必须按时间先后传参，两个样本在同一次连续运行内相隔严格小于 2³² tick（标称 131,072 s）。[未] D2 或复位前后的连续性。见[时基证据与同窗标定](power_and_onchip_periph.md#72-本板观测结果与时基估算)。
+
+[核] 本板 ADC0 接地、ADC1 接标称 1.8 V 的 VDD_EXT，每通道两批各十次采样的合并均值分别为 0.0 和 1,828.55 mV。本批采样耗时约 1.74…1.86 ms。#111 在同一次启动内相对主机单调钟约 32,787.39 Hz。库继续按标称值换算，精密比较可直接取 `ticks_since` 在主机上按本板实测频率计算。电源未经独立标定，不能将偏差全部归给 ADC。
 
 [核] `Rtc::read` 校验日历及星期。设置入口从 `set` 改名为 `set_with_nvm_write`，可能改写 `PMIC_RTC_SETTING.nvm`，返回成功也不保证已持久化。原厂 APP 闹钟三处后端只返回零，因此 HAL 不提供闹钟和回调。`periph_demo` 只保留查询。
 
@@ -194,7 +199,7 @@ second.configure(Config::new(Clock::Fast, 16, 800, 0)?)?;
 second.stop()?;
 ```
 
-[核] `Config::new(clock, div, period, high)` 只接受 div 1…64、period 1…1024、high 0…period，非法值在硬件操作前返回 `Error::INVALID_ARG`。0% 和 100% 经 GPIO 输出常量，时钟引用数只统计实际波形。串行重配时先停旧输出，失败不会恢复旧波形。非末路只清本路功能时钟位，最后一路才允许原厂关闭组时钟。门控指纹失配报 `Error::UNSUPPORTED`。不得混用其他 PWM 所有者。实际波形连续性 [未]，对错误敏感的场景用 `stop` 并检查返回值。
+[核] `Config::new(clock, div, period, high)` 只接受 div 1…64、period 1…1024、high 0…period，非法值在硬件操作前返回 `Error::INVALID_ARG`。0% 和 100% 经 GPIO 输出常量，时钟引用数只统计实际波形。串行重配时先停旧输出，失败不会恢复旧波形。非末路只清本路功能时钟位，最后一路才允许原厂关闭组时钟。门控指纹失配报 `Error::UNSUPPORTED`。不得混用其他 PWM 所有者。对错误敏感的场景用 `stop` 并检查返回值。[核] 本板 PWM0 静态低、高及 16 Hz 双窗口通过。[未] 双路停启互扰、切换毛刺及仪器级频率和占空比精度。
 
 ### 多任务看门狗
 
@@ -202,10 +207,12 @@ second.stop()?;
 
 [核] 由应用确定窗口，留足调度和 OSLO 喂狗时间。每个周期末仅由监督任务调用一次 `finish_window()`。它原子地截取注册集和进度并清空当期打卡，全部到齐才调原厂 feed。重复打卡不累计。`NoTasks`、`Missing(mask)` 或 `Feed(error)` 会锁存，之后不再喂。用 `Heartbeat::mask` 关联缺席任务。**普通 Wdt 的 Drop 请求停止，监督器 Drop 保持狗运行**，维护时需显式 `stop`。无锁保证限于登记、打卡与位图交换。软件狗复位仍依赖 OSLO 正常调度及其内部互斥量。
 
+[核] 本板监督器两窗喂狗，第三窗 `Missing(2)` 停喂。11.706 s 后主机首次看到 USB 消失，21.298 s 后正常接口恢复，补验 `PING` 和 PM 通过。复位前后原因码同为 2/0，不能单独作为看门狗标志。见[投票与复位时间线](power_and_onchip_periph.md#73-单独安排的有副作用试验)。
+
 ## 如何验证
 
 ```powershell
-cargo fmt --check
+cargo fmt --all --check
 cargo check --workspace --offline --locked
 cargo clippy --workspace --offline --locked
 cargo test --workspace --offline --locked
@@ -217,20 +224,22 @@ cargo doc -p ec200a-hal --all-features --no-deps --offline --locked
 python -B tools/test_hal.py
 ```
 
-[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/hal_contracts.rs)，再要求 15 个反例分别触发指定的错误。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。主机用[外设模拟](../../tools/hal_host.rs) 执行 23 个测试，覆盖四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。另有 [TCP 与代理模拟](../../tools/proxy_host.rs)，覆盖两版同步和异步字节流以及 11 轮代理场景。
+[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/hal_contracts.rs)，再要求 15 个反例分别触发指定的错误。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。主机用[外设模拟](../../tools/hal_host.rs) 执行 26 个测试，覆盖四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [TCP 与代理模拟](../../tools/proxy_host.rs)，覆盖两版同步和异步字节流以及 11 轮代理场景。
 
 [核] 本机 Rust 1.97.1，按 feature 依赖闭包去重后的 **300 组配置** 均通过 HAL Clippy 与 Rustdoc 的 `-D warnings`。组合是 5 种外设状态（关、periph、eh02、pwm、eh02+pwm）× 3 种网络状态（关、net、tls）× 2 种 embassy × 2 种 eio06 × 5 种随机数状态（关、rng、两个旧版本各自单开、两者同时开）。全开配置另通过 ARM release 构建。整个工作区常规 Clippy 仍报告运行时、应用和主机链接器的既有警告。
 
-[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。第三阶段 `periph_demo` 扩展诊断并启用 `rng`，其余四个镜像的 SHA-256 与 `28d69fe` 完全相同。环回版五套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。
+[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。以 `16c8915` 为基线，`b8a3e58` 仅 `periph_demo` 增加双窗口诊断，其他四个 `app.bin` 的 SHA-256 均未变化。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。
 
-| 应用 | 基线 `28d69fe` | 第三阶段至 `d3bc687` | 环回版 | 相对 `d3bc687` | 镜像检查通过数 |
-|---|---:|---:|---:|---:|---:|
-| bringup | 1,507 | 1,507 | 1,507 | 0 | 33 |
-| embassy_demo | 6,847 | 6,847 | 6,847 | 0 | 42 |
-| os_demo | 3,830 | 3,830 | 3,830 | 0 | 36 |
-| net_demo | 54,267 | 54,267 | 54,267 | 0 | 45 |
-| periph_demo | 19,100 | 20,787 | 29,183 | +8,396 | 41 |
+| 应用 | `16c8915` (B) | `b8a3e58` (B) | 增量 (B) | 镜像检查通过数 |
+|---|---:|---:|---:|---:|
+| bringup | 1,507 | 1,507 | 0 | 33 |
+| embassy_demo | 6,847 | 6,847 | 0 | 42 |
+| os_demo | 3,830 | 3,830 | 0 | 36 |
+| net_demo | 54,267 | 54,267 | 0 | 45 |
+| periph_demo | 29,183 | 29,773 | +590 | 41 |
 
-[核] 环回版仅 `periph_demo` 额外启用 `pwm`、`eio06`。前四个 `app.bin` 与 `d3bc687` 的 SHA-256 逐一相同。[镜像检查](../../tools/check_image.py) 的 P8 从启动、心跳、同伴任务及命令接收路径检查直接调用和尾跳，分别跟踪显式投票、PWM、WDT 入口及取消清理，拒绝链接 RTC 写入入口。P13 核对 ADC 时钟调用顺序、日历和 #111、两次任务登记及命令标志。串口命令的实际分行和确认有效期由主机测试校验，静态调用图不能覆盖任意间接调用。
+[核] [镜像检查](../../tools/check_image.py) 的 P8 从启动、心跳、同伴任务及命令接收路径检查直接调用和尾跳，分别跟踪显式投票、PWM、WDT 入口及取消清理，拒绝链接 RTC 写入入口。P13 核对 ADC 时钟调用顺序、日历和 #111、两次任务登记及命令标志。串口命令的实际分行和确认有效期由主机测试校验，静态调用图不能覆盖任意间接调用。
 
-[未] 环回版尚未上板。接线前核对 [1.8 V 引脚与上拉](pinout_periph.md#55-汇总接线表)。总线验收应另测 SPI 分片间 CS、I²C 重复 START 和末尾 STOP。串口需复核负载下的短写与 RX 取消，网络需复核 LAN 和代理收尾时的源端口与 FIN。主机模拟无法测量这些物理时序。
+[核] [EVB 环回接线及实测](pinout_periph.md#55-汇总接线表)覆盖 GPIO28 → GPIO29、高低电平、取消后再等待和 PWM0 的独立轮询及双沿计数。每次边沿等待均重新使能，GPIO27 用普通 IRQ，其余脚用 Wakeup。计数窗口内 HISR 只递增计数并唤醒，任务调用使能函数。屏蔽期间仍会漏沿，不适合高频精密计数。UART1 两版同步和异步 Trait、先丢弃 TX 后读完 RX 及重开均通过。SPI0 不等长、原地交换、首次 Pending 后超时取消、`flush` 和再传输均通过。
+
+[未] 总线验收应另测 SPI 分片间 CS、I²C 重复 START 和末尾 STOP。串口需复核负载下的短写与 RX 取消，网络需复核 LAN 和代理收尾时的源端口与 FIN。主机模拟无法测量这些物理时序。
