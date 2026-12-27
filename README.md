@@ -67,6 +67,7 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 > **全包下载有擦写风险。** 去掉 `--dry-run` 将启动真实下载流程，`--app` 仅选择固件包。引导区、FS_U、FS_B、WIFI 和 CALW 都可能被改写。先阅读[刷机条件与实测](docs/tooling/dev_debug_toolchain.md) §1.3–1.4，确认备份、独立恢复途径、供电和唯一目标设备。`--probe-console` 也会启动真实引擎。
 
 - **下载**使用仓库内的 SWDConsole 和 Windows ConPTY（Windows 10 1809 起或 Windows 11）。`--repl-port COMx` 指定 REPL 口，`--ping` 在重枚举后最多探测 30 秒，`bringup` 不支持。存活探测失败时先看串口日志，不要自动重刷。
+- **监控**用 `& $cli monitor --timestamps --reconnect` 自动选择唯一 REPL。可加 `--port COM19 --baud 115200` 指定端口和速率，`--log <路径>` 追加接收日志。回车发送一行，Ctrl+C 退出。真实下载可加 `--monitor` 在成功后直接接管串口。
 - **接收**用 `ramdump` 等待已进入原厂 Dump 模式的 `2C7C:6000` 设备。它会发送协议控制字节，不负责触发断言。实机准备与恢复流程见[工具链 §4.3.4](docs/tooling/dev_debug_toolchain.md)。
 - **回放**用 `gdb` 读取私有 Dump 或黑匣子文本。提供配对 ELF 后自动启动 PATH 中的 `arm-none-eabi-gdb`，无需连接模组。将下面的目录和 ELF 换成自己的配对文件。
 

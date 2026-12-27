@@ -142,7 +142,7 @@ fn probe_is_separate_from_download_and_dry_run() {
         "3",
     ];
     assert!(crate::Cli::try_parse_from(args).is_ok());
-    for flag in ["--skip-boot", "--ping", "--dry-run", "--build"] {
+    for flag in ["--skip-boot", "--ping", "--dry-run", "--build", "--monitor"] {
         assert!(crate::Cli::try_parse_from(args.into_iter().chain([flag])).is_err());
     }
     assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--repl-port", "COM19"])).is_err());
@@ -174,7 +174,11 @@ impl Write for Repl {
 }
 fn probe(repl: &mut Repl) -> Result<u32> {
     let mut ticks = (0..=300).map(|t| Duration::from_millis(t * 100));
-    ping_repl(repl, || ticks.next().expect("exceeded 30 s"))
+    ping_repl(
+        repl,
+        || ticks.next().expect("exceeded 30 s"),
+        &mut Vec::new(),
+    )
 }
 #[test]
 fn ping_waits_for_app_and_stops_on_complete_reply() {
@@ -192,6 +196,17 @@ fn ping_waits_for_app_and_stops_on_complete_reply() {
     periph.rx.push_back(Ok(b"PING: PONG\r\n"));
     assert_eq!(probe(&mut periph).unwrap(), 1);
     assert_eq!(periph.tx, b"PING\r\n");
+}
+#[test]
+fn monitor_gets_bytes_after_pong_without_reopening_port() {
+    let mut repl = Repl::default();
+    repl.rx.push_back(Ok(b"PING: PONG\r\nnext prompt> "));
+    let mut pending = Vec::new();
+    assert_eq!(
+        ping_repl(&mut repl, || Duration::ZERO, &mut pending).unwrap(),
+        1
+    );
+    assert_eq!(pending, b"next prompt> ");
 }
 #[test]
 fn ping_timeout_keeps_only_escaped_rx_tail() {

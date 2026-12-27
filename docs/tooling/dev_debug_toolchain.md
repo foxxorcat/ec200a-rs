@@ -18,7 +18,7 @@
 
 ### Windows 主机工具 ec200a-cli
 
-[核] [独立 Cargo 包](../../tools/ec200a-cli/) 提供 `flash`、`ramdump` 和 `gdb` 三个子命令。`workspace.exclude` 隔离固件的八个包，根工作区继续使用 `armv7r-none-eabi`。主机包自带锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从仓库根执行时需显式传 `--target host-tuple`，因为 Cargo 按当前目录向上查找配置。主机测试和缓存只进已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。
+[核] [独立 Cargo 包](../../tools/ec200a-cli/) 提供 `flash`、`monitor`、`ramdump` 和 `gdb` 子命令。`workspace.exclude` 隔离固件的八个包，根工作区继续使用 `armv7r-none-eabi`。主机包自带锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从仓库根执行时需显式传 `--target host-tuple`，因为 Cargo 按当前目录向上查找配置。主机测试和缓存只进已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。
 
 [核] Windows 主机使用 Rust/Cargo 1.97.1 和 `x86_64-pc-windows-gnu`。以下版本取自[独立锁文件](../../tools/ec200a-cli/Cargo.lock)，在本机用已有的 crates.io 缓存和 `--offline --locked` 构建。`flash --build` 沿用固件的 PowerShell、Python 与 LLVM 工具链。实际下载调用仓库 SWDConsole，交互回放调用 GNU ARM GDB。
 
@@ -45,8 +45,13 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 | 子命令 | [核] 实现范围 | 验收依据 |
 |---|---|---|
 | [flash](../../tools/ec200a-cli/src/flash.rs) | [计划解析](../../tools/ec200a-cli/src/flash/plan.rs) 核对原厂文件、APP 填充、13 项校验字与擦除区。隔离运行 SWDConsole | §1.3–1.4，下载与应用存活分别判定 |
+| [monitor](../../tools/ec200a-cli/src/monitor.rs) | 串口双向收发、接收时间戳和日志、重连与 Dump 提示 | [核] 模拟串口和文件测试。[未] 实机重连、Ctrl+C 与刷后交接 |
 | [ramdump](../../tools/ec200a-cli/src/ymodem.rs) | 单个 `2C7C:6000`，单 C 握手、CRC16、重复帧和特殊长度，空终帧 ACK 后回读文件并写 `manifest.json` | §4.3.4，Windows 实机接收与自动复位 |
 | [gdb](../../tools/ec200a-cli/src/gdb.rs) | [只读 RSP](../../tools/ec200a-cli/src/rsp.rs)、[EE/ThreadX](../../tools/ec200a-cli/src/dump.rs) 与 [CFI](../../tools/ec200a-cli/src/cfi.rs) | §3.5.2，两份实机样本的离线回放 |
+
+**交互监控。** 在线执行 `& $cli monitor --timestamps --log tools/scratch/repl.log --reconnect` 前先创建日志父目录。默认唯一 `2C7C:6005` 的 `MI_20`，115200、8N1、无流控。自动重连绑定最初的 USB 父实例，允许 COM 号变化。`--port COM19` 固定使用指定 COM 号，须自行核实接口，`--baud` 可改速率。遇到 `2C7C:6000` 暂停连接，提示用 `ec200a-cli ramdump --out <新目录>` 接收，不向 Dump 口写数据。
+
+RX 实时输出，CR、LF、CRLF 统一显示为换行，时间戳为 UTC 时分秒和毫秒。日志追加相同的 RX 文本，连接状态发往 stderr。输入按行发送，行尾统一为 CRLF。断线期间丢弃输入，不跨连接重放。Ctrl+C 退出并释放串口。`flash --monitor` 在下载成功且可选的 `--ping` 通过后沿用重枚举的 REPL 句柄。`--dry-run` 始终在设备操作前退出。
 
 **下载边界。** `flash --app <name> --dry-run` 只做离线预检。临时目录优先用系统 TEMP。本机创建目录返回 Win32 错误 5 时自动回退到 `tools/scratch/fw-*/`，五包预检和实刷均已清理暂存目录。创建 TEMP 失败与 §1.4.2 的厂商探针报错发生在不同步骤。
 
@@ -147,7 +152,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 ### 1.4 真机下载与刷后对照
 
-**[核] ConPTY 隔离时序。** `f28b225` 用匿名管道时，厂商提示集中在退出时到达，15 秒门槛阻止了 BOOT。`eed247b` 在 Win10 用伪控制台并显式设置 `STARTF_USESTDHANDLES`，本机替身确认子进程输出未重定向。2026-12-27 16:21（UTC+8）确认无下载或 Dump 设备后执行一次 `flash --app net_demo --probe-console --timeout 3`。此模式仅用内置引擎，不开串口，禁止与 `--build`、`--dry-run`、`--skip-boot`、`--repl-port`、`--ping` 和外部引擎合用。它会真实启动 `-f <BLF> -n 1 -t 3`，**全程不得接入下载目标**。
+**[核] ConPTY 隔离时序。** `f28b225` 用匿名管道时，厂商提示集中在退出时到达，15 秒门槛阻止了 BOOT。`eed247b` 在 Win10 用伪控制台并显式设置 `STARTF_USESTDHANDLES`，本机替身确认子进程输出未重定向。2026-12-27 16:21（UTC+8）确认无下载或 Dump 设备后执行一次 `flash --app net_demo --probe-console --timeout 3`。此模式仅用内置引擎，不开串口，禁止与 `--build`、`--dry-run`、`--skip-boot`、`--repl-port`、`--ping`、`--monitor` 和外部引擎合用。它会真实启动 `-f <BLF> -n 1 -t 3`，**全程不得接入下载目标**。
 
 [核] `+196 ms` 完成准备，`+1204 ms` 按序收到两个标志，`+5292 ms` 才出现超时，`+5331 ms` 读到 EOF 并回收线程。厂商退出 0，`completed=false`，CLI 拒绝成功并退出 1。隔离目录自动删除，USB 始终为正常模式。两条提示比超时早 4.088 秒到达。
 

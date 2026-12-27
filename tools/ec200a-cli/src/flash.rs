@@ -55,7 +55,7 @@ pub struct Options {
     pub(crate) dry_run: bool,
     /// Timing probe only. Runs bundled SWDConsole -t 3 with no serial access.
     /// Disconnect all download targets. Expected result is an unconfirmed download.
-    #[arg(long, conflicts_with_all = ["dry_run", "skip_boot", "repl_port", "ping", "swd_console", "build"], requires = "timeout")]
+    #[arg(long, conflicts_with_all = ["dry_run", "skip_boot", "repl_port", "ping", "swd_console", "build", "monitor"], requires = "timeout")]
     probe_console: bool,
     /// Require this MI_20 REPL port on the single detected device.
     #[arg(long, conflicts_with = "skip_boot", value_parser = windows::parse_port, value_name = "COMx")]
@@ -72,6 +72,9 @@ pub struct Options {
     /// Probe REPL once per second for up to 30 s after re-enumeration (except bringup).
     #[arg(long)]
     ping: bool,
+    /// Keep the re-enumerated REPL open as an interactive terminal after success.
+    #[arg(long)]
+    monitor: bool,
 }
 
 fn cleanup(stage: tempfile::TempDir) -> Result<()> {
@@ -158,7 +161,7 @@ pub fn run(a: Options) -> Result<()> {
     }
     println!("Flash staging directory removed");
     result?;
-    wait_repl(a.ping).context("checking REPL after download")
+    wait_repl(a.ping, a.monitor).context("checking REPL after download")
 }
 
 #[derive(Default)]
@@ -174,10 +177,7 @@ impl Inventory {
         for d in devs {
             let id = d.id.to_ascii_uppercase();
             let name = d.name.to_ascii_uppercase();
-            let key = id
-                .strip_prefix("USB\\VID_")
-                .and_then(|s| s.split_once('\\'))
-                .map_or("", |(k, _)| k);
+            let key = d.usb_key();
             if key == "2C7C&PID_6005" {
                 inv.parents.push(id.clone())
             }
@@ -402,7 +402,7 @@ fn download(exe: &Path, blf: &Path, stage: &Path, timeout: u32, options: &Option
     );
     Ok(())
 }
-fn wait_repl(ping: bool) -> Result<()> {
+fn wait_repl(ping: bool, monitor: bool) -> Result<()> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(60) {
         thread::sleep(Duration::from_millis(750));
@@ -417,18 +417,24 @@ fn wait_repl(ping: bool) -> Result<()> {
         );
         if let Ok(port) = inv.target(false, None) {
             println!("REPL enumerated: {port}");
-            if !ping {
+            if !ping && !monitor {
                 return Ok(());
             }
-            let mut f = windows::serial(port, 100, false).context("opening REPL for PING")?;
-            f.clear(ClearBuffer::Input)
-                .context("clearing REPL input before PING")?;
-            let start = Instant::now();
-            let attempts = ping_repl(&mut f, || start.elapsed())?;
-            println!(
-                "PING PASS attempts={attempts} elapsed={} ms",
-                start.elapsed().as_millis()
-            );
+            let mut f = windows::serial(port, 100, false).context("opening REPL after download")?;
+            let mut pending = Vec::new();
+            if ping {
+                f.clear(ClearBuffer::Input)
+                    .context("clearing REPL input before PING")?;
+                let start = Instant::now();
+                let attempts = ping_repl(&mut f, || start.elapsed(), &mut pending)?;
+                println!(
+                    "PING PASS attempts={attempts} elapsed={} ms",
+                    start.elapsed().as_millis()
+                );
+            }
+            if monitor {
+                return crate::monitor::take_over(port, f, &pending);
+            }
             return Ok(());
         }
     }
@@ -440,6 +446,7 @@ fn wait_repl(ping: bool) -> Result<()> {
 fn ping_repl(
     port: &mut (impl io::Read + Write),
     mut elapsed: impl FnMut() -> Duration,
+    pending: &mut Vec<u8>,
 ) -> Result<u32> {
     const LIMIT: Duration = Duration::from_secs(30);
     const TAIL: usize = 512;
@@ -465,10 +472,16 @@ fn ping_repl(
             next = now + Duration::from_secs(1);
         }
         let n = windows::read_serial(port, &mut buf).context("reading PONG from REPL")?;
-        for &byte in &buf[..n] {
+        for (index, &byte) in buf[..n].iter().enumerate() {
             if matches!(byte, b'\r' | b'\n') {
                 // All four REPL apps terminate their replies. periph_demo prefixes the tag.
                 if matches!(line.as_slice(), b"PONG" | b"PING: PONG") {
+                    let rest = &buf[index + 1..n];
+                    pending.extend_from_slice(if byte == b'\r' {
+                        rest.strip_prefix(b"\n").unwrap_or(rest)
+                    } else {
+                        rest
+                    });
                     return Ok(attempts);
                 }
                 line.clear();

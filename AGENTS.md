@@ -115,7 +115,7 @@ tools/test_hal.py           ARM Trait 约束与借用反例、主机外设测试
 tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI/防呆/heap/LZMA + 按 --app 专属断言）
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
-tools/ec200a-cli/           Windows 独立主机包，flash / ramdump / gdb，独立依赖和锁文件
+tools/ec200a-cli/           Windows 独立主机包，flash / monitor / ramdump / gdb，独立依赖和锁文件
 tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/tooling/dev_debug_toolchain.md
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       README.md 总索引，hal/ 接口与选脚、abi/ 底座与导出、net/ 网络、tooling/ 主机工具链
@@ -143,7 +143,7 @@ dist/<App>/                 构建产物（gitignore）
 
 * **主机 CLI** 在 `tools/ec200a-cli/` 内使用独立的 `Cargo.toml`、`Cargo.lock` 和 `.cargo/config.toml`。
   保持根 `workspace.exclude`，固件依赖图和目标与主机工具隔离。主机通用能力使用成熟 crate，
-  依赖变动一起提交主机锁文件。`windows-sys` 仅用于设备、进程检查和 ConPTY 子进程，串口使用 `serialport`。
+  依赖变动一起提交主机锁文件。`windows-sys` 仅用于设备、进程检查、监控 Ctrl+C 和 ConPTY 子进程，串口使用 `serialport`。
   在该目录中，若缺少缓存，先在联网环境执行 `cargo fetch --target host-tuple --locked`。从仓库根运行
   主机 Cargo 构建和测试时显式传 `--manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple`。
   先准备五套 dist 和 GNU ARM GDB/readelf。在主机包目录运行 `cargo fmt --check`、

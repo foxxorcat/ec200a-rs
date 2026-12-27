@@ -61,7 +61,7 @@ fn five_dry_runs() {
         "net_demo",
         "periph_demo",
     ] {
-        let output = run(cli().args(["flash", "--app", app, "--dry-run"]));
+        let output = run(cli().args(["flash", "--app", app, "--dry-run", "--monitor"]));
         markers(
             &output,
             &[

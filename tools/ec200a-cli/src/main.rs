@@ -14,6 +14,7 @@ mod common;
 mod dump;
 mod flash;
 mod gdb;
+mod monitor;
 mod rsp;
 #[cfg(test)]
 mod tests;
@@ -25,6 +26,8 @@ mod ymodem;
 enum Cli {
     /// FULL vendor flash (boot, FS and calibration at risk). Use --dry-run for offline checks.
     Flash(flash::Options),
+    /// Interactive serial terminal. Auto-select the unique 2C7C:6005 MI_20 REPL.
+    Monitor(monitor::Options),
     /// Receive an existing 2C7C:6000 Dump session without triggering a reset.
     Ramdump(ymodem::Options),
     /// Serve a read-only offline snapshot or launch arm-none-eabi-gdb with --elf.
@@ -50,6 +53,7 @@ fn normalize(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
 fn main() -> Result<()> {
     match Cli::parse_from(normalize(env::args_os().collect())) {
         Cli::Flash(a) => flash::run(a).context("flash"),
+        Cli::Monitor(a) => monitor::run(a).context("monitor"),
         Cli::Ramdump(a) => ymodem::run(a).context("ramdump"),
         Cli::Gdb(a) => gdb::run(a).context("GDB replay"),
     }

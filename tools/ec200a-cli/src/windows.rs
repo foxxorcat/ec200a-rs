@@ -56,6 +56,13 @@ pub struct Device {
     pub name: String,
 }
 impl Device {
+    // SetupAPI returns uppercase instance IDs here. Match the complete USB key.
+    pub fn usb_key(&self) -> &str {
+        self.id
+            .strip_prefix("USB\\VID_")
+            .and_then(|s| s.split_once('\\'))
+            .map_or("", |(k, _)| k)
+    }
     pub fn port(&self) -> Option<&str> {
         let (_, s) = self.name.strip_suffix(')')?.rsplit_once('(')?;
         valid_port(s).then_some(s)
@@ -175,10 +182,13 @@ pub fn parse_port(name: &str) -> Result<String> {
 }
 
 pub fn serial(port: &str, ms: u32, dump: bool) -> Result<COMPort> {
+    serial_at(port, 115200, ms, dump)
+}
+pub fn serial_at(port: &str, baud: u32, ms: u32, dump: bool) -> Result<COMPort> {
     ensure!(valid_port(port), "invalid COM port");
     // Exclusive Windows open, 8N1 with no flow control. Match pyserial line
     // levels on the Dump port only. Explicitly check both line operations.
-    let mut com = serialport::new(port, 115200)
+    let mut com = serialport::new(port, baud)
         .timeout(Duration::from_millis(ms.into()))
         .open_native()
         .with_context(|| format!("opening {port}"))?;
