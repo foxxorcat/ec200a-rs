@@ -119,11 +119,14 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 
 [HAL 接口与迁移说明](docs/hal_api.md) 列出各类型的 Trait、错误和生命周期。`periph` 可直接接入 `embedded-hal` 1.0 的 GPIO、`DelayNs`、`SpiBus<u8>` 和 7 位 `I2c` 驱动。UART、USB `Port3` 与 TCP 使用 `embedded-io` 0.7，叠加 `embassy` 可用异步接口。应用可直接导入 `ec200a_hal` 重导出的 Trait，示例见 [泛型驱动约束](tools/hal_contracts.rs)。
 
+- [兼容旧版驱动](docs/hal_api.md#同一实例接入两版驱动)时，`eh02` 增加 0.2 GPIO、延时和阻塞 SPI / I²C，`eio06` 给已启用的串口和 TCP 增加同步或异步 0.6 接口。新旧版本可使用同一实例。不提供 `nb` 串口读写或 SPI `FullDuplex`。
+- [`rng`](docs/hal_api.md#rng-与熵源) 提供显式播种的 PCG32 和 `rand_core` 0.10。`rand-core-06` 和 `rand-core-09` 可同时启用。**仅用于退避、抖动和测试**。未证实硬件熵源，不实现 `CryptoRng`。
+
 同步和异步 `accept(&mut self)` 返回的流独占借用监听器。**先关闭子连接，再接入下一条或关闭监听器**。编译器会拒绝提前释放父监听器，避免 BETA0905 清零子连接的本地端口。用法见 [LAN 监听](apps/net_demo/src/lan.rs) 与 [TCP 转发](apps/net_demo/src/proxy.rs)。
 
 三个底层 crate 均不依赖 Rust `alloc`，只有 `embassy_demo` 安装应用层分配器。OSLO 自行管理 lwIP 和 mbedTLS 的内存。APP 装载地址为 `0x07330000`，RAM 上限为 `0x07470000`。修改底层实现前阅读 [AGENTS.md](AGENTS.md)，特别注意 IRQ1 检查和临界区外唤醒规则。
 
-裸机目标没有 `libtest`。`tools/test_hal.py` 编译 ARM 泛型与借用反例，并在主机运行外设、TCP 和代理测试。固件还需检查五个应用的构建报告。主机 CLI 集成测试需要五套 `dist/` 产物以及 PATH 中的 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。常规测试不需要连接硬件。
+裸机目标没有 `libtest`。`tools/test_hal.py` 编译 ARM 多版本泛型约束和误用反例，并在主机运行 RNG、外设、TCP 和代理测试。固件还需检查五个应用的构建报告。主机 CLI 集成测试需要五套 `dist/` 产物以及 PATH 中的 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。常规测试不需要连接硬件。
 
 ```powershell
 cargo check --workspace --offline --locked

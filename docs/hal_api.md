@@ -4,7 +4,7 @@
 
 ## 选择功能和 Trait
 
-[核] [HAL 清单](../crates/ec200a-hal/Cargo.toml) 默认关闭全部 feature，默认只依赖 `ec200a-sys`。本地缓存已有根 [Cargo.lock](../Cargo.lock) 锁定的版本。无须改锁、联网、添加分配器或新执行器。HAL 保持 `no_std`，固定缓冲和泛型静态分派。ThreadX、lwIP 与 TLS 在 OSLO 内部管理各自的资源。
+[核] [HAL 清单](../crates/ec200a-hal/Cargo.toml) 默认关闭全部 feature，默认只依赖 `ec200a-sys`。本轮完全使用本机缓存更新根 [Cargo.lock](../Cargo.lock)，未启用 `std`、`alloc` 或额外执行器。HAL 保持 `no_std`，固定缓冲和泛型静态分派。ThreadX、lwIP 与 TLS 在 OSLO 内部管理各自的资源。
 
 | feature | 可用模块 | 从 `ec200a_hal` 导入的 Trait crate |
 |---|---|---|
@@ -14,10 +14,37 @@
 | `periph + embassy` | EXTI 等待、异步总线和串口 | 另有 `embedded_hal_async` 1.0.0、`embedded_io_async` 0.7.0 |
 | `net + embassy` | `net::async_io` 的 TCP、UDP 和 reactor | 另有 `embedded_io_async` 0.7.0，保留 `net::embedded_io_async` |
 | `tls` | 自动启用 `net`，提供 TLS 1.2 客户端，叠加 `embassy` 可异步收发 | 复用对应的流 Trait |
+| `eh02` | 开启 `periph`，附加 GPIO、延时、阻塞 SPI 和 I²C | `embedded_hal_02` 0.2.7，启用 `unproven` 以使用 `digital::v2` |
+| `eio06` | 给已启用的 UART、Port3 和 TCP 增加 0.6 Trait。异步实现需 `embassy` | `embedded_io_06`、`embedded_io_async_06` 均为 0.6.1 |
 | `rng` | `rng::Rng` 和 `rand_pcg` 0.10.3 的 PCG32 | `rand_core` 0.10.1 |
 | `rand-core-06`、`rand-core-09` | 各自开启 `rng`，三个版本可叠加 | `rand_core_06` 0.6.4、`rand_core_09` 0.9.5 |
 
-直接使用重导出可以避免泛型约束来自另一版 Trait。只依赖 `embedded-io` 0.6 的第三方驱动需要适配到 0.7。异步应用还需安装 [运行时](boot_abi.md) 时间驱动，参见 [periph_demo](../apps/periph_demo/Cargo.toml)。
+兼容 feature 默认关闭，开启后保留 1.0 / 0.7。直接使用重导出可以避免泛型约束来自另一版 Trait。异步应用还需安装 [运行时](boot_abi.md) 时间驱动，参见 [periph_demo](../apps/periph_demo/Cargo.toml)。
+
+### 同一实例接入两版驱动
+
+[核] 开启 `eh02` 后，已有类型直接实现以下 [0.2 Trait](../crates/ec200a-hal/src/compat02.rs)，无须再领令牌。旧版和新版同时导入时，`delay_us`、`write` 等同名方法可能产生 `E0034`。按模块起别名并用 Trait 限定调用即可。
+
+| 驱动 | 0.2 接口 | 与 1.0 共用的行为 |
+|---|---|---|
+| `Input`、`ExtiInput`、`Flex` | `digital::v2::InputPin` | 读取实际电平 |
+| `Output`、`Flex` | `OutputPin`、`StatefulOutputPin`、`ToggleableOutputPin` | 共用成功写入的驱动值。未知状态不能翻转 |
+| `Delay` | `DelayMs`、`DelayUs`，支持 `u8/u16/u32` | 委托 `DelayNs`，保留 tick 向上取整 |
+| `Spi<Blocking>` | `Transfer<u8>`、`Write<u8>` | 原位传输复用 32 B 分片，返回传入的切片 |
+| `I2c0<Blocking>` | `Read`、`Write`、`WriteRead` | 进入 FFI 前拒绝非法 7 位地址和空阶段，防止空写下溢 |
+
+```rust
+use ec200a_hal::{delay::Delay, embedded_hal::delay::DelayNs, embedded_hal_02::blocking::delay as old};
+
+pub fn settle(delay: &mut Delay) {
+    old::DelayUs::delay_us(delay, 500u16);
+    DelayNs::delay_ms(delay, 5);
+}
+```
+
+[核] `eio06` 只引入兼容 Trait。与 `periph` 或 `eh02` 共用时，`Uart` 双向、`UartRx` 只读、`UartTx` 只写、`Port3` 双向。与 `net` 共用时覆盖 `TcpStream`。叠加 `embassy` 会为异步 UART、Port3 和 `AsyncTcpStream` 增加对应异步实现。[0.6 适配](../crates/ec200a-hal/src/io06.rs) 委托给 0.7，沿用同一错误值、短读写、EOF、等待和 `flush` 行为。`ErrorKind` 在版本间按已知种类映射，未知种类保留 `Other`。`eio06` 单独开启不会引入外设或网络栈。
+
+[核] **不提供 `nb` 读写。** `embedded-hal` 0.2.7 自身依赖 `nb` 0.1.3 → 1.1.0，HAL 无直接依赖、重导出或单独的 `embedded-hal-nb` feature。UART 和 Port3 只提供现有固有接口和字节流 Trait。[串口写入口](usb_port3.md) 可能永久等待内部信号量，HAL 不增设发送任务或队列。OSLO SPI 全双工传输是同步整笔调用，没有可独立轮询的单字发送和接收接口，故不实现 `FullDuplex<u8>`。
 
 ## RNG 与熵源
 
@@ -26,9 +53,23 @@
 - `Rng::seed_from_u64(seed)` 或 `Rng::from_seed([u8; 16])` 可复现。`Rng::from_ticks(stream)` 只在构造时调用一次 OS 的 5 ms 系统计数，流编号取低 63 位。交接完成后在任务中使用，重启或计数回绕都可能重复。
 - `next_u32`、`next_u64`、`fill_bytes(&mut [u8])` 和 `try_fill_bytes` 只需独占 `&mut self`，不调 FFI，不关 IRQ，不依赖调度或锁。最后一项的固有方法返回 `Result<(), Infallible>`。各版 `SeedableRng` 和 0.6/0.9 `RngCore`、0.10 `TryRng` / `Rng` 共享同一实例和序列。多任务各持自己的实例或由调用者同步。
 
+开启 `rng` 后即可显式选定种子。下例展示如何给 0.10 泛型驱动提供非安全用途的抖动数据。
+
+```rust
+use ec200a_hal::{rand_core, rng::Rng};
+
+pub fn jitter(seed: u64) -> u32 {
+    fn sample(rng: &mut impl rand_core::Rng) -> u32 {
+        rng.next_u32() & 31
+    }
+    let mut rng = Rng::seed_from_u64(seed);
+    sample(&mut rng)
+}
+```
+
 ### BETA0905 熵源核查
 
-[核] 在 p4 的 IDA 副本对照 Thumb 原始指令，以 [导出表](oslo_exports.csv) 和 [名称散列脚本](../tools/ida/export_oslo_exports.py) 复核。475 项中未命中 `rand`、`ql_rand`、`os_random`、`mbedtls_hardware_poll` 等 114 个候选拼写，两个内部采集回调也没有按地址直接导出。可定位的 mbedTLS 偶入口包括 #349 `ctr_drbg_init` `0x06AC238C`、#352 `entropy_init` `0x06AC27B2`、#355 `ctr_drbg_seed` `0x06AC266C`、#378 `entropy_func` `0x06AC290E`、#379 `ctr_drbg_random` `0x06AC2772`。[TLS](tls_abi.md) 在 `0x06AB0518..052C` 用 `entropy_func` 播种 CTR_DRBG，再绑定 `ctr_drbg_random`。本轮保留 TLS 原路径。
+[核] 在 p4 的 IDA 副本对照 Thumb 原始指令，以 [导出表](oslo_exports.csv) 和 [名称散列脚本](../tools/ida/export_oslo_exports.py) 复核。474 个静态项和 1 个预置项中未命中 `rand`、`ql_rand`、`os_random`、`mbedtls_hardware_poll` 等 114 个候选拼写，两个内部采集回调也没有按地址直接导出。可定位的 mbedTLS 偶入口包括 #349 `ctr_drbg_init` `0x06AC238C`、#352 `entropy_init` `0x06AC27B2`、#355 `ctr_drbg_seed` `0x06AC266C`、#378 `entropy_func` `0x06AC290E`、#379 `ctr_drbg_random` `0x06AC2772`。[TLS](tls_abi.md) 在 `0x06AB0518..052C` 用 `entropy_func` 播种 CTR_DRBG，再绑定 `ctr_drbg_random`。本轮保留 TLS 原路径。
 
 [核] 初始化反编译受 `noreturn` 误标影响。原始 `0x06AC27DE/27EE` 两次调用 `0x06AC2780`，源描述符每项 20 B。`0x06AC2888` 用 128 B 暂存采集，`entropy_func` 单次输出至多 64 B。
 
@@ -57,7 +98,7 @@
 | `Spi<'d, M>::new_blocking/new_async(bus, clk_pin, mosi, miso, cs, mode, clk)` | 同步和异步 `SpiBus<u8>` | `mode: u8` 为 0…3，`clk: u8` 为 0…6 的索引，传 OSLO 时加 7。`port()`、`init_rc()` 是诊断值。独占硬件 CS，未提供 `SpiDevice` |
 | `I2c0<'d, M>::new_blocking/new_async(bus, sda, I2cMode)` | 同步和异步 `I2c<SevenBitAddress>` | SCL 专用，SDA 占 GPIO35。7 位地址原样传入。同步 `probe` 会实际读一个字节，可能改变从机状态 |
 
-[核] SPI 同步 `transfer_bytes` 和 Trait 的 `transfer` 支持收发长度不同。已完成的传输没有待排空缓冲。取消异步等待不会中止已经开始的 OSLO 调用，重配引脚前执行 `flush().await`，它会等待共享 worker 退出已取消的作业。worker 只持有静态数据，成功才向仍存活的 future 回拷结果。SPI 和 I²C 共用一个作业槽，另有一个等待者位置，更多提交者要在应用层串行化。
+[核] SPI 同步 `transfer_bytes` 和 1.0 `SpiBus::transfer` 支持收发长度不同。已完成的传输没有待排空缓冲。取消异步等待不会中止已经开始的 OSLO 调用，重配引脚前执行 `flush().await`，它会等待共享 worker 退出已取消的作业。worker 只持有静态数据，成功才向仍存活的 future 回拷结果。SPI 和 I²C 共用一个作业槽，另有一个等待者位置，更多提交者要在应用层串行化。
 
 [核] I²C 支持单读、单写、`write_read` 和同向连续分段。合法地址的 `transaction(addr, &mut [])` 为空操作。空读写阶段、越界地址、超限缓冲均返回 `INVALID_ARG (-22)`。多段合并与异步 worker 每个方向最多 256 B，简单同步调用直接传用户切片。读后再写需要 OSLO 不支持的方向转换，整笔操作在触碰总线前返回 `UNSUPPORTED (-95)`。`-308` 对应 `i2c::ErrorKind::Bus`，不能据此认定地址 NACK。详见[总线 ABI 与接线](pinout_periph.md)。
 
@@ -124,20 +165,26 @@ cargo fmt --check
 cargo check --workspace --offline --locked
 cargo clippy --workspace --offline --locked
 cargo test --workspace --offline --locked
-cargo clippy -p ec200a-hal --all-features --no-deps --offline --locked -- -D warnings
+cargo clippy -p ec200a-hal --offline --locked -- -D warnings
+cargo clippy -p ec200a-hal --all-features --offline --locked -- -D warnings
+$env:RUSTDOCFLAGS = '-D warnings'
+cargo doc -p ec200a-hal --no-deps --offline --locked
+cargo doc -p ec200a-hal --all-features --no-deps --offline --locked
 python -B tools/test_hal.py
 ```
 
-[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../tools/hal_contracts.rs)，再要求 6 个误用分别触发指定的 `E0505` 或 `E0499`。包括提前释放两类监听器和 Port3，以及重复借用 UART RX、GPIO 和 NV 所属的 Fs。主机用[外设模拟](../tools/hal_host.rs) 执行 8 个测试，另跑 [TCP 与代理模拟](../tools/proxy_host.rs)。
+[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../tools/hal_contracts.rs)，再要求 6 个误用分别触发指定的 `E0505` 或 `E0499`。包括提前释放两类监听器和 Port3，以及重复借用 UART RX、GPIO 和 NV 所属的 Fs。另外 4 个 `E0277` 反例覆盖三个版本的 `CryptoRng` 和 0.2 SPI `FullDuplex`。主机用[外设模拟](../tools/hal_host.rs) 执行 12 个测试，包括跨版本复用、非法 I²C 操作零调用、PCG32 参考向量和长度为 0…17 字节的切片。另跑 [TCP 与代理模拟](../tools/proxy_host.rs)，覆盖两版同步和异步字节流以及 11 轮代理场景。
 
-[核] 本机 Rust 1.97.1，按 [构建规范](../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。
+[核] 本机 Rust 1.97.1。共 21 组 HAL 配置通过 Clippy 和 Rustdoc 的 `-D warnings`。覆盖默认、全开、每个新增 feature 单开、两个旧版 `rand_core` 叠加，以及 `eio06` 搭配 `periph`、`net`、`embassy` 等组合。全开配置另通过 ARM release 构建。整个工作区常规 Clippy 仍报告运行时、应用和主机链接器的既有警告。
 
-| 应用 | 基线 `1d9ddcc` | HAL 第一阶段 | 增量 | 镜像检查通过数 |
+[核] 按 [构建规范](../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。五个应用未启用新 feature，逐一核对 SHA-256 均与 `6b3260e` 相同。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。
+
+| 应用 | 基线 `6b3260e` | HAL 第二阶段 | 增量 | 镜像检查通过数 |
 |---|---:|---:|---:|---:|
 | bringup | 1,507 | 1,507 | 0 | 33 |
 | embassy_demo | 6,847 | 6,847 | 0 | 42 |
 | os_demo | 3,830 | 3,830 | 0 | 36 |
-| net_demo | 54,083 | 54,267 | +184（0.34%） | 45 |
-| periph_demo | 18,848 | 19,100 | +252（1.34%） | 41 |
+| net_demo | 54,267 | 54,267 | 0 | 45 |
+| periph_demo | 19,100 | 19,100 | 0 | 41 |
 
 [未] 本次未做实板测试。接线前核对 [1.8 V 引脚与上拉](pinout_periph.md)。总线验收应测 SPI 分片间 CS、I²C 重复 START 和末尾 STOP。串口需复核负载下的短写与 RX 取消，网络需复核 LAN 和代理收尾时的源端口与 FIN。主机模拟无法测量这些物理时序。

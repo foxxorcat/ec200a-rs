@@ -13,9 +13,9 @@
 //! * [`addr`]  — fixed OSLO / RAM addresses and version fingerprints.
 //! * [`diag`]  — retained-RAM diagnostic block at `0x07C7F100`.
 //! * [`ffi`]   — `extern "C"` declarations of OSLO firmware functions, bound
-//!               to their absolute addresses by tiny interworking stubs.
-//! * [`resolver`] — dynamic lookup of the 474 OSLO exports through the
-//!               `ql_sym_lookup` resolver reached from the hand-off `r0`.
+//!   to their absolute addresses by tiny interworking stubs.
+//! * [`resolver`] — lookup of 474 static OSLO exports and one preset entry
+//!   through the `ql_sym_lookup` resolver reached from the hand-off `r0`.
 
 #![no_std]
 

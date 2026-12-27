@@ -57,7 +57,9 @@ crates/ec200a-rt/           只依赖 ec200a-sys（严禁依赖 ec200a-hal）：
                             critical-section（CPSR 保存/恢复）、可选 feature `embassy`（ThreadX 信号量唤醒的
                             raw Executor + 5 ms tick 时间驱动；信号量/时钟/睡眠由本 crate 直接调 ec200a-sys）、
                             可选 feature `crash`（post-format/ASSERT/异常 trampoline + 0x07C7F200 fatal 黑匣子）
-crates/ec200a-hal/          硬件/OS/网络抽象（只依赖 ec200a-sys；feature 默认全关，不拖累 bringup）：
+crates/ec200a-hal/          硬件/OS/网络抽象（默认只依赖 ec200a-sys，feature 默认全关）
+                            rng — 实例独占的非密码 PCG32，可选 rand_core 0.10 / 0.9 / 0.6
+                            eh02 / eio06 — 旧版 GPIO、延时、阻塞总线和字节流 Trait，详见 docs/hal_api.md
                             port3 — USB port 3（TX 门控 0x06B32F54 + open/write/read）；
                             download — 软进下载（0x07C7F048=0x444B4E4F + cache flush + reset）；
                             os — 零分配 OS 原语（Semaphore/Mutex<T>+MutexGuard/Queue<T: Copy>/Task/
@@ -199,8 +201,9 @@ dist/<App>/                 构建产物（gitignore）
   `ec200a-sys ← ec200a-rt`、`ec200a-sys ← ec200a-hal`、apps → `ec200a-hal`/`ec200a-rt`/`ec200a-sys`。
   **`ec200a-rt` 只依赖 `ec200a-sys`，严禁 `rt -> hal` 反向依赖**；`ec200a-hal` 只依赖 `ec200a-sys`
   外加 feature 打开时的 `embedded-io`/`embedded-io-async`/`embassy-time`/`embedded-hal`/
-  `embedded-hal-async`/`embassy-sync`（`net`/`tls`/`embassy`/`periph` 默认关，不拖累 `bringup`。`embassy` 单独开会引入 async trait/timer
-  但只有同时开 `net` 才编译 `net::async_io`）。
+  `embedded-hal-async`/`embassy-sync`，以及 `rng` 相关的 `rand_core`/`rand_pcg`。全部默认关闭。
+  `embassy` 只有同时开 `net` 才编译 `net::async_io`。`eh02`/`eio06` 与新版 Trait 共用驱动，
+  HAL 不暴露 `nb` 串口接口。`rng` 仅用于非安全场景，禁止给 PCG32 标记 `CryptoRng`。
 * **OS 原语**（`ec200a_hal::os`，只依赖 `ec200a-sys`，**禁 alloc / embassy-executor / 全局分配器**）：
   `Mutex` 是**非递归二值互斥**（OSA 与 `init=1,max=1` 信号量同核，超时/忙 = `-6711`），`MutexGuard`
   是 `!Send`，禁止跨 `.await`；`lock`/`lock_timeout(>0)` 禁 ISR（`-6737`），`try_lock`（ticks=0）可在 ISR；
