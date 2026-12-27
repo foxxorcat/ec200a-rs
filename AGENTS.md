@@ -230,3 +230,7 @@ dist/<App>/                 构建产物（gitignore）
   `app.bin`、`<App>.raw.bin`、`<App>.elf`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`。
 * **Git**：提交前 `git status` 应干净（`target/`、`dist/`、`vendor/`、`tools/scratch/` 已忽略）；
   提交说明写清改动点与 `build.ps1` 结果。除上文列出的厂商主机工具外，不提交二进制/ZIP 或设备 Dump。
+* **Git 提交标题**必须使用 Conventional Commits 格式 `<type>(<scope>): <subject>`，包括纯文档提交。
+  `type` 仅允许 `feat`、`fix`、`refactor`、`perf`、`docs`、`test`、`build`、`ci`、`chore`、`style`、`revert` 和 `diag`（诊断与定位）。
+  `scope` 必填，用小写模块或目录名，如 `cli`、`tools`、`net`、`net_demo`。英文冒号后空一格，`subject` 简述具体改动。
+  提交前逐项核对标题，提交后用 `git log -1 --format=%s` 复核。示例为 `fix(cli): 等待应用启动后再确认 REPL 存活`。
