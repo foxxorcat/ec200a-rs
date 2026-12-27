@@ -90,8 +90,7 @@ crate**：`ec200a-sys`（ABI/FFI）、`ec200a-rt`（运行时；只依赖 `ec200
 ## 快速开始
 
 ```powershell
-# 前置：rust target armv7r-none-eabi、llvm-objcopy、python(带 capstone+lzma)、
-#       vendor/ 下放好 BETA0001 布局参考包 + BETA0002 源包（`vendor/QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip`、`vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip`；说明见该目录 `README.md`）
+# 前置工具为 armv7r-none-eabi 目标、llvm-objcopy、Python（capstone 和 lzma）。原厂包已在 vendor/。
 pwsh -File tools/build.ps1 -App bringup        # 或 embassy_demo / os_demo / net_demo / periph_demo
 ```
 
@@ -189,7 +188,7 @@ tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 
 docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md / pinout_periph.md /
                       cellular_abi.md / tls_abi.md / oslo_capabilities.md / qpy_onchip_abi.md / net_firewall_abi.md /
                       dev_debug_toolchain.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
-vendor/               BETA0001 布局参考包 + BETA0002 源包（gitignore，本地必备）
+vendor/               原厂 BETA0001 布局参考包和 BETA0002 源包（已入库，摘要见 vendor/README.md）
 dist/                 构建产物（gitignore）
 ```
 
@@ -235,7 +234,7 @@ dist/                 构建产物（gitignore）
 所有地址属 **BETA0002 / BETA0905**：FBF `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_fbf.bin`
 = 9,534,100 B；OSLO = `FALCON_CP_MIFI_TX_lzma.bin` = 6,111,232 B；APP 窗口 `0x60000`；
 `[0x06BF2F84] = 0x06ACB071`。BETA0001（BETA0606 FBF 9,418,516 B）只作 ZIP 布局模板，
-其镜像字节禁止进入本工程；`tools/verify_zip.py` 硬拒绝 9,418,516 B 的 FBF。
+禁止将其镜像字节打入生成的刷机包。`tools/verify_zip.py` 拒绝 9,418,516 B 的 FBF。
 
 ## 只读归档
 

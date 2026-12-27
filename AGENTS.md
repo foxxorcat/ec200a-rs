@@ -18,7 +18,8 @@
 3. **构建产物只进 `dist/`。**
    `cargo build` 产物在 `target/`（gitignore）；`build.ps1` 的 ELF 副本、`*.raw.bin`、`app.bin`、
    `*_fbf.bin`、`*.zip`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`
-   全部只写 `dist/<App>/`。不要把构建二进制、ZIP、报告提交到仓库，也不要写到仓库外。
+   全部只写 `dist/<App>/`。不要提交构建产物或把它们写到仓库外。
+   [vendor/README.md](vendor/README.md) 列出的两个原厂 ZIP 是只读构建输入，按原始字节入库。不得用生成的刷机包替换。
    厂商主机工具仅例外保留 `tools/swdconsole/SWDConsole.exe`（4.9.1.3，7,515,648 B，摘要见开发与调试工具链 §1.1）。
 
 4. **文档原地更新，不堆勘误。**
@@ -118,7 +119,7 @@ docs/                       memory_map.md / boot_abi.md / usb_port3.md / net_abi
                             cellular_abi.md / tls_abi.md / pinout_periph.md / oslo_capabilities.md /
                             qpy_onchip_abi.md / net_firewall_abi.md / dev_debug_toolchain.md /
                             oslo_exports.md / oslo_exports.csv / ql_symbols.csv
-vendor/                     BETA0001 布局参考包 + BETA0002 源包（gitignore；本地必备）
+vendor/                     随仓库保存的 BETA0001 布局参考包和 BETA0002 源包，摘要见 vendor/README.md
 dist/<App>/                 构建产物（gitignore）
 ```
 
@@ -228,8 +229,8 @@ dist/<App>/                 构建产物（gitignore）
 * **产物命名**：`dist/<App>/EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_<App>.zip`（刷机包）、
   `..._<App>_fbf.bin`、`..._orig_roundtrip.zip`（纯 BETA0002 底座回环验证包）、
   `app.bin`、`<App>.raw.bin`、`<App>.elf`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`。
-* **Git**：提交前 `git status` 应干净（`target/`、`dist/`、`vendor/`、`tools/scratch/` 已忽略）；
-  提交说明写清改动点与 `build.ps1` 结果。除上文列出的厂商主机工具外，不提交二进制/ZIP 或设备 Dump。
+* **Git**：提交前核对 `git status`，`target/`、`dist/`、`tools/scratch/` 已忽略。
+  提交说明写清改动点与 `build.ps1` 结果。除上述两个原厂 ZIP 和厂商主机工具外，不提交二进制、压缩包或设备 Dump。
 * **Git 提交标题**必须使用 Conventional Commits 格式 `<type>(<scope>): <subject>`，包括纯文档提交。
   `type` 仅允许 `feat`、`fix`、`refactor`、`perf`、`docs`、`test`、`build`、`ci`、`chore`、`style`、`revert` 和 `diag`（诊断与定位）。
   `scope` 必填，用小写模块或目录名，如 `cli`、`tools`、`net`、`net_demo`。英文冒号后空一格，`subject` 简述具体改动。

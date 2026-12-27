@@ -2,7 +2,6 @@
 /target/
 /tools/ec200a-cli/target/
 /dist/
-/vendor/
 /tools/scratch/
 /tools/swdconsole/temp/
 
@@ -17,6 +16,12 @@
 *.exe
 !/tools/swdconsole/SWDConsole.exe
 *.raw
+
+# Only the two original build inputs and their provenance are tracked.
+/vendor/*
+!/vendor/README.md
+!/vendor/QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip
+!/vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip
 
 # ---- python / editors / OS ------------------------------------------------
 __pycache__/
