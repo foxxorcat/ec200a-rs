@@ -81,3 +81,23 @@
 [核] #201 在 `0x06AB39BA` 按 `strlen` 复制字段 1，不收容量，不带终止符。`Modem::read_apn(0 或 1, buf)` 内部使用 100 B 清零暂存，`read_default_apn` 选择 0。成功拷贝至多 `APN_CAPACITY`（99 B）并清零剩余空间。短缓冲返回 `Error::BufferTooSmall`，不修改目标。只消费返回的有效前缀。`Ok(0)` 表示成功读到空字段。查询或解码失败时 `net_demo` 不启动新拨号。
 
 [核] #200 会请求持久更新 `0x2D10`，不提供普通写入口。#123、#124 涉及连接状态和配置副作用，见[网络 ABI](net_abi.md#13-apn-从哪来)与[底座控制路径](../hal/roadmap_and_gaps.md#cellular)。
+
+<a id="recovery"></a>
+
+## 6. 显式控制和有界恢复
+
+[核] [恢复接口](../../crates/ec200a-hal/src/net/cellular/recovery.rs) 仅在 `net + power-control` 下编译。所有操作从 IRQ 开启的单一管理任务显式调用。使用已有 `at_transaction` 的非阻塞串行保护，冲突返回 `WouldBlock`。一次恢复的退避也占用该保护。旧版独立拨号、停拨和底座自动连接没有因此取得互斥。应用须先明确 CID 归属，禁并发改动，排空 RNDIS、socket 和业务请求。
+
+| 步骤 | [核] BETA0905 与 HAL 的约束 |
+|---|---|
+| 停止 | `stop_data_call_confirmed(ip_version, timeout_ms)` 只调用一次 #124 `0x06AB5E5E`。参数为已选 CID 和 0/1/2（IPv4/IPv6/双栈）。`0x06AB5EB8` 分配失败时存在未投递消息 3 仍返回 0 的路径。旧 `DataCall::stop` 的返回值不足以确认离线 |
+| 回查 | #126 `0x06AB587E` 的 84 B 结果中核对 CID（+0），要求所选族状态原值为 0（v4 +8、v6 +28，双栈要求两者）。`0x06AB5974/598A/599C` 用 STM 写 IPv6 段（+36、+52、+68），HAL 的 84 B FFI 输出缓冲显式按 4 B 对齐。非 1 不能一律算离线。时间预算 5…60,000 ms，从 #124 返回后起算，向上取整到 5 ms。立即查询，之后每次最多等 50 ms，回绕 tick 差与轮数共同限界。超时返回 `Timeout`，状态仍未知 |
+| 退避与重拨 | `recover_ipv4(apn, RecoveryPolicy)` 要求 `attempts` 为 1…8，`stop_timeout_ms` 同上，`5 ≤ initial_backoff_ms ≤ max_backoff_ms ≤ 60000`。每轮先停并确认，再按 5 ms 向上取整退避、调用一次 #123。下一轮将退避翻倍并限幅。使用经应用批准的无认证 APN，限 1…63 B，点分 ASCII 字母、数字和短横线。拒绝空标签、首尾短横线及首标签为 ims 的 APN |
+| 确认与退出 | 复用 `start_data_call` 的 #126 首查和最多 20 次 50 ms 后续查询。成功要求 v4 状态 1、相同 CID 和非 `0.0.0.0` 的 IPv4 地址。停止或退避失败立即 `RecoveryError::Control`，停止超时不拨号。激活失败耗尽则 `Exhausted { attempts, last }`。失败后先重新查询，不能断言 PDP 始终离线 |
+| 射频 | #141 `0x06AC9F80` 为 `int ql_dev_get_modem_fun(u32 *out)`，`radio_state()` 保留原值。#143 `0x06AC9FE0` 为 `int ql_dev_set_modem_fun(u32 fun, u32 rst)`，内部 CFUN 超时参数 120，0 成功，非零返回原码。`set_cfun` 限 `RadioMode::{Full=1, Flight=4}`、`rst=0`，单次请求，不自动切回、等待驻网或重试 |
+
+[核] 恢复不启动任务，不调用 #200，也不主动调用 #143。#123 自身可能重配 QICSGP、在 CID 1 上触发 CFUN 4 → 1。#143 影响全模组，可能中断共享 RNDIS 和所有 PDP。详见[配置副作用](../hal/roadmap_and_gaps.md#cellular)。
+
+[推] 仅在已安排独立本地恢复路径时进入飞行模式。操作后回查射频、SIM、驻网、地址和 DNS，再重建业务连接。重试上限约束 HAL 的动作次数和等待窗口，无法抢占 OSLO 的同步调用。不要从事件回调、IRQ 或执行器轮询路径调用。
+
+[核] 主机模拟覆盖 #124 假成功、tick 回绕、双栈仅一族在线、离线后激活、耗尽和非法 APN。ARM 跳板核到 #141/#143 的 Thumb 地址。[未] #126 两族状态均经过 `0x06A8B332`，不能据此证明两条链路独立。纯 IPv6 恢复、多 CID 竞争、重拨与射频配置是否写入其他 NV、掉网恢复时长及实网连通性均待实板验证。
