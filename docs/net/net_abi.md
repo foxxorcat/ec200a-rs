@@ -173,8 +173,11 @@
 
 原 APP 的 `net.getApn`/`dial.getApn` 走 `ql_nw_get_apn`（wrapper `0x07394310`，调用点 `0x7390BC0`）；
 `ql_datacall_get_apn` 的 wrapper `0x07392D62` 在 APP 中**无调用者**（只有常量池/名字引用）→ 该 API 在本
-APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时先用 `ql_nw_get_apn(buf, 0)` 读 modem 默认值，
-再传给 `ql_start_data_call`。`ql_datacall_get_apn(2, 0, buf, 0)` 也可作为读取 `AT+CGDCONT?` 的备用。**[推]**
+APP 中未使用。
+
+[核] BETA0905 #201 的 `0x06AB39AA…39BA` 从 100 B 临时区取字段 1，向外复制最多 99 B **不含尾零**，没有目标容量参数。[HAL](../../crates/ec200a-hal/src/net/cellular.rs) 在共享 AT 事务内只传清零的 `[u8;100]`，用首个 NUL 截定内容。成功返回字节数并清零目标余部，短切片报 `BufferTooSmall`，异常填满 100 B 无 NUL 报 `InvalidArg`，所有错误保持目标不变。`APN_CAPACITY` 为 99，返回值不保证输出切片内另留 NUL。`net_demo` 只在成功且为空时使用网络默认值，读取失败或非 UTF-8 时不拨号，手动 `DIAL` 也不先停已有连接。日志隐藏配置值。
+
+[核] #200 固定写 `AT*CGDFLT=1,...` 并请求持久更新 NVRAM 记录 `0x2D10`。HAL 不提供运行态写 APN 的封装。#123 自身也可能改 `QICSGP` 并请求 CFUN 4→1，#124 可中断链路。详见[配置副作用与证据链](../hal/roadmap_and_gaps.md#cellular)。[未] #132 两条路径的实际最大写长仍须单独确认，不作为读取失败的回退。
 
 ---
 
@@ -260,7 +263,7 @@ APP 中未使用。**建议**：APN 由 APP 配置/用户提供；未配置时�
 | `lwip_send` | `0x065FD6AE` | `int lwip_send(int s, const void *data, size_t size, int flags)` | 标准 |
 | `lwip_sendto` | `0x065FD358` | `int lwip_sendto(int s, const void *data, size_t size, int flags, const struct sockaddr *to, socklen_t tolen)` | APP 调用点 `0x73651A6`：`(fd, data, len, 0, &sa, 16)`；`tolen` 用 16 **[核]** |
 | `lwip_recv` | `0x065FCF66` | `int lwip_recv(int s, void *mem, size_t len, int flags)` | = `lwip_recvfrom(s,mem,len,flags,NULL,NULL)`（18 B thunk）；返回 `>0` 字节 / **`0`=对端关闭（FIN）** / `-1`+errno（`11`=EAGAIN 暂无数据）；APP 以 `errno==11` 重试 **[核]** |
-| `lwip_recvfrom` | `0x065FC6B4` | `int lwip_recvfrom(int s, void *mem, size_t len, int flags, struct sockaddr *from, socklen_t *fromlen)` | 同上；`from`/`fromlen` 可同时为 NULL（APP 的 recv 包装 `0x73953E8` 只传 3 参）；APP 调用点 `0x7364ECA`/`0x736538C`；`0`=FIN 由 APP `v22==0 → 置 EOF 标志` 确认 **[核]** |
+| `lwip_recvfrom` | `0x065FC6B4` | `int lwip_recvfrom(int s, void *mem, size_t len, int flags, struct sockaddr *from, socklen_t *fromlen)` | 同上；`from`/`fromlen` 可同时为 NULL（APP 的 recv 包装 `0x73953E8` 只传 3 参）；APP 调用点 `0x7364ECA`/`0x736538C`；TCP 的 `0`=FIN，UDP 的 `0` 是空包。TCP 由 APP `v22==0 → 置 EOF 标志` 确认 **[核]** |
 | `lwip_read` / `lwip_write` | `0x065FCF58` / `0x065FDB7E` | `int lwip_read(int s, void *mem, size_t len)` / `int lwip_write(int s, const void *data, size_t size)` | APP 的 TCP 收发用到 `lwip_write`（`0x7364FB0` 等） |
 | `lwip_close` | `0x065FBEEA` | `int lwip_close(int s)` | 成功 `0`（errno 清 0）；失败 `-1`+errno（无效 fd→`9` EBADF；`netconn_close` 失败→`err2errno` 映射）；fd 128..255（第二 socket 表）只清标志并返回 0 **[核]** |
 | `lwip_shutdown` | `0x065FE622` | `int lwip_shutdown(int s, int how)` | **[核]** #239，`how=1` 只关写。0 成功，负值读 errno，非 TCP/未连接还可能直接返回 95/107，见 §4.5 |
@@ -464,7 +467,7 @@ a4[1]=tv_usec`，`0x65FDF5C` 反编译 `v8=a4[1]; v7=*a4`）。**[核]**
 **`lwip_ioctl`（`0x065FF7E2`，`[核]`）**：
 * `cmd==0x8004667E`（**FIONBIO**）：`argp` 为 `int*`；`*argp != 0` → 置 `sock+50` bit1（非阻塞），否则清；
   返回 0。APP 连接前 `int one=1; lwip_ioctl(fd, 0x8004667E, &one)`，连接后 `int zero=0; ... &zero`。
-* 其它 cmd → -1（`FIONREAD=0x4004667F` 等未在反编译中出现，**[未]**）。
+* `FIONREAD=0x4004667F` 见 第 4.3 节。其它 cmd → −1，errno 38。
 * 与 `fcntl(F_SETFL,1)` 写同一内部位；两者等效。
 
 **常量汇总**：
@@ -511,13 +514,9 @@ int wr = ql_nw_wait_register(60, 2);
 int sim_st;
 ql_sim_get_card_status(&sim_st);              // 恒返回 0；看 sim_st
 
-// 2) APN：优先用配置值；未配置则读 modem 默认 APN（AT*CGDFLT）
-char apn[128] = {0};
-if (apn[0] == 0) {
-    if (ql_nw_get_apn(apn, 0) != 0) {          // 0=成功，1=失败
-        ql_datacall_get_apn(2, 0, apn, 0);     // 备用：AT+CGDCONT? 第 2 字段；0/-1
-    }
-}
+// 2) #201 不写 NUL，使用内部清零的 100 B 数组，读取失败直接退出
+char apn[100] = {0};
+if (ql_nw_get_apn(apn, 0) != 0) return ERROR;
 
 // 3) 注册长期有效的观察者。只入队，离开临界区后唤醒消费者。
 void wan_cb(unsigned cid, int status) {
@@ -635,29 +634,13 @@ lwip_close(fd);
 
 ### 4.3 UDP 收发
 
-```c
-int fd = lwip_socket(AF_INET, SOCK_DGRAM /*2*/, 0);
+[核] `UdpSocket` 和 `AsyncUdpSocket` 共用[数据报实现](../../crates/ec200a-hal/src/net/datagram.rs)。`bind`、`connect`、`accept`、`getsockname`、`sendto`、`recvfrom` 的 IPv4 地址均用 `#[repr(C, align(4))]` 16 B 对象，端口和地址为网络序。接收校验返回长度、`sin_len=16`、`family=2` 及每次来源。发送前按 IPv4 无选项上限 65,507 B 拒绝超长包，成功必须整包发送，不重发短写余部。
 
-// 绑定本地端口（可选）
-struct sockaddr_in sa = {0};
-sa.sin_family = 2;                 // 注意 +1
-sa.sin_port   = htons(5683);       // 网络字节序
-sa.sin_addr   = 0;                 // INADDR_ANY
-lwip_bind(fd, (struct sockaddr *)&sa, 16);        // 16 或 24 均可（lwip_bind 只收 16/24）
+1. [核] #248 `0x065FC7D0` 优先读 `sock+4` 缓存。`0x065FCE38…CE3C` 检查 flags bit0，`MSG_PEEK=1` 跳过偏移更新与释放。`0x065FCBBA` 累加实际复制数，`0x065FCF54` 返回该值。未见 `MSG_TRUNC` 返回原长的路径。UDP 在 `0x065FCBC2` 即结束本包，不拼下一包。常规短读在 `0x065FCE44…CE5E` 推进 `sock+8` 并保留余部，读尽才清理。
+2. [核] 在同一把 lwIP 锁内先 PEEK 1 B，随后 #254 `FIONREAD` 读取清零的 u32。`0x065FF860…F8A2` 对已缓存 UDP 返回完整 pbuf 总长，未减偏移，未缓存路径可能只写低 16 位。仅在首读前查询。PEEK 的 errno 11 表示等待，返回 0 且原长 0 表示空包，仍以非零容量实际消费一次并返回 `Ok((0, peer))`。
+3. [核] 缓冲足够就按精确长度读完。过小时不向用户复制，按已知总长用 128 B 暂存逐块耗尽该包，返回 `DatagramTooLarge(原长)`。每块独立持锁，最大 512 次，不在消费中 `await`。读长或来源异常、清理中途失败均报 `DatagramDesync` 并封锁后续接收，须丢弃 socket 再绑定。禁止混用裸 fd 读取。异步仅在消费前等待就绪，此时取消会撤销 waker。
 
-// 发送到对端（APP 同款：to 传 16）
-struct sockaddr_in peer = {0};
-peer.sin_family = 2; peer.sin_port = htons(5683);
-inet_pton(AF_INET, "192.0.2.10", &peer.sin_addr);
-int n = lwip_sendto(fd, buf, len, 0, (struct sockaddr *)&peer, 16);
-// 或先 connect 后 lwip_send(fd, buf, len, 0)
-
-// 接收（阻塞；或用 select 读集合 + SO_RCVTIMEO）
-struct sockaddr_in from; socklen_t fromlen = sizeof(from);
-int nr = lwip_recvfrom(fd, buf, sizeof(buf), 0, (struct sockaddr *)&from, &fromlen);
-// 不关心来源时 from/fromlen 可传 NULL
-lwip_close(fd);
-```
+[推] 初始载荷取 1,200 B，接收切片可由调用方长期持有。协议上限不保证网络可达。[未] 实网 MTU、分片重组、满载清理耗时和多来源空包链路需单独上板。主机模型覆盖连续两包、恰满、空包、超长、清理异常和异步取消恢复。
 
 ### 4.4 DNS 与 netif
 
@@ -806,8 +789,7 @@ lwip_close(fd);
    `sendevent` 由谁清零；事件回调对 6/7/8 的处理（`errevent=1`、`sock+16`=103/104/107）已核，触发路径未追。**[未]**
 8. [未] 运营商名称字段的实际字符集，以及多来源事件通知的并发顺序。
 9. `mbedtls_net_connect` 内部流程及其与默认网卡的关系。**[未]**
-10. `ql_nw_set_apn` 的 `idx`（0/1 两个 APN 槽）与 `AT*CGDFLT` 写回的副作用；`ql_nw_get_apn` 读 `AT*CGDFLT?`
-    的哪个字段。**[未]**
+10. [未] #200 写请求的介质提交时刻及同值抑制，#123 改写 profile 的冷启动保持性。查询字段与写请求见 第 1.3 节。
 11. `lwip_getTcpState` 的 5..10 状态名按 lwIP 标准（`4`=ESTABLISHED、`2`=SYN_SENT、`0`=CLOSED 已核）。**[推]**
 
 ### 5.5 缓冲/所有权

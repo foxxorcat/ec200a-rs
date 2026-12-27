@@ -8,6 +8,14 @@
 pub enum Error {
     /// Caller passed an invalid argument (NULL/host too long/non-IPv4, ...).
     InvalidArg,
+    /// Caller-provided destination is too short. No data copied.
+    BufferTooSmall,
+    /// UDP payload exceeds IPv4 limits (send) or was discarded in full
+    /// (receive). The value is the datagram length in bytes.
+    DatagramTooLarge(usize),
+    /// An unexpected short transfer or inconsistent UDP boundary. After a
+    /// receive error of this kind drop and rebind before receiving again.
+    DatagramDesync,
     /// `ec200a_hal::net::init()` was not called before using the shared lwIP lock.
     NotInitialized,
     /// OSLO management call returned `rc` (negative; e.g. `-1` data call fail).
@@ -36,6 +44,9 @@ impl Error {
     pub const fn code(self) -> i32 {
         match self {
             Error::InvalidArg => -22,
+            Error::BufferTooSmall => -105,
+            Error::DatagramTooLarge(_) => -90,
+            Error::DatagramDesync => -5,
             Error::NotInitialized => -19,
             Error::Os(rc) => rc,
             Error::TlsVerify(_) => -0x2700,
@@ -65,6 +76,9 @@ impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             Error::InvalidArg => f.write_str("invalid argument"),
+            Error::BufferTooSmall => f.write_str("buffer too small"),
+            Error::DatagramTooLarge(n) => write!(f, "datagram too large ({n} bytes)"),
+            Error::DatagramDesync => f.write_str("UDP boundary lost; rebind socket"),
             Error::NotInitialized => f.write_str("ec200a_hal::net not initialized"),
             Error::NoSlot => f.write_str("no free async socket slot"),
             Error::WriteZero => f.write_str("TCP write made no progress"),

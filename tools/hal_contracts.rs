@@ -187,3 +187,21 @@ pub fn onchip(mut p: Peripherals, wdt: ec200a_hal::wdt::Wdt<'_>) {
     let _ = supervisor.finish_window();
     supervisor.stop().unwrap();
 }
+
+pub async fn datagrams(
+    modem: &ec200a_hal::net::cellular::Modem,
+    udp: &mut UdpSocket,
+    asynchronous: &mut AsyncUdpSocket,
+    peer: core::net::SocketAddrV4,
+    buf: &mut [u8],
+) -> Result<(), ec200a_hal::net::Error> {
+    use ec200a_hal::net::{Error, cellular::APN_CAPACITY};
+    let _: usize = modem.read_default_apn(&mut [0; APN_CAPACITY])?;
+    let _: usize = udp.send_to(buf, peer)?;
+    let (_, source) = udp.recv_from(buf)?;
+    let _: usize = asynchronous.send_to(buf, source).await?;
+    match asynchronous.recv_from(buf).await {
+        Err(Error::DatagramTooLarge(_)) | Ok(_) => Ok(()),
+        Err(e) => Err(e),
+    }
+}

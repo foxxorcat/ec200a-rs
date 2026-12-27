@@ -338,7 +338,143 @@ mod pwm_io {
         CLOCKS[abi::CLOCKS.iter().position(|&x| x == a).unwrap()].store(v, SeqCst);
     }
 }
+mod udp_mock;
+
+#[path = "../crates/ec200a-hal/src/net"]
+mod net {
+    #[allow(unused_imports)]
+    pub mod cellular;
+    mod datagram;
+    pub mod error;
+    use error::Error;
+    mod lwip {
+        pub fn guard() -> Result<(), super::Error> {
+            Ok(())
+        }
+        pub fn errno() -> i32 {
+            11
+        }
+    }
+    fn at_transaction<T>(f: impl FnOnce() -> Result<T, Error>) -> Result<T, Error> {
+        f()
+    }
+
+    #[test]
+    fn udp_boundaries_and_partial_discard() {
+        use super::udp_mock::{FAIL_AFTER_CHUNK, enqueue};
+        use datagram::{Receiver, SockAddr, send};
+        assert_eq!((size_of::<SockAddr>(), align_of::<SockAddr>()), (16, 4));
+        let a = "192.0.2.1:4660".parse().unwrap();
+        let b = "198.51.100.2:53".parse().unwrap();
+        let mut addr = SockAddr::new(a);
+        assert_eq!(addr.decode(16), Some(a));
+        assert_eq!(addr.decode(8), None);
+        addr.0[1] = 10;
+        assert_eq!(addr.decode(16), None);
+        assert_eq!(send(1, &[], a), Ok(0));
+        assert_eq!(send(1, &[0; 65507], a), Ok(65507));
+        assert_eq!(send(1, &[0; 65508], a), Err(Error::DatagramTooLarge(65508)));
+        let mut rx = Receiver::default();
+        let mut buf = [0; 3];
+        assert_eq!(rx.receive(1, &mut buf), Err(Error::Socket(11)));
+        enqueue(a, b"abc");
+        enqueue(b, b"d");
+        enqueue(b, b"");
+        enqueue(a, &[42; 1201]);
+        enqueue(b, b"xyz");
+        assert_eq!(rx.receive(1, &mut buf), Ok((3, a)));
+        assert_eq!(&buf, b"abc");
+        assert_eq!(rx.receive(1, &mut buf), Ok((1, b)));
+        assert_eq!(buf[0], b'd');
+        assert_eq!(rx.receive(1, &mut []), Ok((0, b)));
+        assert_eq!(rx.receive(1, &mut buf), Err(Error::DatagramTooLarge(1201)));
+        assert_eq!(&buf, b"dbc");
+        assert_eq!(rx.receive(1, &mut buf), Ok((3, b)));
+        assert_eq!(&buf, b"xyz");
+        enqueue(a, b"x");
+        assert_eq!(rx.receive(1, &mut []), Err(Error::DatagramTooLarge(1)));
+        enqueue(b, &[0; 256]);
+        *FAIL_AFTER_CHUNK.lock().unwrap() = true;
+        assert_eq!(rx.receive(1, &mut buf), Err(Error::DatagramDesync));
+        *FAIL_AFTER_CHUNK.lock().unwrap() = false;
+        assert_eq!(rx.receive(1, &mut buf), Err(Error::DatagramDesync));
+    }
+}
+
+#[test]
+fn apn_without_terminator_never_touches_short_or_failed_destinations() {
+    use net::{
+        cellular::{APN_CAPACITY, Modem},
+        error::Error,
+    };
+    let modem = Modem::new(1).unwrap();
+    let mut dst = [0xaa; 102];
+    assert_eq!(modem.read_apn(2, &mut dst), Err(Error::InvalidArg));
+    ffi::APN_LEN.store(99, SeqCst);
+    assert_eq!(
+        modem.read_apn(1, &mut dst[1..99]),
+        Err(Error::BufferTooSmall)
+    );
+    assert_eq!(modem.read_default_apn(&mut []), Err(Error::BufferTooSmall));
+    assert_eq!(dst, [0xaa; 102]);
+    assert_eq!(modem.read_default_apn(&mut dst[1..100]), Ok(APN_CAPACITY));
+    assert_eq!(&dst[1..100], &[b'a'; 99]);
+    ffi::APN_LEN.store(3, SeqCst);
+    assert_eq!(modem.read_default_apn(&mut dst[1..101]), Ok(3));
+    assert_eq!(&dst[1..4], b"aaa");
+    assert_eq!(&dst[4..101], &[0; 97]);
+    assert_eq!((dst[0], dst[101]), (0xaa, 0xaa));
+    let before = dst;
+    ffi::APN_LEN.store(100, SeqCst);
+    assert_eq!(modem.read_default_apn(&mut dst), Err(Error::InvalidArg));
+    ffi::APN_LEN.store(101, SeqCst);
+    assert_eq!(modem.read_default_apn(&mut dst), Err(Error::Os(1)));
+    assert_eq!(dst, before);
+    ffi::APN_LEN.store(0, SeqCst);
+    assert_eq!(modem.read_default_apn(&mut dst), Ok(0));
+    assert_eq!(dst, [0; 102]);
+}
+
 mod ffi {
+    pub use crate::udp_mock::{lwip_ioctl, lwip_recvfrom, lwip_sendto};
+    pub static APN_LEN: AtomicU32 = AtomicU32::new(0);
+    pub unsafe fn ql_nw_get_apn(out: *mut u8, idx: u32) -> i32 {
+        assert!(idx <= 1);
+        let bytes = unsafe { &mut *out.cast::<[u8; 100]>() };
+        assert_eq!(bytes, &[0; 100]);
+        let n = APN_LEN.load(SeqCst) as usize;
+        if n > 100 {
+            return 1;
+        }
+        bytes[..n].fill(b'a');
+        0
+    }
+    // Unused cellular ABI, discarded by the host linker.
+    unsafe extern "C" {
+        pub fn ql_dev_get_imei(out: *mut u8, len: u32) -> i32;
+        pub fn ql_sim_get_iccid(out: *mut u8, len: u32) -> i32;
+        pub fn ql_sim_get_imsi(out: *mut u8, len: u32) -> i32;
+        pub fn ql_nw_get_csq(out: *mut u32) -> i32;
+        pub fn ql_nw_get_signal_strength(out: *mut i32) -> i32;
+        pub fn ql_nw_get_operator_name(out: *mut [u8; 74]) -> i32;
+        pub fn ql_nw_get_cell_info(out: *mut [u32; 256]) -> i32;
+        pub fn ql_nw_get_nitz_time_info(out: *mut [u32; 10]) -> i32;
+        pub fn ql_sim_get_card_status(out: *mut i32) -> i32;
+        pub fn ql_nw_get_reg_status(out: *mut u8) -> i32;
+        pub fn ql_nw_wait_register(t: u32, d: u32) -> i32;
+        pub fn ql_get_data_call_info(id: u8, v: u8, out: *mut u8) -> i32;
+        pub fn ql_start_data_call(
+            id: u8,
+            v: u8,
+            a: *const u8,
+            u: *const u8,
+            p: *const u8,
+            auth: u8,
+        ) -> i32;
+        pub fn ql_stop_data_call(id: u8, v: u8) -> i32;
+        pub fn ql_set_auto_connect(id: u8, e: u8) -> i32;
+        pub fn ql_get_lwip_dns(id: u32, out: *mut u8) -> i32;
+    }
     use super::*;
     use std::sync::atomic::AtomicI32;
     pub static GPIO_RESULT: AtomicI32 = AtomicI32::new(0);

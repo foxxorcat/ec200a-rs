@@ -269,6 +269,7 @@ impl embedded_io::Write for TcpStream<'_> {
 /// (`set_read_timeout`/`set_write_timeout`; default wait forever).
 /// `Drop` closes the socket.
 pub struct UdpSocket {
+    rx: super::datagram::Receiver,
     fd: i32,
     read_timeout: Option<u32>,
     write_timeout: Option<u32>,
@@ -289,6 +290,7 @@ impl UdpSocket {
         })();
         match res {
             Ok(()) => Ok(Self {
+                rx: Default::default(),
                 fd,
                 read_timeout: None,
                 write_timeout: None,
@@ -318,11 +320,12 @@ impl UdpSocket {
         self.fd
     }
 
+    /// At most 65,507 bytes. Start with 1,200 bytes until the path MTU is known.
     /// Send one datagram to `remote`.
     pub fn send_to(&mut self, buf: &[u8], remote: SocketAddrV4) -> Result<usize, Error> {
         let start = crate::os::systicks();
         loop {
-            match lwip::sendto_nonblock(self.fd, buf, remote) {
+            match super::datagram::send(self.fd, buf, remote) {
                 Ok(n) => return Ok(n),
                 Err(e) if lwip::is_eagain(&e) => {
                     if self.write_timeout == Some(0) {
@@ -336,11 +339,15 @@ impl UdpSocket {
         }
     }
 
-    /// Receive one datagram, returning `(length, source address)`.
+    /// Receive exactly one datagram, including empty packets. Only use the
+    /// buffer on success. [`Error::DatagramTooLarge`] means one whole packet
+    /// was discarded. [`Error::DatagramDesync`] requires drop and rebind.
+    /// Never mix raw descriptor reads with this API. Cancellation while
+    /// waiting for readiness consumes nothing.
     pub fn recv_from(&mut self, buf: &mut [u8]) -> Result<(usize, SocketAddrV4), Error> {
         let start = crate::os::systicks();
         loop {
-            match lwip::recvfrom_nonblock(self.fd, buf) {
+            match self.rx.receive(self.fd, buf) {
                 Ok(v) => return Ok(v),
                 Err(e) if lwip::is_eagain(&e) => {
                     if self.read_timeout == Some(0) {

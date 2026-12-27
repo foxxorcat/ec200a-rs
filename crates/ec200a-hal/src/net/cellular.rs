@@ -30,6 +30,9 @@ use super::error::Error;
 mod diagnostics;
 pub use diagnostics::{CellInfo, LteCell, NitzTime, OperatorName};
 
+/// Maximum APN content returned by #201, excluding the internal NUL sentinel.
+pub const APN_CAPACITY: usize = 99;
+
 /// Valid SIM ids (`1..=8`; `docs/net/net_abi.md` §1.1/§2.2 — first argument of the
 /// data-call APIs, 1-based).
 pub const MAX_SIM_ID: u8 = 8;
@@ -406,19 +409,27 @@ impl Modem {
         self.wait_register(timeout_s, 2)
     }
 
-    /// Read the modem's configured APN into `buf` (`ql_nw_get_apn(buf, index)`
-    /// with `index` 0/1; the OS writes a NUL-terminated string).  Returns the
-    /// string length (bytes before the first NUL).
+    /// Read APN 0 or 1. Returns content length, clearing unused output bytes.
+    /// A short buffer returns [`Error::BufferTooSmall`] without modifying it.
+    /// An empty APN is a successful zero-length result. Use [`APN_CAPACITY`]
+    /// to accommodate every valid response. #200 requests a persistent NVRAM
+    /// update and is deliberately absent from this interface.
     pub fn read_apn(&self, index: u32, buf: &mut [u8]) -> Result<usize, Error> {
-        if buf.is_empty() || index > 1 {
+        if index > 1 {
             return Err(Error::InvalidArg);
         }
-        buf[0] = 0;
-        let rc = unsafe { ql_nw_get_apn(buf.as_mut_ptr(), index) };
-        if rc != 0 {
-            return Err(Error::Os(rc));
-        }
-        Ok(buf.iter().position(|&b| b == 0).unwrap_or(buf.len()))
+        let mut tmp = [0u8; 100];
+        super::at_transaction(|| {
+            // SAFETY: #201 copies at most 99 bytes without a NUL or capacity argument.
+            let rc = unsafe { ql_nw_get_apn(tmp.as_mut_ptr(), index) };
+            if rc == 0 { Ok(()) } else { Err(Error::Os(rc)) }
+        })?;
+        let n = tmp.iter().position(|&b| b == 0).ok_or(Error::InvalidArg)?;
+        buf.get_mut(..n)
+            .ok_or(Error::BufferTooSmall)?
+            .copy_from_slice(&tmp[..n]);
+        buf[n..].fill(0);
+        Ok(n)
     }
 
     /// Read the default APN (`index == 0`) into `buf`.

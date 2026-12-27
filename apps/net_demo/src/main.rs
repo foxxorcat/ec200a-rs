@@ -7,7 +7,7 @@
 //!    both domains report registered (`stat` 1 home / 5 roaming), printing the
 //!    status at start and after each slice (bounded to 90 s);
 //! 3. explicit PDP activation: read modem APN (`ql_nw_get_apn(0)`; empty string
-//!    if unavailable → network/default APN), `ql_start_data_call(sim=1,
+//!    only on a successful empty response → network/default APN), `ql_start_data_call(sim=1,
 //!    IPv4, apn, "", "", 0)` once, then print the assigned IPv4 and
 //!    primary/secondary DNS from the 84-byte data-call info.
 //!
@@ -43,7 +43,7 @@ use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
 
 use ec200a_hal::net::async_io::{self, AsyncTcpStream};
 use ec200a_hal::net::cellular::{
-    IP_VERSION_BOTH, IP_VERSION_IPV4, Identifier, Modem, NetworkStatus,
+    APN_CAPACITY, IP_VERSION_BOTH, IP_VERSION_IPV4, Identifier, Modem, NetworkStatus,
 };
 use ec200a_hal::net::embedded_io::Write as _;
 use ec200a_hal::net::embedded_io_async::Write as _;
@@ -493,12 +493,14 @@ pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
                 }
             },
             JOB_DIAL => {
-                let mut apn = [0u8; 128];
-                let an = modem.read_default_apn(&mut apn).unwrap_or(0);
-                let apn_str = core::str::from_utf8(&apn[..an]).unwrap_or("");
-                let _ = modem.stop_data_call(IP_VERSION_IPV4);
-                let _ = Task::sleep_ms(300);
-                match modem.start_data_call(apn_str, IP_VERSION_IPV4) {
+                let mut apn = [0u8; APN_CAPACITY];
+                let result = modem.read_default_apn(&mut apn).and_then(|n| {
+                    let name = core::str::from_utf8(&apn[..n]).map_err(|_| Error::InvalidArg)?;
+                    let _ = modem.stop_data_call(IP_VERSION_IPV4);
+                    let _ = Task::sleep_ms(300);
+                    modem.start_data_call(name, IP_VERSION_IPV4)
+                });
+                match result {
                     Ok(dc) => {
                         let ip = dc.ipv4();
                         st.ip.store(ip_to_atom(ip), Ordering::Relaxed);
@@ -1237,22 +1239,22 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
                 .send();
         }
 
-        // 6) explicit PDP activation: modem APN (or empty string for auto)
-        let mut apn_buf = [0u8; 128];
-        let apn_len = modem.read_default_apn(&mut apn_buf).unwrap_or(0);
-        let apn_str = core::str::from_utf8(&apn_buf[..apn_len]).unwrap_or("");
-        {
-            let mut l = Line::new()
+        // A failed read must never become an implicit empty-profile dial.
+        let mut apn = [0u8; APN_CAPACITY];
+        let result = modem.read_default_apn(&mut apn).and_then(|n| {
+            let name = core::str::from_utf8(&apn[..n]).map_err(|_| Error::InvalidArg)?;
+            Line::new()
                 .s("net: dial apn=\"")
-                .bytes(&apn_buf[..apn_len])
-                .s("\"");
-            if apn_len == 0 {
-                l = l.s(" (empty -> network/default)");
-            }
-            l.s("\r\n").send();
-        }
-        // One initial activation. Only a manual DIAL may stop or redial.
-        match modem.start_data_call(apn_str, IP_VERSION_IPV4) {
+                .s(if name.is_empty() {
+                    "\" (empty -> network/default)"
+                } else {
+                    "<configured>\""
+                })
+                .s("\r\n")
+                .send();
+            modem.start_data_call(name, IP_VERSION_IPV4)
+        });
+        match result {
             Ok(dc) => {
                 let ip = dc.ipv4();
                 let d1 = dc.dns1();

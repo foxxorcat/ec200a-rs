@@ -880,15 +880,12 @@ unsafe extern "C" {
     /// May block for a long time; call from a task, not an ISR.
     pub fn ql_nw_wait_register(timeout_s: u32, domain: u32) -> i32;
 
-    /// `int ql_nw_get_apn(char *buf, u32 idx)` — copies the stored APN for
-    /// profile `idx` (0 or 1; `idx >= 2` fails) as a NUL-terminated string into
-    /// `buf` (caller-provided, ≥ 64 bytes is safe).  Returns `0` on success,
-    /// `1` on failure (bad `idx` or modem/AT error).
+    /// #201 accepts index 0 or 1. Provide a zeroed 100-byte buffer.
+    /// Copies up to 99 bytes WITHOUT the NUL. Returns 0 on success.
     pub fn ql_nw_get_apn(apn: *mut u8, idx: u32) -> i32;
 
-    /// `int ql_nw_set_apn(const char *apn, u32 idx)` — stores the NUL-terminated
-    /// APN string for profile `idx` (0 or 1).  Returns `0` on success, `1` on
-    /// failure.
+    /// #200 requests persistent NVRAM writes (record 0x2D10). The index
+    /// check does not change the fixed AT*CGDFLT=1 command prefix.
     pub fn ql_nw_set_apn(apn: *const u8, idx: u32) -> i32;
 
     /// `int ql_start_data_call(u8 sim_id, u8 ip_version, const char *apn,

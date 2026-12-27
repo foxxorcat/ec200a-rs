@@ -673,6 +673,7 @@ impl embedded_io_async::Write for AsyncTcpStream<'_> {
 /// socket); `send_to`/`recv_from` are async and wait via the reactor slot.
 /// `Drop` clears the slot and closes the fd.
 pub struct AsyncUdpSocket {
+    rx: super::datagram::Receiver,
     fd: i32,
     slot: usize,
 }
@@ -701,7 +702,11 @@ impl AsyncUdpSocket {
                 return Err(e);
             }
         };
-        Ok(Self { fd, slot })
+        Ok(Self {
+            fd,
+            slot,
+            rx: Default::default(),
+        })
     }
 
     /// Raw lwIP socket descriptor (diagnostics only).
@@ -710,10 +715,11 @@ impl AsyncUdpSocket {
         self.fd
     }
 
+    /// At most 65,507 bytes. Start with 1,200 bytes until the path MTU is known.
     /// Send one datagram to `remote` (waits asynchronously for writability).
     pub async fn send_to(&mut self, buf: &[u8], remote: SocketAddrV4) -> Result<usize, Error> {
         loop {
-            match lwip::sendto_nonblock(self.fd, buf, remote) {
+            match super::datagram::send(self.fd, buf, remote) {
                 Ok(n) => return Ok(n),
                 Err(e) if lwip::is_eagain(&e) => {
                     ReadyFuture::new(self.slot, MASK_WRITE, None).await?;
@@ -724,10 +730,14 @@ impl AsyncUdpSocket {
         }
     }
 
-    /// Receive one datagram, returning `(length, source address)`.
+    /// Receive exactly one datagram, including empty packets. Only use the
+    /// buffer on success. [`Error::DatagramTooLarge`] means one whole packet
+    /// was discarded. [`Error::DatagramDesync`] requires drop and rebind.
+    /// Never mix raw descriptor reads with this API. Cancellation while
+    /// waiting for readiness consumes nothing.
     pub async fn recv_from(&mut self, buf: &mut [u8]) -> Result<(usize, SocketAddrV4), Error> {
         loop {
-            match lwip::recvfrom_nonblock(self.fd, buf) {
+            match self.rx.receive(self.fd, buf) {
                 Ok(v) => return Ok(v),
                 Err(e) if lwip::is_eagain(&e) => {
                     ReadyFuture::new(self.slot, MASK_READ, None).await?;

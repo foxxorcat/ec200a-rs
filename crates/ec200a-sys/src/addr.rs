@@ -321,12 +321,10 @@ pub const QL_NW_GET_REG_STATUS: usize = 0x06AB_1FAB;
 /// values are waited in <= 20 s slices.  See `docs/net/net_abi.md` §3.2.
 pub const QL_NW_WAIT_REGISTER: usize = 0x06AB_3537;
 
-/// `int ql_nw_get_apn(char *buf, u32 idx)` — APN string for profile idx (0/1);
-/// 0 = success, 1 = failure.
+/// #201 copies at most 99 bytes without termination into a zeroed 100-byte buffer.
 pub const QL_NW_GET_APN: usize = 0x06AB_3961;
 
-/// `int ql_nw_set_apn(const char *apn, u32 idx)` — stores APN for profile
-/// idx (0/1); 0 = success, 1 = failure.
+/// #200 requests a persistent default APN update (NVRAM 0x2D10).
 pub const QL_NW_SET_APN: usize = 0x06AB_3899;
 
 /// `int ql_start_data_call(u8 sim_id, u8 ip_version, const char *apn,

@@ -18,6 +18,8 @@ use std::{
 };
 #[path = "../crates/ec200a-hal/src/net/async_io.rs"]
 pub mod async_io;
+#[path = "../crates/ec200a-hal/src/net/datagram.rs"]
+mod datagram;
 #[path = "../crates/ec200a-hal/src/net/error.rs"]
 mod error;
 #[path = "../crates/ec200a-hal/src/io06.rs"]
@@ -28,6 +30,7 @@ mod lwip;
 mod proxy;
 #[path = "../crates/ec200a-hal/src/net/sync.rs"]
 mod sync;
+mod udp_mock;
 use error::Error;
 use lwip::init;
 
@@ -225,7 +228,7 @@ mod ffi {
         0
     }
     pub unsafe fn lwip_bind(_: i32, addr: *const u8, len: u32) -> i32 {
-        assert_eq!(len, 16);
+        assert_eq!((len, addr as usize % 4), (16, 0));
         let sa = unsafe { addr.cast::<[u8; 16]>().read() };
         assert_eq!(&sa[..8], &[16, 2, 0x46, 0xb7, 192, 168, 43, 1]);
         0
@@ -245,7 +248,7 @@ mod ffi {
         0
     }
     fn addr(out: *mut u8, len: *mut u32, ip: [u8; 4], port: u16) {
-        let sa = lwip::encode_sockaddr(SocketAddrV4::new(ip.into(), port));
+        let sa = datagram::SockAddr::new(SocketAddrV4::new(ip.into(), port)).0;
         unsafe {
             assert_eq!(*len, 16);
             out.copy_from_nonoverlapping(sa.as_ptr(), 16);
@@ -310,6 +313,9 @@ mod ffi {
             if m.readable(fd) {
                 ready |= 1 << fd
             }
+        }
+        if m.case == "udp" && udp_mock::ready() {
+            ready |= 1 << LISTEN;
         }
         ready &= reads;
         unsafe {
@@ -379,7 +385,8 @@ mod ffi {
         m.fin |= 1 << fd;
         0
     }
-    // Unused DNS and datagram paths are discarded by the host linker.
+    pub use crate::udp_mock::{lwip_ioctl, lwip_recvfrom, lwip_sendto};
+    // Unused DNS paths are discarded by the host linker.
     unsafe extern "C" {
         pub fn lwip_getaddrinfo(h: *const u8, s: *const u8, i: *const u8, r: *mut *mut u8) -> i32;
         pub fn lwip_getaddrinfo_with_pcid(
@@ -391,8 +398,6 @@ mod ffi {
         ) -> i32;
         pub fn lwip_freeaddrinfo(a: *mut u8);
         pub fn netif_get_default_nw() -> *mut u8;
-        pub fn lwip_sendto(fd: i32, b: *const u8, n: u32, f: i32, a: *const u8, l: u32) -> i32;
-        pub fn lwip_recvfrom(fd: i32, b: *mut u8, n: u32, f: i32, a: *mut u8, l: *mut u32) -> i32;
     }
 }
 
@@ -477,10 +482,67 @@ async fn trait_io() {
     println!("PASS: TCP async 0.6/0.7, short read, EOF, EAGAIN, short write, flush and WriteZero");
 }
 
+fn udp_sockets() {
+    *model() = Model {
+        case: "udp",
+        errno: 11,
+        ..Default::default()
+    };
+    let bind = "192.168.43.1:18103".parse().unwrap();
+    let a = "192.0.2.1:4660".parse().unwrap();
+    let b = "192.0.2.2:53".parse().unwrap();
+    let mut buf = [0; 3];
+    {
+        let mut udp = sync::UdpSocket::bind_addr(bind).unwrap();
+        udp.set_read_timeout(Some(0));
+        assert_eq!(udp.recv_from(&mut buf), Err(Error::WouldBlock));
+        assert_eq!(udp.send_to(b"abc", a), Ok(3));
+        udp_mock::enqueue(a, &[0; 257]);
+        udp_mock::enqueue(b, b"def");
+        assert_eq!(udp.recv_from(&mut buf), Err(Error::DatagramTooLarge(257)));
+        assert_eq!(udp.recv_from(&mut buf), Ok((3, b)));
+        assert_eq!(&buf, b"def");
+    }
+    run(async {
+        let mut udp = async_io::AsyncUdpSocket::bind_addr(bind).unwrap();
+        {
+            let mut first = pin!(udp.recv_from(&mut buf));
+            assert!(
+                first
+                    .as_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                    .is_pending()
+            );
+        }
+        assert_eq!(
+            udp.send_to(&[0; 65508], a).await,
+            Err(Error::DatagramTooLarge(65508))
+        );
+        {
+            let mut second = pin!(udp.recv_from(&mut buf));
+            poll_fn(|cx| {
+                assert!(second.as_mut().poll(cx).is_pending());
+                udp_mock::enqueue(a, &[0; 256]);
+                udp_mock::enqueue(b, b"");
+                udp_mock::enqueue(a, b"end");
+                Poll::Ready(())
+            })
+            .await;
+            assert_eq!(second.await, Err(Error::DatagramTooLarge(256)));
+        }
+        assert_eq!(udp.recv_from(&mut buf).await, Ok((0, b)));
+        assert_eq!(udp.recv_from(&mut buf).await, Ok((3, a)));
+        assert_eq!(&buf, b"end");
+    });
+    assert_eq!(model().open, 0);
+    println!("PASS: UDP packet boundaries and cancelled read recovery");
+}
+
 fn main() {
     async_io::init().unwrap();
     sync_trait_io();
     run(trait_io());
+    udp_sockets();
     for case in [
         "up_eof",
         "client_eof",

@@ -24,13 +24,13 @@ use crate::os::{Mutex, MutexGuard, WAIT_FOREVER_MS};
 use ec200a_sys::ffi::{
     lwip_accept, lwip_bind, lwip_close, lwip_connect, lwip_fcntl, lwip_freeaddrinfo,
     lwip_getTcpState, lwip_getaddrinfo, lwip_getaddrinfo_with_pcid, lwip_getsockopt, lwip_listen,
-    lwip_recv, lwip_recvfrom, lwip_select, lwip_send, lwip_sendto, lwip_socket,
-    netif_get_default_nw, ql_get_soc_errno,
+    lwip_recv, lwip_select, lwip_send, lwip_socket, netif_get_default_nw, ql_get_soc_errno,
 };
 
 #[cfg(feature = "embassy")]
 use ec200a_sys::ffi::{lwip_getsockname, lwip_shutdown};
 
+use super::datagram::SockAddr;
 use super::error::Error;
 
 // ---------------------------------------------------------------------------
@@ -131,7 +131,7 @@ pub fn is_initialized() -> bool {
 /// Acquire the global lwIP lock.  Never hold across an `.await` or a blocking
 /// wait (waits use `select` slices that release it between slices).
 #[inline]
-fn guard() -> Result<MutexGuard<'static, ()>, Error> {
+pub(super) fn guard() -> Result<MutexGuard<'static, ()>, Error> {
     if !LWIP_LOCK_READY.load(Ordering::Acquire) {
         return Err(Error::NotInitialized);
     }
@@ -144,7 +144,7 @@ fn guard() -> Result<MutexGuard<'static, ()>, Error> {
 /// Global socket errno.  Must be called while holding [`guard`], immediately
 /// after the failing lwIP call.
 #[inline]
-fn errno() -> i32 {
+pub(super) fn errno() -> i32 {
     unsafe { ql_get_soc_errno() }
 }
 
@@ -217,30 +217,6 @@ pub(crate) fn elapsed_ms_since(start: u32) -> u32 {
 }
 
 // ---------------------------------------------------------------------------
-// sockaddr_in codec (16 bytes; BSD layout with sin_len at +0, family at +1)
-// ---------------------------------------------------------------------------
-
-/// Encode an IPv4 endpoint as a 16-byte `sockaddr_in`.
-pub(crate) fn encode_sockaddr(addr: SocketAddrV4) -> [u8; 16] {
-    let mut sa = [0u8; 16];
-    sa[0] = 16; // sin_len (lwIP ignores it; BSD convention)
-    sa[1] = AF_INET as u8; // sin_family is at +1 in this firmware's lwIP
-    sa[2..4].copy_from_slice(&addr.port().to_be_bytes());
-    sa[4..8].copy_from_slice(&addr.ip().octets());
-    sa
-}
-
-/// Decode a 16-byte `sockaddr_in`; `None` when it is not AF_INET.
-fn decode_sockaddr(sa: &[u8; 16]) -> Option<SocketAddrV4> {
-    if sa[1] != AF_INET as u8 {
-        return None;
-    }
-    let port = u16::from_be_bytes([sa[2], sa[3]]);
-    let ip = Ipv4Addr::new(sa[4], sa[5], sa[6], sa[7]);
-    Some(SocketAddrV4::new(ip, port))
-}
-
-// ---------------------------------------------------------------------------
 // Socket primitives (each call takes the global lock and captures errno)
 // ---------------------------------------------------------------------------
 
@@ -282,9 +258,9 @@ pub(crate) fn close_fd(fd: i32) {
 
 /// Bind a socket to a local IPv4 endpoint with `addrlen = 16`.
 pub(crate) fn bind_fd(fd: i32, addr: SocketAddrV4) -> Result<(), Error> {
-    let sa = encode_sockaddr(addr);
+    let sa = SockAddr::new(addr);
     let _g = guard()?;
-    let rc = unsafe { lwip_bind(fd, sa.as_ptr(), 16) };
+    let rc = unsafe { lwip_bind(fd, sa.0.as_ptr(), 16) };
     if rc < 0 {
         let e = errno();
         Err(Error::Socket(e))
@@ -306,13 +282,13 @@ pub(crate) fn listen_fd(fd: i32, backlog: u8) -> Result<(), Error> {
 /// One accept attempt on a non-blocking IPv4 listener. Only a retryable
 /// failure of accept itself should arm the listener for another read event.
 pub(crate) fn accept_nonblock(fd: i32) -> Result<(i32, SocketAddrV4), Error> {
-    let mut addr = [0u8; 16];
-    let mut len = addr.len() as u32;
+    let mut addr = SockAddr::default();
+    let mut len = 16;
     let child = {
         let _g = guard()?;
         // SAFETY: OSLO copies at most *len bytes, returning a BSD sockaddr
         // with a one-byte length and family. Both outputs live until return.
-        let child = unsafe { lwip_accept(fd, addr.as_mut_ptr(), &mut len) };
+        let child = unsafe { lwip_accept(fd, addr.0.as_mut_ptr(), &mut len) };
         if child < 0 {
             return Err(match errno() {
                 EAGAIN | EINTR => Error::WouldBlock,
@@ -324,7 +300,7 @@ pub(crate) fn accept_nonblock(fd: i32) -> Result<(i32, SocketAddrV4), Error> {
 
     // Both helpers acquire the same non-recursive lock. A child owns a new
     // netconn, so set O_NONBLOCK explicitly before giving it to either API.
-    let Some(peer) = decode_sockaddr(&addr).filter(|_| len == 16 && addr[0] == 16) else {
+    let Some(peer) = addr.decode(len) else {
         close_fd(child);
         return Err(Error::InvalidArg);
     };
@@ -346,9 +322,9 @@ pub(crate) enum ConnectStart {
 
 /// Start a non-blocking connect (`lwip_connect` with `addrlen = 16`).
 pub(crate) fn connect_start(fd: i32, addr: SocketAddrV4) -> Result<ConnectStart, Error> {
-    let sa = encode_sockaddr(addr);
+    let sa = SockAddr::new(addr);
     let _g = guard()?;
-    let rc = unsafe { lwip_connect(fd, sa.as_ptr(), 16) };
+    let rc = unsafe { lwip_connect(fd, sa.0.as_ptr(), 16) };
     if rc == 0 {
         return Ok(ConnectStart::Connected);
     }
@@ -402,16 +378,14 @@ fn so_error(fd: i32) -> Result<i32, Error> {
 
 #[cfg(feature = "embassy")]
 pub(crate) fn local_addr(fd: i32) -> Result<SocketAddrV4, Error> {
-    let mut addr = [0u8; 16];
-    let mut len = addr.len() as u32;
+    let mut addr = SockAddr::default();
+    let mut len = 16;
     let _g = guard()?;
     // SAFETY: #242 copies at most the supplied nonzero capacity.
-    if unsafe { lwip_getsockname(fd, addr.as_mut_ptr(), &mut len) } != 0 {
+    if unsafe { lwip_getsockname(fd, addr.0.as_mut_ptr(), &mut len) } != 0 {
         return Err(Error::Socket(errno()));
     }
-    decode_sockaddr(&addr)
-        .filter(|_| len == 16 && addr[0] == 16)
-        .ok_or(Error::InvalidArg)
+    addr.decode(len).ok_or(Error::InvalidArg)
 }
 
 #[cfg(feature = "embassy")]
@@ -451,42 +425,6 @@ pub(crate) fn send_nonblock(fd: i32, buf: &[u8]) -> Result<usize, Error> {
         0 => Err(Error::WriteZero), // embedded-io write_all would otherwise panic
         _ => Err(Error::Socket(errno())),
     }
-}
-
-/// Non-blocking `lwip_sendto(fd, buf, len, 0, sa, 16)`.
-pub(crate) fn sendto_nonblock(fd: i32, buf: &[u8], remote: SocketAddrV4) -> Result<usize, Error> {
-    let sa = encode_sockaddr(remote);
-    let _g = guard()?;
-    let n = unsafe { lwip_sendto(fd, buf.as_ptr(), buf.len() as u32, 0, sa.as_ptr(), 16) };
-    if n >= 0 {
-        Ok(n as usize)
-    } else {
-        let e = errno();
-        Err(Error::Socket(e))
-    }
-}
-
-/// Non-blocking `lwip_recvfrom(fd, buf, len, 0, &from, &fromlen=16)`.
-pub(crate) fn recvfrom_nonblock(fd: i32, buf: &mut [u8]) -> Result<(usize, SocketAddrV4), Error> {
-    let mut from = [0u8; 16];
-    let mut fromlen: u32 = 16;
-    let _g = guard()?;
-    let n = unsafe {
-        lwip_recvfrom(
-            fd,
-            buf.as_mut_ptr(),
-            buf.len() as u32,
-            0,
-            from.as_mut_ptr(),
-            &mut fromlen,
-        )
-    };
-    if n < 0 {
-        let e = errno();
-        return Err(Error::Socket(e));
-    }
-    let addr = decode_sockaddr(&from).unwrap_or(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, 0));
-    Ok((n as usize, addr))
 }
 
 /// Wait until `fd` is readable (`for_write == false`) or writable

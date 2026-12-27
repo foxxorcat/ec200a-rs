@@ -27,6 +27,7 @@
 //!   original C startup never did) are documented in `docs/net/net_abi.md` §1;
 //!   [`cellular::Modem::start_data_call`] performs the explicit activation.
 pub mod cellular;
+mod datagram;
 mod error;
 /// Single-owner, fixed-size PDP, registration, SIM and SMS event stream.
 pub mod events;
