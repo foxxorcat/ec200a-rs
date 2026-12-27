@@ -181,7 +181,7 @@ fn frames_and_pages() {
         ("pf", "38003307"),
         ("Hg3", "OK"),
         ("pc", "99000000"),
-        ("pf", "b8d73307"),
+        ("pf", hex(&fixture_layout().0.to_le_bytes()).as_str()),
         ("Hg4", "E01"),
         ("mb0020000,4", "3412c0d7"),
         ("M7000000,1:ab", "E01"),

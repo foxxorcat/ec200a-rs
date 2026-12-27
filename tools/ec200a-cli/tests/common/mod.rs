@@ -29,8 +29,30 @@ pub fn words(v: &[u32]) -> Vec<u8> {
 fn put(b: &mut [u8], addr: usize, data: &[u8]) {
     b[addr - BASE..addr - BASE + data.len()].copy_from_slice(data)
 }
+pub fn fixture_layout() -> (u32, usize) {
+    // .bss may start after alignment padding absent from the raw image.
+    let symbols = std::process::Command::new("arm-none-eabi-readelf")
+        .arg("-Ws")
+        .arg(repo().join("dist/net_demo/net_demo.elf"))
+        .output()
+        .unwrap();
+    assert!(symbols.status.success());
+    let table = String::from_utf8_lossy(&symbols.stdout);
+    let address = |name| {
+        let line = table
+            .lines()
+            .find(|line| line.split_whitespace().last() == Some(name))
+            .unwrap();
+        u32::from_str_radix(line.split_whitespace().nth(1).unwrap(), 16).unwrap()
+    };
+    // Same post-prologue site as in the paired 4721b65 sample.
+    let pc = address("rust_main") + 0x38;
+    let bss = address("__bss_start") as usize;
+    (pc, bss)
+}
+
 pub fn fixture(dir: &Path, kind: u16) {
-    const PC: u32 = 0x0733d7b8;
+    let (pc, bss) = fixture_layout();
     fs::create_dir_all(dir).unwrap();
     let raw = fs::read(repo().join("dist/net_demo/net_demo.raw.bin")).unwrap();
     let mut ee = vec![0u8; 780];
@@ -38,7 +60,7 @@ pub fn fixture(dir: &Path, kind: u16) {
     ee[12..22].copy_from_slice(b"synthetic!");
     let mut regs: Vec<u32> = (0..13).collect();
     regs[11] = SP as u32 + 1200;
-    regs.extend([SP as u32, PC, PC, 0x13]);
+    regs.extend([SP as u32, pc, pc, 0x13]);
     ee[112..180].copy_from_slice(&words(&regs));
     ee[192] = 2;
     let sum = ee
@@ -61,7 +83,8 @@ pub fn fixture(dir: &Path, kind: u16) {
         &words(&[0xe92d5fff, 0xe28da03c, 0xe1a04000, 0xe59d7038]),
     );
     put(&mut b, 0x07330000, &raw);
-    put(&mut b, 0x07330000 + raw.len(), &words(&[0xcafed00d]));
+    assert!(bss >= 0x07330000 + raw.len());
+    put(&mut b, bss, &words(&[0xcafed00d]));
     put(&mut b, EE, &words(&[0x57e2 | (!sum << 16)]));
     put(&mut b, EE + 4, &ee);
     put(
@@ -120,9 +143,9 @@ pub fn fixture(dir: &Path, kind: u16) {
                     10,
                     sp as u32 + 1200,
                     0x99,
-                    PC,
+                    pc,
                     0xdeadbeef,
-                    PC,
+                    pc,
                 ]),
             )
         }

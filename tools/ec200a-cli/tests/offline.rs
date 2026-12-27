@@ -31,10 +31,20 @@ fn markers(s: &str, items: &[&str]) {
     }
 }
 fn gdb(source: &str, path: &std::path::Path, commands: &[&str]) -> String {
+    gdb_with_elf(
+        source,
+        path,
+        commands,
+        repo().join("dist/net_demo/net_demo.elf"),
+    )
+}
+fn gdb_with_elf(source: &str, path: &std::path::Path, commands: &[&str], elf: PathBuf) -> String {
     let mut cmd = cli();
     cmd.args(["gdb", source])
         .arg(path)
-        .args(["--elf", "dist/net_demo/net_demo.elf", "--batch"]);
+        .arg("--elf")
+        .arg(elf)
+        .arg("--batch");
     for op in commands {
         cmd.args(["-ex", op]);
     }
@@ -241,7 +251,19 @@ fn real_net_demo() {
     let dir = env::var_os("EC200A_TEST_RAMDUMP")
         .map(PathBuf::from)
         .unwrap_or_else(|| repo().join("tools/scratch/real_ramdump_20261227"));
-    let out = gdb(
+    // The historical DDR snapshot must match the archived ELF byte-for-byte.
+    // Synthetic tests always use the current build instead.
+    let archived = repo().join("dist/net_demo-4721b65/net_demo.elf");
+    let elf = env::var_os("EC200A_TEST_ELF")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            if archived.is_file() {
+                archived
+            } else {
+                repo().join("dist/net_demo/net_demo.elf")
+            }
+        });
+    let out = gdb_with_elf(
         "--ramdump",
         &dir,
         &[
@@ -258,6 +280,7 @@ fn real_net_demo() {
             "thread 187",
             "bt 4",
         ],
+        elf,
     );
     markers(&out, &["7/7 sites verified", "contexts=187"]);
     let ids: Vec<usize> = out
