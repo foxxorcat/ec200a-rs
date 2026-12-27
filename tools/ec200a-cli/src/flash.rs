@@ -1,4 +1,5 @@
 //! Full BLF download via the existing vendor engine. All live I/O is below run's dry-run return.
+mod conpty;
 mod plan;
 #[cfg(test)]
 mod tests;
@@ -9,10 +10,8 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serialport::{ClearBuffer, SerialPort};
 use std::{
-    io::{BufRead, BufReader, Read, Write},
-    os::windows::process::CommandExt,
-    process::{Command, Stdio},
-    sync::mpsc,
+    io::Write,
+    process::Command,
     thread,
     time::{Duration, Instant},
 };
@@ -54,6 +53,10 @@ pub struct Options {
     /// Validate and stage only. No USB enumeration, serial I/O or engine launch.
     #[arg(long)]
     pub(crate) dry_run: bool,
+    /// Timing probe only. Runs bundled SWDConsole -t 3 with no serial access.
+    /// Disconnect all download targets. Expected result is an unconfirmed download.
+    #[arg(long, conflicts_with_all = ["dry_run", "skip_boot", "repl_port", "ping", "swd_console", "build"], requires = "timeout")]
+    probe_console: bool,
     /// Require this MI_20 REPL port on the single detected device.
     #[arg(long, conflicts_with = "skip_boot", value_parser = windows::parse_port, value_name = "COMx")]
     repl_port: Option<String>,
@@ -81,6 +84,10 @@ fn cleanup(stage: tempfile::TempDir) -> Result<()> {
 pub fn run(a: Options) -> Result<()> {
     let app = a.app.as_str();
     let timeout = a.timeout;
+    ensure!(
+        !a.probe_console || timeout == 3,
+        "--probe-console requires --timeout 3"
+    );
     ensure!(!a.ping || app != "bringup", "bringup does not support PING");
     let root = root()?;
     if a.build {
@@ -94,7 +101,7 @@ pub fn run(a: Options) -> Result<()> {
         );
     }
     let bundled = root.join("tools").join("swdconsole").join("SWDConsole.exe");
-    let engine = if let Some(path) = a.swd_console {
+    let engine = if let Some(path) = &a.swd_console {
         std::path::absolute(path)?
     } else if bundled.is_file() {
         bundled.clone()
@@ -112,6 +119,10 @@ pub fn run(a: Options) -> Result<()> {
         engine.display()
     );
     let builtin = bundled.is_file() && engine.canonicalize()? == bundled.canonicalize()?;
+    ensure!(
+        !a.probe_console || builtin,
+        "the probe requires the bundled SWDConsole"
+    );
     let hash = sha256(&fs::read(&engine)?);
     ensure!(
         !builtin || hash == ENGINE,
@@ -140,16 +151,13 @@ pub fn run(a: Options) -> Result<()> {
         println!("DRY RUN PASS app={app} (offline only)");
         return Ok(());
     }
-    download(
-        &exe,
-        &blf,
-        stage.path(),
-        timeout,
-        a.skip_boot,
-        a.repl_port.as_deref(),
-    )?;
-    cleanup(stage)?;
+    let result = download(&exe, &blf, stage.path(), timeout, &a);
+    if let Err(e) = cleanup(stage) {
+        result.with_context(|| format!("cleanup also failed: {e:#}"))?;
+        return Err(e);
+    }
     println!("Flash staging directory removed");
+    result?;
     wait_repl(a.ping).context("checking REPL after download")
 }
 
@@ -258,14 +266,17 @@ impl Progress {
         {
             self.fail(line.into())
         }
-        self.initialized |= s.contains("initializebl successfully");
+        let init = s.find("initializebl successfully");
+        let prompt = s.find("please plug in usb device");
+        let ordered = self.initialized || matches!((init,prompt), (Some(i), Some(p)) if i<p);
+        self.initialized |= init.is_some();
         self.completed |= s.contains("download completed successfully");
         if !skip
             && !self.attempted
-            && self.initialized
+            && ordered
             && !self.completed
             && self.failure.is_none()
-            && s.contains("please plug in usb device")
+            && prompt.is_some()
         {
             self.attempted = true;
             true
@@ -277,113 +288,112 @@ impl Progress {
         code == Some(0) && self.failure.is_none() && self.completed && (skip || self.attempted)
     }
 }
-fn drain(stream: impl Read + Send + 'static, tx: mpsc::Sender<io::Result<Vec<u8>>>) {
-    thread::spawn(move || {
-        for line in BufReader::new(stream).split(b'\n') {
-            let stop = line.is_err();
-            if tx.send(line).is_err() || stop {
-                break;
-            }
-        }
-    });
-}
-fn download(
-    exe: &Path,
-    blf: &Path,
-    stage: &Path,
-    timeout: u32,
-    skip: bool,
-    port: Option<&str>,
-) -> Result<()> {
+fn download(exe: &Path, blf: &Path, stage: &Path, timeout: u32, options: &Options) -> Result<()> {
+    let skip = options.skip_boot;
     windows::check_download_tools().context("checking for conflicting download tools")?;
     println!("Download tool process check passed");
     let before =
         Inventory::from(windows::devices().context("enumerating USB devices before download")?);
-    let target = before
-        .target(skip, port)
-        .context("selecting a unique download target")?;
-    println!("Single target: {target}");
-    let mut serial = if skip {
+    let target = if options.probe_console {
+        ensure!(
+            before.download.is_empty(),
+            "download or Dump device present during probe"
+        );
+        println!("ConPTY probe: no download device, serial disabled");
         None
     } else {
-        Some(
-            windows::serial(target, 1500, false)
-                .context("opening REPL before SWDConsole launch")?,
-        )
+        let target = before
+            .target(skip, options.repl_port.as_deref())
+            .context("selecting a unique download target")?;
+        println!("Single target: {target}");
+        (!skip).then_some(target)
     };
-    let mut child = Command::new(exe)
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW, keep both redirected streams
-        .current_dir(stage)
-        .arg("-f")
-        .arg(blf)
-        .args(["-n", "1", "-t", &timeout.to_string()])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .with_context(|| format!("starting SWDConsole at {}", exe.display()))?;
+    let mut serial = target
+        .map(|p| windows::serial(p, 1500, false))
+        .transpose()
+        .context("opening REPL before SWDConsole launch")?;
+    let scratch = root()?.join("tools/scratch");
+    fs::create_dir_all(&scratch)?;
+    let (raw, path) = tempfile::Builder::new()
+        .prefix("swd-")
+        .suffix(".vt")
+        .tempfile_in(scratch)?
+        .keep()?;
+    println!("Raw ConPTY log: {}", path.display());
+    println!("Starting SWDConsole with ConPTY");
     let start = Instant::now();
     let limit = Duration::from_secs(timeout.min(15).into());
-    let (tx, rx) = mpsc::channel();
-    drain(child.stdout.take().unwrap(), tx.clone());
-    drain(child.stderr.take().unwrap(), tx);
     let mut progress = Progress::default();
-    // Keep draining both pipes on every failure, never kill an active burn or release its stage.
-    loop {
-        if !skip && !progress.attempted && start.elapsed() >= limit {
+    let code = conpty::vendor(exe, blf, stage, timeout, raw, |child, event| {
+        let elapsed = start.elapsed();
+        if target.is_some() && !progress.attempted && elapsed >= limit {
             progress.fail("late ready marker, BOOT suppressed".into());
-            serial.take();
         }
-        if start.elapsed().as_secs() > timeout as u64 + 10 && progress.failure.is_none() {
+        if elapsed.as_secs() > timeout as u64 + 10 {
             progress.fail("vendor timeout exceeded, waiting for exit".into());
         }
-        match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(Ok(bytes)) => {
-                let line = String::from_utf8_lossy(&bytes);
-                let _ = writeln!(io::stdout(), "{}", line.trim_end());
-                if progress.line(&line, skip) {
-                    let mut send = || -> Result<()> {
-                        let mut file = serial.take().context("no REPL")?;
-                        let now = Inventory::from(
-                            windows::devices().context("enumerating USB devices before BOOT")?,
-                        );
-                        now.target(false, Some(target))
-                            .context("rechecking the REPL target before BOOT")?;
-                        ensure!(
-                            now.parents == before.parents
-                                && child
-                                    .try_wait()
-                                    .context("checking SWDConsole before BOOT")?
-                                    .is_none()
-                                && start.elapsed() < limit,
-                            "target changed or engine no longer ready"
-                        );
-                        ensure!(
-                            file.write(b"BOOT\r\n").context("writing BOOT to REPL")? == 6,
-                            "short BOOT write"
-                        );
-                        file.flush().context("flushing BOOT to REPL")?;
-                        Ok(())
-                    };
-                    if let Err(e) = send() {
-                        progress.fail(format!("{e:#}"))
-                    } else {
-                        let _ = writeln!(io::stdout(), "Sent one BOOT to {target}");
-                    }
-                }
-            }
-            Ok(Err(e)) => progress.fail(format!("reading SWDConsole output: {e}")),
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
+        if progress.failure.is_some() {
+            serial.take();
         }
-    }
-    let code = child
-        .wait()
-        .context("waiting for SWDConsole to exit")?
-        .code();
+        let line = match event {
+            conpty::Event::Text(line) => line,
+            conpty::Event::Idle => return,
+            conpty::Event::Error(e) => {
+                progress.fail(format!("ConPTY I/O: {e}"));
+                return;
+            }
+        };
+        let _ = writeln!(
+            io::stdout(),
+            "[+{} ms] {}",
+            elapsed.as_millis(),
+            line.trim_end()
+        );
+        if !progress.line(&line, skip) {
+            return;
+        }
+        let Some(target) = target else {
+            let _ = writeln!(
+                io::stdout(),
+                "Probe observed ordered ready markers at +{} ms, no BOOT",
+                elapsed.as_millis()
+            );
+            return;
+        };
+        let mut send = || -> Result<()> {
+            let mut file = serial.take().context("no REPL")?;
+            let now =
+                Inventory::from(windows::devices().context("enumerating USB devices before BOOT")?);
+            now.target(false, Some(target))
+                .context("rechecking the REPL target before BOOT")?;
+            ensure!(
+                now.parents == before.parents
+                    && !child.exited().context("checking SWDConsole before BOOT")?
+                    && start.elapsed() < limit,
+                "target changed or engine no longer ready"
+            );
+            ensure!(
+                file.write(b"BOOT\r\n").context("writing BOOT to REPL")? == 6,
+                "short BOOT write"
+            );
+            file.flush().context("flushing BOOT to REPL")?;
+            Ok(())
+        };
+        if let Err(e) = send() {
+            progress.fail(format!("{e:#}"));
+        } else {
+            let _ = writeln!(io::stdout(), "Sent one BOOT to {target}");
+        }
+    })
+    .with_context(|| format!("running SWDConsole with ConPTY at {}", exe.display()))?;
+    println!(
+        "ConPTY EOF, reader joined at +{} ms",
+        start.elapsed().as_millis()
+    );
+    let code = Some(code);
     println!("SWDConsole exit={code:?}, completed={}", progress.completed);
     ensure!(
-        progress.confirmed(skip, code),
+        progress.confirmed(skip, code) && !options.probe_console,
         "Download unconfirmed. No retry. {}",
         progress
             .failure

@@ -107,3 +107,43 @@ fn probe_and_copy() {
             .contains("hash mismatch")
     );
 }
+#[test]
+fn ordered_prompt_and_timeout_with_zero_exit() {
+    let mut reversed = Progress::default();
+    assert!(!reversed.line(
+        "please plug in USB device   InitializeBL successfully",
+        false
+    ));
+    assert!(!reversed.attempted);
+    let mut p = Progress::default();
+    assert!(p.line(
+        "InitializeBL successfully   please plug in USB device",
+        false
+    ));
+    assert!(!p.line("please plug in USB device", false));
+    p.line(
+        "SWDConsole download images timeout,please increase timeout time to retry",
+        false,
+    );
+    p.line("Download Completed successfully", false);
+    assert!(!p.confirmed(false, Some(0)));
+    assert!(!p.confirmed(true, Some(0)));
+}
+#[test]
+fn probe_is_separate_from_download_and_dry_run() {
+    use clap::Parser;
+    let args = [
+        "ec200a-cli",
+        "flash",
+        "--app",
+        "net_demo",
+        "--probe-console",
+        "--timeout",
+        "3",
+    ];
+    assert!(crate::Cli::try_parse_from(args).is_ok());
+    for flag in ["--skip-boot", "--ping", "--dry-run", "--build"] {
+        assert!(crate::Cli::try_parse_from(args.into_iter().chain([flag])).is_err());
+    }
+    assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--repl-port", "COM19"])).is_err());
+}

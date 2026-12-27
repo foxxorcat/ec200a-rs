@@ -6,6 +6,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
+anstyle-parse = "1"
 anyhow = "1"
 clap = { version = "4.6", default-features = false, features = ["std", "derive", "help", "usage", "error-context"] }
 crc32fast = "1.5"
@@ -17,11 +18,14 @@ tempfile = "3"
 zip = { version = "9.9", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
-# Share the bindings already used by serialport. Only the extra inventory checks need them here.
+# Share serialport's bindings for the inventory checks and ConPTY host.
 windows-sys = { version = "0.52", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
 ] }
 
 [profile.test]
