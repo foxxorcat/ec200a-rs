@@ -68,7 +68,7 @@ pub enum Verification<'a> {
 /// Raw OSLO heap telemetry for repeated connection tests. It includes other
 /// users of the OS heap, and does not measure the Rust APP heap.
 pub fn oslo_free_heap() -> u32 {
-    unsafe { ec200a_sys::ffi::ql_rtos_get_free_heap_size() }
+    crate::sys::heap_free()
 }
 
 fn bio_result(r: Result<usize, Error>, want: i32, failed: i32) -> i32 {

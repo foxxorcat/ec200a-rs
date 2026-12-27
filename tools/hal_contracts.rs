@@ -205,3 +205,22 @@ pub async fn datagrams(
         Err(e) => Err(e),
     }
 }
+
+pub fn diagnostics(
+    cells: &ec200a_hal::net::cellular::CellInfo,
+) -> Result<(), ec200a_hal::sys::Error> {
+    use ec200a_hal::{net::cellular::LteCell, sys};
+    let _: sys::PowerOnReason = sys::power_on_reason();
+    let _: sys::PowerDownReason = sys::power_down_reason();
+    let _: u32 = sys::heap_free();
+    for get in [sys::firmware_version, sys::model, sys::serial_number] {
+        let _: &[u8] = get()?.as_bytes();
+    }
+    #[cfg(hw_version)]
+    let _ = sys::hardware_version(); // #140 is a success-only stub.
+    #[cfg(log_sn)]
+    let _ = &sys::serial_number()? as &dyn core::fmt::Debug;
+    let _: Option<&LteCell> = cells.serving_cells_lte().next();
+    let _: Option<&LteCell> = cells.neighbors_lte().next();
+    Ok(())
+}

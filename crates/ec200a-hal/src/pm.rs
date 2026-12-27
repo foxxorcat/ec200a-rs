@@ -204,12 +204,12 @@ impl<'d> Pm<'d> {
     /// OSLO reason code for this boot (0 unknown, 1 key, 2 reset, 3 VBAT,
     /// 4 RTC, 5 watchdog/exception, 6 VBUS). Preserve unrecognized values.
     pub fn power_on_reason(&self) -> i32 {
-        unsafe { ffi::ql_get_powerup_reason() }
+        crate::sys::power_on_reason().raw()
     }
 
     /// Previous shutdown (0 unknown, 1 normal, 2 overvoltage, 3 undervoltage,
     /// 4 overtemperature, 5 watchdog, 6 low VRTC).
     pub fn power_down_reason(&self) -> i32 {
-        unsafe { ffi::ql_get_powerdown_reason() }
+        crate::sys::power_down_reason().raw()
     }
 }

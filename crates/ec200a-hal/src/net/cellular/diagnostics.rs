@@ -59,6 +59,20 @@ pub struct LteCell {
     pub strength: i32,
 }
 
+impl LteCell {
+    // Strength and classification can vary between records of one cell.
+    fn identity(&self) -> [u32; 6] {
+        [
+            self.eci,
+            self.mcc,
+            self.mnc,
+            self.tac,
+            self.pci,
+            self.earfcn,
+        ]
+    }
+}
+
 #[repr(C)]
 #[derive(Default)]
 struct Cells<T> {
@@ -94,11 +108,49 @@ impl CellInfo {
     pub fn umts_raw(&self) -> &[[u32; 9]] {
         self.umts.used()
     }
+    /// Raw LTE section, including duplicates, sentinels and unknown flags.
     pub fn lte(&self) -> &[LteCell] {
         self.lte.used()
     }
+
+    /// First serving record in modem order, if any.
     pub fn serving_lte(&self) -> Option<&LteCell> {
         self.lte().iter().find(|c| c.flag == 0)
+    }
+
+    /// All distinct flag-0 identities. Retains the first measurement per cell.
+    pub fn serving_cells_lte(&self) -> impl Iterator<Item = &LteCell> + Clone {
+        self.distinct_lte(false)
+    }
+
+    /// Distinct neighbors (flags 1..=3). Serving identities take precedence
+    /// even if they occur later. Other flags remain available via [`Self::lte`].
+    pub fn neighbors_lte(&self) -> impl Iterator<Item = &LteCell> + Clone {
+        self.distinct_lte(true)
+    }
+
+    fn distinct_lte(&self, neighbors: bool) -> impl Iterator<Item = &LteCell> + Clone {
+        let cells = self.lte();
+        // At most ten entries. Scan in place instead of copying a key table.
+        cells.iter().enumerate().filter_map(move |(i, cell)| {
+            let selected = |c: &LteCell| {
+                if neighbors {
+                    (1..=3).contains(&c.flag)
+                } else {
+                    c.flag == 0
+                }
+            };
+            if !selected(cell) {
+                return None;
+            }
+            let same = |c: &LteCell| c.identity() == cell.identity();
+            if (neighbors && cells.iter().any(|c| c.flag == 0 && same(c)))
+                || cells[..i].iter().any(|c| selected(c) && same(c))
+            {
+                return None;
+            }
+            Some(cell)
+        })
     }
 }
 

@@ -37,6 +37,9 @@ oslo_binding!(ql_machine_wdt_init, QL_MACHINE_WDT_INIT);
 oslo_binding!(ql_machine_wdt_feed, QL_MACHINE_WDT_FEED);
 oslo_binding!(ql_machine_wdt_stop, QL_MACHINE_WDT_STOP);
 oslo_binding!(ql_dev_get_imei, QL_DEV_GET_IMEI);
+oslo_binding!(ql_dev_get_firmware_version, QL_DEV_GET_FIRMWARE_VERSION);
+oslo_binding!(ql_dev_get_model, QL_DEV_GET_MODEL);
+oslo_binding!(ql_dev_get_sn, QL_DEV_GET_SN);
 oslo_binding!(ql_sim_get_imsi, QL_SIM_GET_IMSI);
 oslo_binding!(ql_sim_get_iccid, QL_SIM_GET_ICCID);
 oslo_binding!(ql_nw_get_signal_strength, QL_NW_GET_SIGNAL_STRENGTH);
@@ -154,6 +157,10 @@ unsafe extern "C" {
     pub fn ql_machine_wdt_feed() -> i32;
     pub fn ql_machine_wdt_stop() -> i32;
     pub fn ql_dev_get_imei(out: *mut u8, len: u32) -> i32;
+    // #135..137 require cap > strlen and copy only the content, no NUL.
+    pub fn ql_dev_get_firmware_version(out: *mut u8, cap: u32) -> i32;
+    pub fn ql_dev_get_model(out: *mut u8, cap: u32) -> i32;
+    pub fn ql_dev_get_sn(out: *mut u8, cap: u32) -> i32;
     pub fn ql_sim_get_imsi(out: *mut u8, len: u32) -> i32;
     pub fn ql_sim_get_iccid(out: *mut u8, len: u32) -> i32;
     pub fn ql_nw_get_signal_strength(out: *mut i32) -> i32;

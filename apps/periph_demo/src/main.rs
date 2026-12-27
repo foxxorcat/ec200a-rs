@@ -16,7 +16,6 @@ use ec200a_hal::download;
 use ec200a_hal::fs::{Fs, OpenMode};
 use ec200a_hal::gpio::{ExtiInput, Output, Pull};
 use ec200a_hal::i2c::{I2c0, I2cMode};
-use ec200a_hal::os;
 use ec200a_hal::peripherals::Peripherals;
 use ec200a_hal::pm::{Pm, PmSnapshot};
 use ec200a_hal::port3::{self, Port3};
@@ -24,6 +23,7 @@ use ec200a_hal::rtc::{self, DateTime, Rtc};
 use ec200a_hal::spi::Spi;
 use ec200a_hal::uart::Uart;
 use ec200a_hal::wdt::{StartError, Wdt};
+use ec200a_hal::{os, sys};
 use ec200a_rt::{crash, embassy};
 use ec200a_sys::{diag, ffi};
 use embassy_time::{Duration, Timer, with_timeout};
@@ -952,10 +952,9 @@ async fn dispatch(
         b"FS_KEEP" => cmd_fs_keep(p),
         b"FS_READ" => cmd_fs_read(p),
         b"STATUS" => {
-            let pm = Pm::new(p.pm.reborrow());
             Line::new().s(b"STATUS periph_demo ticks_5ms=").u(os::systicks())
-                .s(b" power_on_reason=").i(pm.power_on_reason())
-                .s(b" power_down_reason=").i(pm.power_down_reason()).s(b"\r\n").send();
+                .s(b" power_on_reason=").i(sys::power_on_reason().raw())
+                .s(b" power_down_reason=").i(sys::power_down_reason().raw()).s(b"\r\n").send();
         }
         b"RNG" => cmd_rng(),
         b"PM" if arg.is_empty() => cmd_pm(p),

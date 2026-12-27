@@ -91,6 +91,7 @@ pub mod rng;
 pub mod rtc;
 #[cfg(feature = "periph")]
 pub mod spi;
+pub mod sys;
 #[cfg(feature = "periph")]
 pub mod uart;
 #[cfg(all(any(feature = "net", feature = "periph"), feature = "embassy"))]

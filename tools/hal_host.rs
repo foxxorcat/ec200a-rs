@@ -338,7 +338,116 @@ mod pwm_io {
         CLOCKS[abi::CLOCKS.iter().position(|&x| x == a).unwrap()].store(v, SeqCst);
     }
 }
+#[path = "../crates/ec200a-hal/src/sys.rs"]
+mod sys;
 mod udp_mock;
+
+#[test]
+fn read_only_system_diagnostics_preserve_unknowns_and_bound_text() {
+    use sys::{PowerDownReason as Down, PowerOnReason as On};
+    let boots = [
+        On::Unknown(0),
+        On::PowerKey,
+        On::Reset,
+        On::Vbat,
+        On::Rtc,
+        On::WatchdogOrException,
+        On::Vbus,
+    ];
+    let stops = [
+        Down::Unknown(0),
+        Down::Normal,
+        Down::OverVoltage,
+        Down::UnderVoltage,
+        Down::OverTemperature,
+        Down::Watchdog,
+        Down::LowVrtc,
+    ];
+    for (i, (on, down)) in boots.into_iter().zip(stops).enumerate() {
+        let raw = i as i32;
+        assert_eq!((On::from(raw), Down::from(raw)), (on, down));
+        assert_eq!((on.raw(), down.raw()), (raw, raw));
+    }
+    for n in [-1, 7, i32::MAX] {
+        assert_eq!(On::from(n), On::Unknown(n));
+        assert_eq!(Down::from(n), Down::Unknown(n));
+        assert_eq!((On::from(n).raw(), Down::from(n).raw()), (n, n));
+    }
+    assert_eq!(sys::power_on_reason(), On::Reset);
+    assert_eq!(sys::power_down_reason(), Down::Watchdog);
+    assert_eq!(sys::heap_free(), 1_575_392);
+    assert_eq!(sys::firmware_version().unwrap().as_bytes(), b"BETA0905");
+    assert_eq!(sys::model().unwrap().as_bytes(), b"EC200A");
+    assert_eq!(sys::serial_number().unwrap().as_bytes(), b"mock-sn");
+    for (mode, err) in [
+        (1, sys::Error::Os(1)),
+        (2, sys::Error::InvalidResponse),
+        (3, sys::Error::InvalidResponse),
+    ] {
+        ffi::SN_CASE.store(mode, SeqCst);
+        assert_eq!(sys::serial_number().err(), Some(err));
+    }
+    ffi::SN_CASE.store(4, SeqCst);
+    assert_eq!(sys::serial_number().unwrap().as_bytes(), &[b'x'; 63]);
+    ffi::SN_CASE.store(0, SeqCst);
+}
+
+#[test]
+fn lte_views_deduplicate_identities_without_losing_unknown_flags() {
+    use net::{
+        cellular::{CellInfo, Modem},
+        error::Error,
+    };
+    assert_eq!((size_of::<CellInfo>(), align_of::<CellInfo>()), (1024, 4));
+    let modem = Modem::new(1).unwrap();
+    let mut raw = [0u32; 256];
+    const LTE: usize = 0x2b8 / 4;
+    let snapshot = |words| {
+        *ffi::CELLS.lock().unwrap() = words;
+        modem.cell_info()
+    };
+    assert!(snapshot(raw).unwrap().serving_lte().is_none());
+    raw[LTE] = 1;
+    raw[LTE + 1] = 11;
+    assert!(matches!(snapshot(raw), Err(Error::InvalidArg)));
+    for count in [3, 6] {
+        raw[LTE + 1] = count;
+        let cells = snapshot(raw).unwrap();
+        assert_eq!(cells.lte().len(), count as usize);
+        assert_eq!(cells.serving_cells_lte().count(), 1);
+        assert_eq!(cells.neighbors_lte().count(), 0);
+    }
+    raw[LTE + 1] = 10;
+    let entries = &mut raw[LTE + 2..];
+    for (i, record) in entries.chunks_exact_mut(8).enumerate() {
+        record.copy_from_slice(&[0, 123, 460, 1, 7, 10, 1800, (-80 - i as i32) as u32]);
+    }
+    entries[0] = 2; // Also appears later as serving. Serving wins.
+    entries[3 * 8 + 1] = 987;
+    entries[3 * 8] = 77; // Diagnostic only, still visible via lte().
+    for i in 4..10 {
+        entries[i * 8] = 1 + (i as u32 % 3);
+        entries[i * 8 + i - 3] += 1; // Each of the six identity fields is significant.
+    }
+    let cells = snapshot(raw).unwrap();
+    assert_eq!(cells.lte()[3].flag, 77);
+    assert_eq!(cells.serving_cells_lte().count(), 1);
+    assert_eq!(cells.serving_lte().unwrap().strength, -81);
+    assert_eq!(cells.neighbors_lte().count(), 6);
+    // A genuinely different serving identity must not disappear.
+    raw[LTE + 2 + 16 + 1] += 2;
+    assert_eq!(snapshot(raw).unwrap().serving_cells_lte().count(), 2);
+    raw[LTE + 2 + 16 + 1] -= 2;
+    raw[LTE + 1] = 4;
+    raw[LTE + 2 + 8] = 1;
+    raw[LTE + 2 + 16] = 3;
+    let cells = snapshot(raw).unwrap();
+    assert!(cells.serving_lte().is_none());
+    assert_eq!(cells.neighbors_lte().count(), 1);
+    assert_eq!(cells.neighbors_lte().next().unwrap().strength, -80);
+    raw[LTE] = 0;
+    assert!(snapshot(raw).unwrap().lte().is_empty());
+}
 
 #[path = "../crates/ec200a-hal/src/net"]
 mod net {
@@ -464,7 +573,6 @@ mod ffi {
         pub fn ql_nw_get_csq(out: *mut u32) -> i32;
         pub fn ql_nw_get_signal_strength(out: *mut i32) -> i32;
         pub fn ql_nw_get_operator_name(out: *mut [u8; 74]) -> i32;
-        pub fn ql_nw_get_cell_info(out: *mut [u32; 256]) -> i32;
         pub fn ql_nw_get_nitz_time_info(out: *mut [u32; 10]) -> i32;
         pub fn ql_sim_get_card_status(out: *mut i32) -> i32;
         pub fn ql_nw_get_reg_status(out: *mut u8) -> i32;
@@ -527,10 +635,42 @@ mod ffi {
         unreachable!()
     }
     pub unsafe fn ql_get_powerup_reason() -> i32 {
-        unreachable!()
+        2
     }
     pub unsafe fn ql_get_powerdown_reason() -> i32 {
-        unreachable!()
+        5
+    }
+    pub unsafe fn ql_rtos_get_free_heap_size() -> u32 {
+        1_575_392
+    }
+    pub static CELLS: std::sync::Mutex<[u32; 256]> = std::sync::Mutex::new([0; 256]);
+    pub unsafe fn ql_nw_get_cell_info(out: *mut [u32; 256]) -> i32 {
+        unsafe { out.write(*CELLS.lock().unwrap()) };
+        0
+    }
+    pub static SN_CASE: AtomicU32 = AtomicU32::new(0);
+    unsafe fn device_text(out: *mut u8, cap: u32, data: &[u8]) -> i32 {
+        assert_eq!(cap, 64);
+        let bytes = unsafe { &mut *out.cast::<[u8; 64]>() };
+        assert_eq!(bytes, &[0; 64]);
+        bytes[..data.len()].copy_from_slice(data);
+        0
+    }
+    pub unsafe extern "C" fn ql_dev_get_firmware_version(out: *mut u8, cap: u32) -> i32 {
+        unsafe { device_text(out, cap, b"BETA0905") }
+    }
+    pub unsafe extern "C" fn ql_dev_get_model(out: *mut u8, cap: u32) -> i32 {
+        unsafe { device_text(out, cap, b"EC200A\0ignored") }
+    }
+    pub unsafe extern "C" fn ql_dev_get_sn(out: *mut u8, cap: u32) -> i32 {
+        let data: &[u8] = match SN_CASE.load(SeqCst) {
+            1 => return 1,
+            2 => b"",
+            3 => &[b'x'; 64],
+            4 => &[b'x'; 63],
+            _ => b"mock-sn",
+        };
+        unsafe { device_text(out, cap, data) }
     }
 
     pub static FEEDS: AtomicU32 = AtomicU32::new(0);

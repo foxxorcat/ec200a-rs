@@ -651,6 +651,10 @@ pub const QL_MACHINE_WDT_INIT: usize = 0x06AD_A2F7;
 pub const QL_MACHINE_WDT_FEED: usize = 0x06AD_A365;
 pub const QL_MACHINE_WDT_STOP: usize = 0x06AD_A391;
 pub const QL_DEV_GET_IMEI: usize = 0x06AC_9EA5;
+// BETA0905 #135..137. #140 returns success without producing any text.
+pub const QL_DEV_GET_FIRMWARE_VERSION: usize = 0x06AC_9EEB;
+pub const QL_DEV_GET_MODEL: usize = 0x06AC_9F0D;
+pub const QL_DEV_GET_SN: usize = 0x06AC_9F35;
 pub const QL_SIM_GET_IMSI: usize = 0x06A5_62C7;
 pub const QL_SIM_GET_ICCID: usize = 0x06A5_6313;
 pub const QL_NW_GET_SIGNAL_STRENGTH: usize = 0x06AB_2151;

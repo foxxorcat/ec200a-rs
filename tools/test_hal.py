@@ -1,4 +1,4 @@
-"""Check real ARM API contracts, then run native peripheral and TCP mocks. No devices."""
+"""Check real ARM API contracts, then run native peripheral and network mocks. No devices."""
 import json
 from pathlib import Path
 import subprocess
@@ -28,6 +28,7 @@ def contracts():
                            ('reuse_fs', 'E0499'), ('reuse_pin', 'E0499'),
                            ('reuse_pwm', 'E0499'), ('wrong_pwm_pin', 'E0308'),
                            ('raw_adc', 'E0308'), ('rtc_alarm', 'E0599'), ('reuse_feeder', 'E0382'),
+                           ('hw_version', 'E0425'), ('log_sn', 'E0277'),
                            ('crypto06', 'E0277'), ('crypto09', 'E0277'),
                            ('crypto10', 'E0277'), ('spi_full_duplex', 'E0277')]:
         proc = subprocess.run([*cmd, '--cfg', case, '--error-format=json'],

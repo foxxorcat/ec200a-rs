@@ -57,7 +57,7 @@ pub(super) fn cell(modem: &Modem) -> Line {
             .i(c.strength),
         None => line.s(" serving=n/a"),
     };
-    let neighbors = cells.lte().iter().filter(|c| c.flag != 0);
+    let neighbors = cells.neighbors_lte();
     let mut line = line.s(" neighbors=").u(neighbors.clone().count() as u32);
     for c in neighbors {
         // Bounded PCI/strength summary. Retain the total even if elided.
