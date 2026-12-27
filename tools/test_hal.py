@@ -26,6 +26,8 @@ def contracts():
     for case, expected in [('drop_async_listener', 'E0505'), ('drop_sync_listener', 'E0505'),
                            ('release_port3', 'E0505'), ('reuse_uart_rx', 'E0499'),
                            ('reuse_fs', 'E0499'), ('reuse_pin', 'E0499'),
+                           ('reuse_pwm', 'E0499'), ('wrong_pwm_pin', 'E0308'),
+                           ('raw_adc', 'E0308'), ('rtc_alarm', 'E0599'), ('reuse_feeder', 'E0382'),
                            ('crypto06', 'E0277'), ('crypto09', 'E0277'),
                            ('crypto10', 'E0277'), ('spi_full_duplex', 'E0277')]:
         proc = subprocess.run([*cmd, '--cfg', case, '--error-format=json'],
@@ -46,7 +48,7 @@ def main():
                                 'rand_core', 'rand_core_06', 'rand_core_09')
     exe = OUT / ('hal_host.exe' if sys.platform == 'win32' else 'hal_host')
     subprocess.run(['rustc', '--edition=2024', '--test', '--cfg', 'feature="periph"',
-                    '--cfg', 'feature="embassy"', '--cfg', 'feature="rng"',
+                    '--cfg', 'feature="embassy"', '--cfg', 'feature="rng"', '--cfg', 'feature="pwm"',
                     '--cfg', 'feature="eh02"', '--cfg', 'feature="eio06"',
                     '--cfg', 'feature="rand-core-06"', '--cfg', 'feature="rand-core-09"',
                     *deps, 'tools/hal_host.rs', '-o', exe],

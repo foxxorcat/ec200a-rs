@@ -140,10 +140,32 @@ mod os {
         }
     }
 }
-mod addr {
-    pub const UART_BAUD: u32 = 115200;
-    pub const UART_PORT_REPL: u32 = 3;
-    pub const USB_TX_GATE: usize = 0; // never accessed on the host
+#[path = "../crates/ec200a-hal/src/adc.rs"]
+mod adc;
+#[path = "../crates/ec200a-sys/src/addr.rs"]
+mod addr;
+#[path = "../crates/ec200a-hal/src/pm.rs"]
+mod pm;
+#[path = "../crates/ec200a-hal/src/pwm.rs"]
+mod pwm;
+#[path = "../crates/ec200a-hal/src/rtc.rs"]
+mod rtc;
+#[path = "../crates/ec200a-hal/src/wdt.rs"]
+mod wdt;
+mod pwm_io {
+    use super::*;
+    use addr::pwm as abi;
+    pub static CLOCKS: [AtomicU32; 2] = [AtomicU32::new(0x10), AtomicU32::new(0x10)];
+    pub static MISMATCH: AtomicU32 = AtomicU32::new(0);
+    pub unsafe fn read(a: usize) -> u32 {
+        if let Some((_, w)) = abi::PROBES.iter().find(|p| p.0 == a) {
+            return w ^ MISMATCH.load(SeqCst);
+        }
+        CLOCKS[abi::CLOCKS.iter().position(|&x| x == a).unwrap()].load(SeqCst)
+    }
+    pub unsafe fn write(a: usize, v: u32) {
+        CLOCKS[abi::CLOCKS.iter().position(|&x| x == a).unwrap()].store(v, SeqCst);
+    }
 }
 mod ffi {
     use super::*;
@@ -154,7 +176,116 @@ mod ffi {
     pub static READS: AtomicU32 = AtomicU32::new(0);
     pub static WRITES: AtomicU32 = AtomicU32::new(0);
     pub static CALLBACKS: AtomicU32 = AtomicU32::new(0);
-    pub unsafe fn ql_gpio_init(_: u32, _: u32, _: u32, _: u32) -> i32 {
+    pub static VOTES: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(Vec::new());
+    pub static FAIL_VOTE: AtomicI32 = AtomicI32::new(0);
+    pub static FAIL_DELETE: AtomicI32 = AtomicI32::new(0);
+    fn trace(event: &'static str) {
+        VOTES.lock().unwrap().push(event);
+        thread::yield_now();
+    }
+    pub unsafe fn ql_autosleep_enable_safty(_: u32) -> i32 {
+        trace("master");
+        0
+    }
+    pub unsafe fn ql_sleep_flags_create(node: *mut *mut u8, _: u32) -> i32 {
+        trace("create");
+        unsafe {
+            node.write(std::ptr::NonNull::<u8>::dangling().as_ptr());
+        }
+        0
+    }
+    pub unsafe fn ql_sleep_flags_set(_: *mut u8, v: u32, mode: u32) -> i32 {
+        match (v, mode) {
+            (1, 0) => trace("set"),
+            (0, 2) => trace("clear"),
+            _ => unreachable!(),
+        }
+        FAIL_VOTE.swap(0, SeqCst)
+    }
+    pub unsafe fn ql_sleep_flags_group_delete(_: *mut u8) -> i32 {
+        trace("delete");
+        FAIL_DELETE.swap(0, SeqCst)
+    }
+    pub unsafe fn ql_usb_get_connect_state() -> i32 {
+        unreachable!()
+    }
+    pub unsafe fn ql_get_battery_vol() -> u32 {
+        unreachable!()
+    }
+    pub unsafe fn ql_get_powerup_reason() -> i32 {
+        unreachable!()
+    }
+    pub unsafe fn ql_get_powerdown_reason() -> i32 {
+        unreachable!()
+    }
+
+    pub static FEEDS: AtomicU32 = AtomicU32::new(0);
+    pub static STOPS: AtomicU32 = AtomicU32::new(0);
+    pub unsafe fn ql_machine_wdt_init(config: *const [i32; 3]) -> i32 {
+        assert_eq!(unsafe { *config }, [0, 60, 60]);
+        0
+    }
+    pub unsafe fn ql_machine_wdt_feed() -> i32 {
+        FEEDS.fetch_add(1, SeqCst);
+        0
+    }
+    pub unsafe fn ql_machine_wdt_stop() -> i32 {
+        STOPS.fetch_add(1, SeqCst);
+        0
+    }
+
+    pub static RAW_TICKS: AtomicU32 = AtomicU32::new(u32::MAX);
+    pub static RTC_WRITES: AtomicU32 = AtomicU32::new(0);
+    pub unsafe fn ql_adc_init() -> i32 {
+        0
+    }
+    pub unsafe fn ql_adc_deinit() -> i32 {
+        0
+    }
+    pub unsafe fn ql_adc_read(ch: u32, out: *mut u16) -> i32 {
+        assert!(ch < 2);
+        RAW_TICKS.fetch_add(32, SeqCst);
+        os::TICKS.fetch_add(ch, SeqCst);
+        unsafe {
+            out.write(1234 + ch as u16);
+        }
+        1
+    }
+    pub unsafe fn ql_rtc_get_ticks() -> u32 {
+        RAW_TICKS.load(SeqCst)
+    }
+    pub unsafe fn ql_rtc_get_time(time: *mut [i32; 7]) -> i32 {
+        unsafe {
+            time.write([3, 2, 1, 29, 2, 2024, 4]);
+        }
+        0
+    }
+    pub unsafe fn ql_rtc_set_time(time: *const [i32; 7]) -> i32 {
+        assert_eq!(unsafe { *time }, [3, 2, 1, 29, 2, 2024, 0]);
+        RTC_WRITES.fetch_add(1, SeqCst);
+        0
+    }
+    pub static PAD: std::sync::Mutex<Vec<(u32, u32, u32, u32)>> = std::sync::Mutex::new(Vec::new());
+    pub static PWM_ARGS: std::sync::Mutex<Vec<(u32, [u32; 3])>> = std::sync::Mutex::new(Vec::new());
+    pub static PWM_FAIL: AtomicI32 = AtomicI32::new(0);
+    pub static GROUP_OFF: AtomicU32 = AtomicU32::new(0);
+    pub unsafe fn ql_pwm_config_plus_ex(chip: u32, config: *const [u32; 3]) -> i32 {
+        PWM_ARGS.lock().unwrap().push((chip, unsafe { *config }));
+        pwm_io::CLOCKS[0].fetch_or(1, SeqCst);
+        0
+    }
+    pub unsafe fn ql_pwm_enable(chip: u32) -> i32 {
+        pwm_io::CLOCKS[(chip - 117) as usize].fetch_or(2, SeqCst);
+        PWM_FAIL.swap(0, SeqCst)
+    }
+    pub unsafe fn ql_pwm_disable(chip: u32) -> i32 {
+        pwm_io::CLOCKS[(chip - 117) as usize].fetch_and(!2, SeqCst);
+        pwm_io::CLOCKS[0].fetch_and(!1, SeqCst);
+        GROUP_OFF.fetch_add(1, SeqCst);
+        0
+    }
+    pub unsafe fn ql_gpio_init(n: u32, dir: u32, pull: u32, level: u32) -> i32 {
+        PAD.lock().unwrap().push((n, dir, pull, level));
         0
     }
     pub unsafe fn ql_gpio_deinit(_: u32) -> i32 {
@@ -674,4 +805,233 @@ fn rng_explicit_seed_and_clock_are_reproducible() {
     os::TICKS.store(43, SeqCst);
     assert_eq!(timed.next_u32(), 0xa15c_02b7);
     assert_ne!(timed.next_u32(), Rng::from_ticks(54).next_u32());
+}
+
+#[test]
+fn pm_fingerprint_rejects_each_mismatch_before_pm_data() {
+    use addr::pm as abi;
+    use pm::{SnapshotError, Width::*, read_snapshot};
+    use std::cell::Cell;
+    let count = Cell::new(0);
+    for (index, &(bad, _)) in abi::PROBES.iter().enumerate() {
+        count.set(0);
+        assert_eq!(
+            read_snapshot(|a, width| {
+                assert!(matches!(width, Word));
+                let (expected, w) = abi::PROBES[count.get()];
+                count.set(count.get() + 1);
+                assert_eq!(a, expected);
+                w ^ u32::from(a == bad)
+            }),
+            Err(SnapshotError::Unsupported)
+        );
+        assert_eq!(count.get(), index + 1);
+    }
+    let s = read_snapshot(|a, width| match (a, width) {
+        (abi::ENABLE, Word) => 1,
+        (abi::AUTOSLEEP, Byte) => 0,
+        (abi::NODES, Word) => 2,
+        (abi::USB_BUSY, Word) => 256,
+        (abi::BLOCKERS, Half) => 0xffca,
+        (abi::SYSTEM_SLEEP, Byte) => 0,
+        (abi::SHALLOW, Word) => 123,
+        (abi::D2, Word) => 4,
+        (_, Word) => abi::PROBES.iter().find(|p| p.0 == a).unwrap().1,
+        _ => unreachable!(),
+    })
+    .unwrap();
+    assert!(s.pm_enable_sleep && s.usb_busy && !s.autosleep && !s.system_sleep);
+    assert_eq!(
+        (
+            s.sleep_lock_count,
+            s.blockers,
+            s.shallow_returns,
+            s.d2_returns
+        ),
+        (2, 0x4a, 123, 4)
+    );
+}
+
+#[test]
+fn pm_master_and_vote_transactions_are_serial_and_delete_once() {
+    use ffi::VOTES;
+    let pm = pm::Pm::new(Peri::new(peripherals::Pm));
+    let start = std::sync::Barrier::new(4);
+    thread::scope(|scope| {
+        for id in 0..4 {
+            let (pm, start) = (&pm, &start);
+            scope.spawn(move || {
+                start.wait();
+                for _ in 0..100 {
+                    if id == 0 {
+                        pm.autosleep_enable(true).unwrap();
+                    } else if id == 1 {
+                        pm::autosleep_enable(false).unwrap();
+                    } else if id == 2 {
+                        drop(pm.sleep_lock(id).unwrap());
+                    } else {
+                        pm::SleepLock::acquire(id).unwrap().release().unwrap();
+                    }
+                }
+            });
+        }
+    });
+    let mut trace = std::mem::take(&mut *VOTES.lock().unwrap());
+    assert_eq!(trace.len(), 1000);
+    while let Some(last) = trace.pop() {
+        match last {
+            "master" => (),
+            "set" => assert_eq!(trace.pop(), Some("create")),
+            "delete" => assert_eq!(trace.pop(), Some("clear")),
+            _ => panic!("interleaved: {last}"),
+        }
+    }
+    ffi::FAIL_VOTE.store(1, SeqCst);
+    assert!(matches!(pm.sleep_lock(1), Err(Error(1))));
+    let guard = pm.sleep_lock(2).unwrap();
+    ffi::FAIL_DELETE.store(2, SeqCst);
+    assert_eq!(guard.release(), Err(Error(2)));
+    let guard = pm.sleep_lock(3).unwrap();
+    ffi::FAIL_VOTE.store(3, SeqCst);
+    assert_eq!(guard.release(), Err(Error(3)));
+    assert_eq!(
+        *VOTES.lock().unwrap(),
+        [
+            "create", "set", "delete", "create", "set", "clear", "delete", "create", "set",
+            "clear", "delete"
+        ]
+    );
+}
+
+#[test]
+fn pwm_limits_endpoints_and_shared_gate_in_both_stop_orders() {
+    use ffi::{GROUP_OFF, PAD, PWM_ARGS};
+    use pwm::{Clock::*, Config, Pwm0, Pwm1};
+    let mut a = Peri::new(peripherals::Gpio28);
+    let mut b = Peri::new(peripherals::Gpio30);
+    let clocks = || {
+        [
+            pwm_io::CLOCKS[0].load(SeqCst),
+            pwm_io::CLOCKS[1].load(SeqCst),
+        ]
+    };
+    PAD.lock().unwrap().clear();
+    for (d, p, h) in [
+        (0, 2, 1),
+        (65, 2, 1),
+        (1, 0, 0),
+        (1, 1025, 1),
+        (1, 1025, 1025),
+        (1, 3, 4),
+    ] {
+        assert_eq!(Config::new(Fast, d, p, h), Err(Error::INVALID_ARG));
+    }
+    let wave = Config::new(Slow, 64, 1024, 1023).unwrap();
+    pwm_io::MISMATCH.store(1, SeqCst);
+    assert!(matches!(
+        Pwm0::new(a.reborrow(), wave),
+        Err(Error::UNSUPPORTED)
+    ));
+    pwm_io::MISMATCH.store(0, SeqCst);
+    assert!(PAD.lock().unwrap().is_empty() && PWM_ARGS.lock().unwrap().is_empty());
+    let low = Config::new(Fast, 1, 1, 0).unwrap();
+    let high = Config::new(Fast, 1, 1024, 1024).unwrap();
+    let mut x = Pwm0::new(a.reborrow(), low).unwrap();
+    x.configure(high).unwrap();
+    assert_eq!(*PAD.lock().unwrap(), [(117, 1, 2, 0), (117, 1, 1, 1)]);
+    assert!(PWM_ARGS.lock().unwrap().is_empty());
+    x.configure(wave).unwrap();
+    assert_eq!(
+        PWM_ARGS.lock().unwrap()[0],
+        (117, [64, 1024 << 16 | 1023, 1])
+    );
+    let y = Pwm1::new(b.reborrow(), wave).unwrap();
+    assert_eq!(clocks(), [0x13, 0x12]);
+    x.configure(low).unwrap();
+    assert_eq!(clocks(), [0x11, 0x12]);
+    drop(x);
+    assert_eq!(GROUP_OFF.load(SeqCst), 0);
+    y.stop().unwrap();
+    assert_eq!(clocks(), [0x10, 0x10]);
+    let x = Pwm0::new(a, wave).unwrap();
+    ffi::PWM_FAIL.store(-2, SeqCst);
+    assert!(matches!(Pwm1::new(b.reborrow(), wave), Err(Error(-2))));
+    assert_eq!(clocks(), [0x13, 0x10]);
+    let y = Pwm1::new(b, wave).unwrap();
+    drop(y);
+    assert_eq!(clocks(), [0x13, 0x10]);
+    assert_eq!(GROUP_OFF.load(SeqCst), 1);
+    drop(x);
+    assert_eq!(GROUP_OFF.load(SeqCst), 2);
+    assert_eq!(clocks(), [0x10, 0x10]);
+}
+
+#[test]
+fn progress_registration_is_bounded_and_slots_are_never_recycled() {
+    let progress = wdt::Progress::new();
+    for n in 0..16 {
+        assert_eq!(progress.register().unwrap().mask(), 1 << n);
+    }
+    assert!(progress.register().is_none());
+}
+
+#[test]
+fn watchdog_rejects_stale_or_duplicate_heartbeats_and_latches_miss() {
+    use wdt::{Progress, SupervisionError::Missing, Wdt};
+    let progress = Progress::new();
+    let mut worker = progress.register().unwrap();
+    let mut reactor = progress.register().unwrap();
+    let mut main = progress.register().unwrap();
+    let mut supervisor = Wdt::start(Peri::new(peripherals::Wdt), 60)
+        .unwrap()
+        .supervise(&progress);
+    worker.beat();
+    reactor.beat();
+    main.beat();
+    reactor.beat();
+    assert_eq!(supervisor.finish_window(), Ok(()));
+    main.beat();
+    worker.beat();
+    worker.beat();
+    assert_eq!(supervisor.finish_window(), Err(Missing(reactor.mask())));
+    main.beat();
+    worker.beat();
+    reactor.beat();
+    assert_eq!(supervisor.finish_window(), Err(Missing(reactor.mask())));
+    drop(supervisor);
+    assert_eq!(ffi::FEEDS.load(SeqCst), 1);
+    assert_eq!(ffi::STOPS.load(SeqCst), 0);
+}
+
+#[test]
+fn adc_wrap_and_rtc_validation_keep_read_path_separate() {
+    use adc::{Adc, Channel::*, Sample};
+    os::TICKS.store(u32::MAX, SeqCst);
+    let mut adc = Adc::new(Peri::new(peripherals::Adc)).unwrap();
+    assert_eq!(
+        adc.read_timed(Adc0),
+        Ok(Sample {
+            millivolts: 1234,
+            os_ticks: 0,
+            rtc_ticks: 32
+        })
+    );
+    assert_eq!(
+        adc.read_timed(Adc1),
+        Ok(Sample {
+            millivolts: 1235,
+            os_ticks: 1,
+            rtc_ticks: 32
+        })
+    );
+    let mut rtc = rtc::Rtc::new(Peri::new(peripherals::Rtc));
+    let (time, weekday) = rtc.read().unwrap();
+    assert_eq!(weekday, 4);
+    assert_eq!(
+        rtc.set_with_nvm_write(rtc::DateTime { year: 2025, ..time }),
+        Err(rtc::Error::InvalidCalendar)
+    );
+    assert_eq!(ffi::RTC_WRITES.load(SeqCst), 0);
+    rtc.set_with_nvm_write(time).unwrap();
+    assert_eq!(ffi::RTC_WRITES.load(SeqCst), 1);
 }

@@ -145,3 +145,36 @@ pub fn random(rng: &mut ec200a_hal::rng::Rng) {
         secure(rng);
     }
 }
+
+pub fn onchip(mut p: Peripherals, wdt: ec200a_hal::wdt::Wdt<'_>) {
+    use ec200a_hal::{adc, pm, pwm, rtc, wdt::Progress};
+    let pm = pm::Pm::new(p.pm);
+    let _: Result<pm::PmSnapshot, pm::SnapshotError> = pm.snapshot();
+    let vote: pm::SleepLockGuard = pm.sleep_lock(1).unwrap();
+    vote.release().unwrap();
+    let cfg = pwm::Config::new(pwm::Clock::Fast, 16, 800, 400).unwrap();
+    let a = pwm::Pwm0::new(p.gpio28.reborrow(), cfg).unwrap();
+    let b = pwm::Pwm1::new(p.gpio30.reborrow(), cfg).unwrap();
+    #[cfg(reuse_pwm)]
+    drop(Output::new(p.gpio28.reborrow()));
+    #[cfg(wrong_pwm_pin)]
+    drop(pwm::Pwm1::new(p.gpio46.reborrow(), cfg));
+    drop((a, b));
+    drop(Output::new(p.gpio28.reborrow()));
+    let mut adc = adc::Adc::new(p.adc).unwrap();
+    let _ = adc.read_timed(adc::Channel::Adc0);
+    #[cfg(raw_adc)]
+    let _ = adc.read_mv(2);
+    let mut rtc = rtc::Rtc::new(p.rtc);
+    let _ = rtc.read();
+    #[cfg(rtc_alarm)]
+    let _ = rtc.set_alarm();
+    let progress = Progress::new();
+    let mut heart = progress.register().unwrap();
+    let mut supervisor = wdt.supervise(&progress);
+    #[cfg(reuse_feeder)]
+    drop(wdt);
+    heart.beat();
+    let _ = supervisor.finish_window();
+    supervisor.stop().unwrap();
+}
