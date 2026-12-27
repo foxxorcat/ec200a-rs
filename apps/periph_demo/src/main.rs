@@ -16,8 +16,9 @@ use ec200a_hal::download;
 use ec200a_hal::fs::{Fs, OpenMode};
 use ec200a_hal::gpio::{ExtiInput, Output, Pull};
 use ec200a_hal::i2c::{I2c0, I2cMode};
+use ec200a_hal::os;
 use ec200a_hal::peripherals::Peripherals;
-use ec200a_hal::pm::Pm;
+use ec200a_hal::pm::{Pm, PmSnapshot};
 use ec200a_hal::port3::{self, Port3};
 use ec200a_hal::rtc::{self, DateTime, Rtc};
 use ec200a_hal::spi::Spi;
@@ -734,32 +735,79 @@ fn cmd_fs_read(p: &mut Peripherals) {
 }
 
 fn cmd_pm(p: &mut Peripherals) {
-    let pm = Pm::new(p.pm.reborrow());
-    match pm.autosleep_enable(true) {
-        Ok(()) => {}
-        Err(e) => {
-            put_err(b"autosleep", e.code());
-            return;
-        }
-    }
+    let Ok(s) = Pm::new(p.pm.reborrow()).snapshot() else {
+        return put_line(b"PM", b"Unsupported (BETA0905 fingerprint)");
+    };
     Line::new()
-        .s(b"usb=")
-        .i(pm.usb_connect_state())
+        .s(b"PM PMEnableSleep=")
+        .u(s.pm_enable_sleep.into())
+        .s(b" autosleep=")
+        .u(s.autosleep.into())
+        .s(b" nodes=")
+        .u(s.sleep_lock_count)
+        .s(b" usb_busy=")
+        .u(s.usb_busy.into())
+        .s(b" blockers=")
+        .x(s.blockers.into(), 2)
+        .s(b" system_sleep=")
+        .u(s.system_sleep.into())
+        .s(b" shallow=")
+        .u(s.shallow_returns)
+        .s(b" D2=")
+        .u(s.d2_returns)
         .s(b"\r\n")
         .send();
-    match pm.sleep_lock(0x504d_5f31) {
-        Ok(lock) => {
-            put_line(b"PM", b"SleepLock held");
-            drop(lock);
-            put_line(b"PM", b"SleepLock released OK");
-        }
-        Err(e) => put_err(b"sleep_lock", e.code()),
+    let mut line = Line::new().s(b"PM blocked_by");
+    if s.blockers == 0 {
+        line = line.s(b" none");
     }
+    for (bit, name) in PmSnapshot::BLOCKER_NAMES.iter().enumerate() {
+        if s.blockers & (1 << bit) != 0 {
+            line = line.s(b" ").s(name.as_bytes());
+        }
+    }
+    line.s(b"\r\n").send();
 }
 
-// ---------------------------------------------------------------------------
-// ADC, calendar and software task watchdog
-// ---------------------------------------------------------------------------
+// One independent sample, then ten reads without logging in the timed loop.
+fn adc_stats(adc: &mut Adc<'_>, channel: Channel) -> Result<Line, ec200a_hal::periph::Error> {
+    let first = adc.read_timed(channel)?;
+    let (mut sum_mv, mut sum_ms, mut sum_raw) = (0u32, 0u32, 0u64);
+    let (mut max_ms, mut max_raw) = (0, 0);
+    for _ in 0..10 {
+        let s = adc.read_timed(channel)?;
+        let ms = s.os_ticks.saturating_mul(5);
+        sum_mv += u32::from(s.millivolts);
+        sum_ms = sum_ms.saturating_add(ms);
+        max_ms = max_ms.max(ms);
+        sum_raw += u64::from(s.rtc_ticks);
+        max_raw = max_raw.max(s.rtc_ticks);
+    }
+    Ok(Line::new()
+        .s(b"ADC")
+        .u(channel as u32)
+        .s(b"=")
+        .u(first.millivolts.into())
+        .s(b" mV avg10_mV=")
+        .u(sum_mv / 10)
+        .s(b".")
+        .u(sum_mv % 10)
+        .s(b" ms(single/avg10/max10)=")
+        .u(first.os_ticks.saturating_mul(5))
+        .s(b"/")
+        .u(sum_ms / 10)
+        .s(b".")
+        .u(sum_ms % 10)
+        .s(b"/")
+        .u(max_ms)
+        .s(b" (5ms tick) rtc_ticks=")
+        .u(first.rtc_ticks)
+        .s(b"/")
+        .u((sum_raw / 10) as u32)
+        .s(b"/")
+        .u(max_raw)
+        .s(b"\r\n"))
+}
 
 fn cmd_adc(p: &mut Peripherals, arg: &[u8]) {
     let channels: &[Channel] = match arg {
@@ -773,55 +821,16 @@ fn cmd_adc(p: &mut Peripherals, arg: &[u8]) {
         Err(e) => return put_err(b"adc init", e.code()),
     };
     for &channel in channels {
-        let line = Line::new().s(b"ADC").u(channel as u32);
-        match adc.read_mv(channel) {
-            Ok(mv) => line.s(b"=").u(mv.into()).s(b" mV\r\n").send(),
-            Err(e) => line.s(b" ERR rc=").i(e.code()).s(b"\r\n").send(),
+        match adc_stats(&mut adc, channel) {
+            Ok(line) => line.send(),
+            Err(e) => return put_err(b"adc read", e.code()),
         }
     }
 }
 
-fn parse_calendar(arg: &[u8]) -> Option<DateTime> {
-    let s = arg.strip_prefix(b"SET ")?;
-    if s.len() != 19
-        || s[4] != b'-'
-        || s[7] != b'-'
-        || s[10] != b' '
-        || s[13] != b':'
-        || s[16] != b':'
-    {
-        return None;
-    }
-    let pair = |i: usize| {
-        let (a, b) = (s[i], s[i + 1]);
-        (a.is_ascii_digit() && b.is_ascii_digit()).then(|| (a - b'0') * 10 + (b - b'0'))
-    };
-    Some(DateTime {
-        year: u16::from(pair(0)?) * 100 + u16::from(pair(2)?),
-        month: pair(5)?,
-        day: pair(8)?,
-        hour: pair(11)?,
-        minute: pair(14)?,
-        second: pair(17)?,
-    })
-}
-
-fn cmd_rtc(p: &mut Peripherals, arg: &[u8]) {
-    let mut clock = Rtc::new(p.rtc.reborrow());
-    if !arg.is_empty() {
-        let Some(time) = parse_calendar(arg) else {
-            return put_line(b"RTC", b"usage RTC [SET YYYY-MM-DD HH:MM:SS]");
-        };
-        match clock.set(time) {
-            Err(rtc::Error::InvalidCalendar) => return put_line(b"RTC", b"invalid calendar"),
-            Err(rtc::Error::Oslo(rc)) => return put_err(b"rtc set", rc),
-            Ok(()) => {}
-        }
-    }
-    match clock.read() {
-        Ok((time, weekday)) => Line::new()
-            .s(b"RTC ")
-            .u(time.year.into())
+impl Line {
+    fn calendar(self, time: DateTime) -> Self {
+        self.u(time.year.into())
             .s(b"-")
             .two_digits(time.month)
             .s(b"-")
@@ -832,13 +841,42 @@ fn cmd_rtc(p: &mut Peripherals, arg: &[u8]) {
             .two_digits(time.minute)
             .s(b":")
             .two_digits(time.second)
-            .s(b" weekday=")
-            .u(weekday.into())
-            .s(b"\r\n")
-            .send(),
+    }
+}
+
+// Compare successive commands rather than holding the REPL across a delay.
+fn cmd_rtc(p: &mut Peripherals, previous: &mut Option<(DateTime, u32)>) {
+    match Rtc::new(p.rtc.reborrow()).read() {
+        Ok((time, weekday)) => {
+            let now = os::systicks();
+            let mut line = Line::new()
+                .s(b"RTC ")
+                .calendar(time)
+                .s(b" weekday=")
+                .u(weekday.into());
+            if let Some((last, tick)) = previous.replace((time, now)) {
+                line = line
+                    .s(b" previous=")
+                    .calendar(last)
+                    .s(b" elapsed_5ms_ticks=")
+                    .u(now.wrapping_sub(tick));
+            } else {
+                line = line.s(b" baseline");
+            }
+            line.s(b"\r\n").send();
+        }
         Err(rtc::Error::InvalidCalendar) => put_line(b"RTC", b"invalid readback"),
         Err(rtc::Error::Oslo(rc)) => put_err(b"rtc read", rc),
     }
+}
+
+fn cmd_rng() {
+    let mut rng = ec200a_hal::rng::Rng::seed_from_u64(42);
+    let mut line = Line::new().s(b"RNG PCG32 non-crypto seed=42");
+    for _ in 0..4 {
+        line = line.s(b" ").x(rng.next_u32(), 8);
+    }
+    line.s(b"\r\n").send();
 }
 
 fn cmd_wdt(p: &mut Peripherals) {
@@ -885,6 +923,8 @@ fn is_bare_token(line: &[u8]) -> bool {
             | b"SPI0_BLK"
             | b"FS_KEEP"
             | b"FS_READ"
+            | b"STATUS"
+            | b"RNG"
             | b"PM"
             | b"BOOT"
             | b"DBG_MAIN"
@@ -907,13 +947,12 @@ fn complete_after_idle(line: &[u8]) -> bool {
         b"CRASH" => matches!(arg, b"" | b"CLR" | b"TEST"),
         b"I2C" | b"I2C_BLK" => arg.is_empty() || parse_u8(arg).is_some(),
         b"ADC" => matches!(arg, b"" | b"0" | b"1"),
-        // A persistent RTC SET must be explicitly terminated by CR or LF.
         b"RTC" | b"WDT" | b"SPI0" | b"FS" => arg.is_empty(),
         _ => false,
     }
 }
 
-async fn dispatch(p: &mut Peripherals, line: &[u8]) {
+async fn dispatch(p: &mut Peripherals, previous: &mut Option<(DateTime, u32)>, line: &[u8]) {
     let (cmd, arg) = split_command(line);
     match cmd {
         b"" => {}
@@ -927,9 +966,12 @@ async fn dispatch(p: &mut Peripherals, line: &[u8]) {
         b"FS" => cmd_fs(p),
         b"FS_KEEP" => cmd_fs_keep(p),
         b"FS_READ" => cmd_fs_read(p),
+        b"STATUS" => Line::new().s(b"STATUS periph_demo ticks_5ms=").u(os::systicks()).s(b"\r\n").send(),
+        b"RNG" => cmd_rng(),
         b"PM" => cmd_pm(p),
         b"ADC" => cmd_adc(p, arg),
-        b"RTC" => cmd_rtc(p, arg),
+        b"RTC" if arg.is_empty() => cmd_rtc(p, previous),
+        b"RTC" => put_line(b"RTC", b"read only"),
         b"WDT" if arg.is_empty() => cmd_wdt(p),
         b"BOOT" => unsafe { download::enter_download() },
         b"CRASH" => match arg {
@@ -959,7 +1001,7 @@ async fn dispatch(p: &mut Peripherals, line: &[u8]) {
         }
         _ => put_line(
             b"periph",
-            b"commands: PING GPIO UART1 SPI0 SPI0_BLK I2C I2C_BLK FS FS_KEEP FS_READ PM ADC [0|1] RTC [SET YYYY-MM-DD HH:MM:SS] WDT BOOT CRASH [CLR|TEST] DBG_MAIN",
+            b"commands: PING STATUS RNG GPIO UART1 SPI0 SPI0_BLK I2C I2C_BLK FS FS_KEEP FS_READ PM ADC [0|1] RTC WDT BOOT CRASH [CLR|TEST] DBG_MAIN",
         ),
     }
 }
@@ -978,6 +1020,7 @@ async fn heartbeat_task() {
 async fn command_task() {
     const IDLE_POLLS: u8 = 30; // 30 consecutive 10 ms timeouts
     let p = periph();
+    let mut previous = None;
     let mut line = [0u8; LINE_MAX];
     let mut n = 0usize;
     let mut idle_polls = 0u8;
@@ -1000,7 +1043,7 @@ async fn command_task() {
                     i += 1;
                     if b == b'\r' || b == b'\n' {
                         if n > 0 {
-                            dispatch(p, &line[..n]).await;
+                            dispatch(p, &mut previous, &line[..n]).await;
                             n = 0;
                         }
                         continue;
@@ -1010,7 +1053,7 @@ async fn command_task() {
                         n += 1;
                     }
                     if is_bare_token(&line[..n]) {
-                        dispatch(p, &line[..n]).await;
+                        dispatch(p, &mut previous, &line[..n]).await;
                         n = 0;
                     } else if n == line.len() {
                         n = 0;
@@ -1021,7 +1064,7 @@ async fn command_task() {
             Err(_) if n != 0 && idle_polls < IDLE_POLLS => {
                 idle_polls += 1;
                 if idle_polls == IDLE_POLLS && complete_after_idle(&line[..n]) {
-                    dispatch(p, &line[..n]).await;
+                    dispatch(p, &mut previous, &line[..n]).await;
                     n = 0;
                 }
             }
@@ -1062,7 +1105,7 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
         }
         put_line(
             b"periph_demo",
-            b"ready; PING GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM ADC RTC WDT BOOT CRASH DBG_MAIN",
+            b"ready; PING STATUS RNG GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM ADC RTC WDT BOOT CRASH DBG_MAIN",
         );
         let hook_rc = crash::install_crash_hook();
         if hook_rc != 0 {

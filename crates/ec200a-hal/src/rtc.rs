@@ -1,5 +1,6 @@
 //! OSLO calendar clock. Keep all calls in task context with interrupts enabled.
-//! Setting the time changes the system clock and may write PMIC_RTC_SETTING.nvm.
+//! Only [`Rtc::set_with_nvm_write`] changes time and may write PMIC_RTC_SETTING.nvm.
+//! No alarm API: all three BETA0905 APP alarm backends just return zero.
 
 use ec200a_sys::ffi;
 
@@ -74,10 +75,11 @@ impl<'d> Rtc<'d> {
         Ok((time, weekday as u8))
     }
 
+    /// Changes the system clock and attempts to overwrite `PMIC_RTC_SETTING.nvm`.
     /// Validate before calling OSLO. The setter computes the weekday itself.
     /// Read back to check the clock. A zero OSLO status cannot confirm that
     /// the setting survived a loss of power.
-    pub fn set(&mut self, time: DateTime) -> Result<(), Error> {
+    pub fn set_with_nvm_write(&mut self, time: DateTime) -> Result<(), Error> {
         if !time.is_valid() {
             return Err(Error::InvalidCalendar);
         }

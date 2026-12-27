@@ -1578,19 +1578,46 @@ def checks_periph_demo(img, ck):
              '不引用 ql_norflash_*/ql_fat_*（严禁裸 Flash 擦除）',
              'missing=%s raw_flash=%s' % (fs_bad, raw_flash[:6]))
 
-    # P8: PM votes reachable
-    pm_req = ['ql_autosleep_enable_safty', 'ql_sleep_flags_create', 'ql_sleep_flags_set',
-              'ql_sleep_flags_group_delete', 'ql_usb_get_connect_state']
-    pm_bad = missing(pm_req)
-    ck.check(not pm_bad,
-             'P8 PM: ql_autosleep_enable_safty 总闸 + SleepLock（create → set(flags|=1) → '
-             'set(mode2 flags&=0) → group_delete，Drop 释放）+ ql_usb_get_connect_state',
-             'missing=%s' % pm_bad)
+    # P8: PM and RTC diagnostic commands cannot mutate sleep policy or the clock.
+    # The legacy assembler section retains unused stubs. Reject reachable calls
+    # (including tail branches/thunks), not the mere presence of a symbol.
+    forbidden = ('ql_autosleep_enable_safty', 'ql_sleep_flags_create', 'ql_sleep_flags_set',
+                 'ql_sleep_flags_group_delete', 'ql_rtc_set_time', 'ql_pwm_config_plus_ex',
+                 'ql_pwm_enable', 'ql_pwm_disable')
+    touched = [n for n in forbidden if any(k in syms and img.addr(k) in reach
+               for k in (n, '__ARMv7ABSLongThunk_' + n))]
+    snap = img.find_code('10ec200a_hal2pm13read_snapshot')
+    guard = img.find_code('10ec200a_hal2pm14check_firmware')
+    disp = img.find_code('periph_demo8dispatch')
+    protected = False
+    if snap and guard and disp:
+        body, test = img.disasm(snap), img.disasm(guard)
+        sites = img.calls(body)
+        # The mismatch edge must skip all PM loads, including counters read
+        # via base+offset. Stop before ARM literal pool data after the return.
+        end = next((i for i in body if i.mnem == 'pop' and 'pc' in i.op), None)
+        reads = [i.addr for i in body if end and i.addr < end.addr and i.mnem.startswith('ldr')]
+        branch = body[sites[0][0]+2] if sites and sites[0][0]+2 < len(body) else None
+        # 55 BETA0905 code/literal words + resolver, each paired with its address.
+        bases = img.ldr_values(img.ldr_literals(test))
+        length = 56 * 8
+        digest = '6e7ed17091aec0b3cbf96ceed638672e88240c4db7602c150045228a16ac2eb7'
+        protected = (len(bases) == 1 and sha256(img.bytes_at(bases[0], length)) == digest
+                     and length in {v for _, _, v in img.cmp_imms(test)}
+                     and len(sites) == 1 and sites[0][2] == img.addr(guard)
+                     and branch and branch.mnem == 'bne' and reads
+                     and branch.addr < min(reads) and max(reads) < int(branch.op[1:], 0) <= end.addr
+                     and {0x06B30564, 0x06BDF3A4, 0x06B32CC5, 0x06B37EBA}
+                         <= set(img.ldr_values(img.ldr_literals(body)))
+                     and img.addr(snap) in img.call_targets(img.disasm(disp))
+                     and all(k in raw for k in (b'PMEnableSleep=', b'blocked_by', b'QSCLK',
+                                                b'usb_busy=', b' D2=', b'Unsupported (BETA0905')))
+    ck.check(protected and not touched,
+             'P8 PM 只读快照：先匹配 BETA0905 指纹再取值，禁止改 PM、RTC 或 PWM',
+             'guard=%s touched=%s' % (protected, touched))
 
     # P9: command_task polls the REPL port and dispatch is reachable
     cp = img.find('command_task', 'poll')
-    disp = next((n for n in syms if 'periph_demo8dispatch' in n and 'drop_glue' not in n
-                 and syms[n][2] in 'tT'), None)
     ins = img.disasm(cp)
     ts = set(t for (_, _, t) in img.calls(ins))
     timerish = [n for n in syms if 'embassy_time' in n and 'timer' in n]
@@ -1657,17 +1684,23 @@ def checks_periph_demo(img, ck):
                  for i, _, reg, _, val in literals),
              'P12 ASSERT 首次压栈前切换到 8 字节对齐的独立栈')
 
-    # Check the dispatch body, not just linked stubs or async drop glue.
-    services = ['ql_adc_init', 'ql_adc_read', 'ql_adc_deinit', 'ql_rtc_set_time',
-                'ql_rtc_get_time', 'ql_machine_wdt_init', 'ql_machine_wdt_feed',
-                'ql_machine_wdt_stop']
+    # P13: the only ADC read is timed on both OS and raw clocks. Require its
+    # live helper and all other service entries from dispatch, not drop glue.
+    services = ['ql_adc_init', 'ql_adc_deinit', 'ql_rtc_get_time',
+                'ql_machine_wdt_init', 'ql_machine_wdt_feed', 'ql_machine_wdt_stop']
     targets = img.call_targets(img.disasm(disp)) if disp else set()
     absent = [n for n in services if not any(k in syms and img.addr(k) in targets
               for k in (n, '__ARMv7ABSLongThunk_' + n))]
-    markers = [b'usage ADC [0|1]', b'invalid calendar', b'once per boot',
-               b'init and feed OK, stop requested']
+    timed = img.find_code('3adc', '10read_timed')
+    clocks = ['ql_rtos_get_systicks', 'ql_rtc_get_ticks']
+    if (not timed or img.addr(timed) not in targets or
+            [t for _, _, t in img.calls(img.disasm(timed))] !=
+            [img.addr(n) for n in clocks + ['ql_adc_read'] + clocks[::-1]]):
+        absent.append('timed ADC')
+    markers = [b'usage ADC [0|1]', b'single/avg10/max10', b'invalid readback', b'elapsed_5ms_ticks=',
+               b'once per boot', b'init and feed OK, stop requested', b'RNG PCG32', b'STATUS periph_demo']
     ck.check(not absent and all(m in raw for m in markers),
-             'P13 ADC init/read/deinit、RTC 读写与校验、软件 WDT init/feed/stop 和单次保护',
+             'P13 ADC 双时基、RTC 只读对照、RNG、软件 WDT init/feed/stop 和单次保护',
              'missing=%s' % absent)
 
 

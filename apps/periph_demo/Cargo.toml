@@ -3,7 +3,7 @@ name = "periph_demo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "EC200A on-chip peripheral / FS / PM smoke test: GPIO+ExtInt, UART1, SPI0, I2C0, file API, SleepLock"
+description = "EC200A on-chip peripheral / FS / PM smoke test: GPIO+ExtInt, UART1, SPI0, I2C0, file API, PM diagnostics"
 
 [[bin]]
 name = "periph_demo"
@@ -16,7 +16,7 @@ bench = false
 ec200a-sys = { path = "../../crates/ec200a-sys" }
 ec200a-rt = { path = "../../crates/ec200a-rt", features = ["embassy", "crash"] }
 # `periph` = typed gpio/uart/spi/i2c/fs/pm; `embassy` enables async drivers.
-ec200a-hal = { path = "../../crates/ec200a-hal", features = ["periph", "embassy"] }
+ec200a-hal = { path = "../../crates/ec200a-hal", features = ["periph", "embassy", "rng"] }
 # async shell runtime (main thread only); no `#[global_allocator]` — zero-alloc.
 embassy-executor = "0.10"
 embassy-time = { version = "0.5.1", features = ["tick-hz-1_000"] }
