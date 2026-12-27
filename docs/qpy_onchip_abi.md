@@ -100,7 +100,7 @@
 | 已外 | `machine.SPI` | `0x073D1E0C` | `0x0735D0C0` | `read write write_read close` | 传输已有 |
 | 已外 | `machine.I2C` | `0x073D1F20` | `0x0735D2A4` | `read write close` | 传输已有 |
 | 片 | `machine.Timer` | `0x073D2A50` | `0x0735DB20` | `__del__ __init__ stop start` | — |
-| 已片 | `machine.RTC` | `0x073D2734` | `0x0735D9C4` | `init __del__ datetime set_alarm enable_alarm register_callback` | 日历已有，闹钟和事件待查 |
+| 已片 | `machine.RTC` | `0x073D2734` | `0x0735D9C4` | `init __del__ datetime set_alarm enable_alarm register_callback` | 日历已封装。三个闹钟方法的[原厂后端](power_and_onchip_periph.md)均直接返回 0，未安装唤醒回调 |
 | 已 | `machine.WDT` | `0x073D2E84` | `0x0735E090` | `feed stop` | 软件 WDT |
 | 已片 | `usocket` | `0x073D5C24` | — | `__init__ getaddrinfo inet_pton inet_ntop`<br>子项 `socket` | IPv4、TCP 监听、UDP、DNS 已有，扩展选项另验 |
 | 已片 | `usocket.socket` | `0x073D5DAC` | `0x07365B38` | `__del__ close bind listen accept connect send sendall sendto recv recvfrom setsockopt getsockopt settimeout setblocking makefile fileno getsocketsta getsendacksize read readinto readline write` | IPv4、TCP 监听、UDP 已有，扩展选项另验 |

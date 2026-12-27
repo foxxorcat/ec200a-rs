@@ -89,7 +89,7 @@ QuecPython Pin 页 `#label_pinmap` 按模组分表：`EC200A/UC200A` 列 **30 �
 | GPIO30 | 4 | 118 | 手册硬件 GPIO4；EVB(EC200U) `W_DISABLE#` | **可用**（备选） |
 | GPIO35 | 42 | 50 | I2C_SDA | 避开（I2C） |
 | GPIO36 | 119 | 20 | RGMII/RMII_RST_N；**开机成功前禁止上拉** | 避开（RMII/boot） |
-| GPIO43 | 62 | 23 | 手册硬件 GPIO6；EVB(EC200U) `MAIN_RI` | 可用（EVB 注意） |
+| GPIO43 | 62 | 23 | 手册硬件 GPIO6，EVB(EC200U) `MAIN_RI`，OSLO UART 初始化能改写电平 | 避开（串口辅助信号） |
 | GPIO44 | 63 | 54 | 手册硬件 GPIO7；UART1 TX；GNSS_TXD；EC200ACN_LA 不支持 | 避开（UART1） |
 | GPIO45 | 66 | 53 | UART1 RX；GNSS_RXD；EVB `MAIN_DTR` | 避开（UART1） |
 | GPIO46 | 6 | 126 | NET_STATUS（网络状态指示） | 避开（状态灯） |
@@ -478,8 +478,8 @@ OSLO `0x06AD9DE0..0x06AD9E2C` 使用 PMIC 通道 76/78，按整数 `((raw × 130
 | 状态/指示 | 6 (NET_STATUS)、61 (STATUS)、5 (NET_MODE) | 5 被 LED 任务默认驱动；6 与 GPIO46 共用 |
 | 音频 | 123 (SPK_N)、124 (SPK_P)、125 (MIC_P)、126 (MIC_N)、140 (MICBIAS) | — |
 | WLAN/BT | 118 (SLP_CLK)、127 (PWR_EN)、129–134 (SDIO2)、135 (WAKE)、136 (EN) | 135/136 与 GPIO6/7 共用；127 与 GPIO22 共用 |
-| ADC | 43 (ADC2)、44 (ADC1)、45 (ADC0) | — |
-| 天线/射频 | 35 (ANT_DRX/BT/WIFI_SCAN)、47 (ANT_GNSS)、49 (ANT_MAIN) | — |
+| ADC | 44 (ADC1)、45 (ADC0) | 43 按手册保留悬空 |
+| 天线/射频 | 35 (ANT_DRX/BT/WIFI_SCAN)、49 (ANT_MAIN) | 47 按手册保留悬空 |
 | GRFC | 143 (GRFC2)、144 (GRFC1) | 天线调谐；本机无 I2C1 |
 | 保留（悬空） | 18、43、47、55、113–114、116–117、128、137–138、141–142 | 手册 RESERVED；43/47 在 EVB 被当 ADC2/ANT_GNSS |
 | 电源/地 | VBAT_RF 57/58、VBAT_BB 59/60、VDD_EXT 7、GND 8/9/19/22/36/46/48/50–54/56/72/85–112 | VDD_EXT=1.8 V 输出（可作外部上拉源，建议留测试点） |
@@ -535,7 +535,7 @@ GND ─────────────────────────�
   不使用（不用主机唤醒/AP_READY 握手）[核/推]。
 - **备选 1**：`GPIO9`（脚 3，芯片 119）→ `GPIO30`（脚 4，芯片 118）（EVB 上 `SLEEP_IND/W_DISABLE#`）。
 - **备选 2**：`GPIO30`（脚 4）→ `GPIO5`（脚 5，芯片 123；注意 LED 任务默认驱动，`Pin(GPIO5)` 初始化才放手）。
-- **备选 3**：`GPIO43`（脚 62，芯片 23）→ `GPIO20`（脚 139，芯片 99）（EVB 上 `MAIN_RI`/`BT_EN`）。
+- **避开脚 62**。`GPIO43`（芯片 23）有串口辅助配置，见[启动电平与选脚表](power_and_onchip_periph.md)。脚 139 另核 EVB 的 BT_EN。
 - **不推荐**：`GPIO1/脚27`（PCM_CLK/SPI1/UART 复用）、`GPIO44/45`（脚63/66 = UART1/GNSS）、`GPIO34`（无物理脚）。
 
 ### 5.2 UART 环回（非 UART0）

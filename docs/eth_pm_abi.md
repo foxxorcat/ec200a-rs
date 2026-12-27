@@ -41,14 +41,14 @@
 
 | # | 结论 | 级别 |
 |---|---|---|
-| 1 | `ql_autosleep_enable(u32 enable)` @`0x06AB625E`（`BOOL`，1=失败/0=OK）：设/清 `quec_sleep_condition_bit`（u16 @`0x6B37EBA`）的 **bit3** 并联动 sleep 队列消息；**不是电源域开关**，APP 名表里也没有它的懒绑定。 | [核] |
+| 1 | `ql_autosleep_enable(u32 enable)` @`0x06AB625E`（`BOOL`，1=失败/0=OK）：设/清 `quec_sleep_condition_bit`（u16 @`0x6B37EBA`）的 **bit3** 并按队列深度尝试通知；**不是电源域开关**，APP 名表里也没有它的懒绑定。 | [核] |
 | 2 | `ql_autosleep_enable_safty(u32 enable)` @`0x06AB6440`：写 `*(u8*)0x6BDF3A4=(enable!=0)`（**注意不是旧笔记的 `0x6AB65CC`**——那是该地址在代码里的字面池位置），再调内部求值器 `sub_6AB628C`（safty=0→enable(0)；表空→enable(1)；任一节点 `flags@+0x10!=0`→enable(0)）。 | [核] |
-| 3 | **OSLO 内部 wakelock 表**：4 字全局块 `0x6BDF3A4`(safty)/+8(pwrkey cb)/+0xC(count)/+0x10(环形头)/+0x14(ThreadX mutex)，节点 24 B `{key, 0x514C504F"OPLQ", next, prev, flags, refcnt}`。**启动时 `quecMain 0x069F0000 → BL 0x6AB6340` 清表+建 mutex，之后没有任何内部节点插入**；唯一插入者 `sub_6AB62C8` 只被 `ql_sleep_flags_create` 调用。→ 「某模块持 wakelock 阻止休眠」在内核侧不成立。 | [核] |
+| 3 | **OSLO 内部 wakelock 表**：`0x06BDF3A4` 起依次为 safty、+4 PWRKEY 回调、+8 count、+12 环头、+16 mutex。`0x06AB6340` 清环并建锁。`0x06AB62C8` 只见 create 直接调用，插入 24 B 节点。#96 直接遍历，调用方需串行管理。 | [核] |
 | 4 | **APP `pm` 模块是另一套**：`create_wakelock` 返回 **slot 0..31**（表 `0x746FB44+48n`），`lock/unlock` 操作 app 槽标志，`get_wakelock_num` 统计占用槽；`pm.autosleep(x)` 只调 `ql_autosleep_enable_safty`（懒绑定 `0x073943CC`）。与 OSLO wakelock 表**互不引用**；原厂 APP 启动**不**调用 autosleep。纯 Rust 复刻该 32 槽表无收益。 | [核] |
-| 5 | **真正决定 DRX 的是 p4 quec sleep 引擎**：`quec_pm_task_init`(`0x069F8EE0`) 置 `PMEnableSleep(0x6B3056C)=1`、`SystemSleepEnable_flag(0x6B32CC5)=0`、7 个条件位全 1；`quec_sleep_process_task`(`0x069F8920`) 阻塞等 8 B sleep 队列；`quec_sleep_flag_check`(`0x069F75FC`) 重算 bit0..bit6：**bit0=PMEnableSleep==0**、**bit6=`0x67D18BE()`(usb busy)!=0**、bit1..5 来自 AT/业务 tick 表（`0x6B37EF0`）。条件全 0 → `Wakeup_Sleep_Task`/`quec_send_sleep_msg` 投递 sleep。**该引擎不引用 `0x6BDF3xx`（与 wakelock 表无关）；其判据也未显式使用 bit3**（bit3 与 DRX 的合并点 [未]）。 | [核] |
-| 6 | **eth/RMII 与 pm 零交叉**：p3 EMAC 簇与 p4 eth 区（`0x6ADB400..0x6ADC800` 共 39 函数）**没有任何** `0x6A53EAx`/`0x6AB64xx`/`0x6AE7xxx` 的调用或数据引用。开启/关闭 RMII、`set_down`、`autosleep` 都**不会**创建/持有/释放 wakelock，也不改条件位。 | [核] |
-| 7 | **USB 拔掉后进入 DRX 的前提（按静态链）**：①`PMEnableSleep==1`（`quec_pm_task_init` 已置）；②USB busy 消失 → 条件 bit6=0；③其余业务/AT 条件位到期清零；④引擎给出 `SystemSleepEnable_flag` 非 0 → 投递 sleep 消息 → 进入 sclk。**不依赖 eth/RMII 状态**。USB 状态查询 `ql_usb_get_connect_state()`(`0x06ADA96E`→`0x69F5A0E`)；掉线回调 `ql_usbdect_register_cb(cb)`(`0x06ADA974`→`0x69F5A42`，**只允许 1 个**)/`unregister`；休眠后 USB 插入唤醒靠 `ql_eint_enable_wakeup(gpio,flag)`（gpio<0x81；USB 对应 EINT 编号 [未]）。 | [核] |
-| 8 | **Rust 推荐**：需要允许/禁止 OSLO 侧休眠时用 `ql_autosleep_enable_safty(1/0)`（总闸）；要在业务期间压住休眠用 `ql_sleep_flags_create(&h,key)` + `ql_sleep_flags_set(h,mask,0/2)`（flags!=0 阻止休眠，safty=1 时生效）+ `ql_sleep_flags_group_delete(h)`；**不要**把 `ql_autosleep_enable(1)` 当电源开关；eth/RMII 不需要也不存在持锁操作（若转发期间要阻止 DRX，必须自己持一个 sleep_flags 投票）。 | [核]+[推] |
+| 5 | **自动休眠许可**由 `0x069F75FC` 汇总七位，含 bit3。只有 bit4/5 使用两项 UART tick 窗口。通过后 `0x069F89E2` 置系统许可，p3 继续判定能否进 D2。 | [核] |
+| 6 | **EMAC 活动**可经 `0x06B33FB0 → 0x067E255E → 0x067CDA46` 阻睡，无须创建 wakelock。PHY 自动睡眠另有独立配置。 | [核] |
+| 7 | **USB** 连接态 `#308 0x06ADA970` 与 busy 字节 `0x06B32D9C` 分开。总线挂起或单独断 VBUS 还须满足其他条件。 | [核] |
+| 8 | **Rust 建议**由一个普通任务串行使用 `Pm` 和 `SleepLock`，业务完成后释放。详见[片上外设与低功耗第 5 节](power_and_onchip_periph.md)。 | [推] |
 
 ### 0.3 Flash 安全区
 
@@ -326,16 +326,16 @@ L4 代理**；若 RTU 需要按端口做应用层代理/过滤（例如只允许
 
 ---
 
-## 6. 低功耗 pm / autosleep / wakelock（纯 Rust 调用方式与 DRX 前提）
+## 6. 低功耗 pm / autosleep / wakelock（Rust 调用方式与 D2 前提）
 
 ### 6.1 导出 API（p4，Thumb；`oslo_addr` 偶地址 +1 为函数指针）
 
 | 地址 | 名称 | 签名 | 语义/返回 | 级别 |
 |---|---|---|---|---|
-| `0x06AB625E` | `ql_autosleep_enable` | `BOOL f(u32 enable)` | 读/写 `quec_sleep_condition_bit`(u16@`0x6B37EBA`) **bit3**；值变化时投递 sleep 队列消息；返回 1=失败、0=成功/无动作；**不是电源开关** | [核] |
+| `0x06AB625E` | `ql_autosleep_enable` | `BOOL f(u32 enable)` | 读/写 `quec_sleep_condition_bit`(u16@`0x6B37EBA`) **bit3**；值变化时先改位，再按队列深度尝试通知；返回 1=失败、0=成功/无动作；**不是电源开关** | [核] |
 | `0x06AB6440` | `ql_autosleep_enable_safty` | `int f(u32 enable)` | 写 `*(u8*)0x6BDF3A4=(enable!=0)` 后调 `sub_6AB628C` 求值（safty=0→`ql_autosleep_enable(0)`；safty≠0 且表空/无 `flags!=0` 节点→`enable(1)`；有节点 `flags!=0`→`enable(0)`）；**返回 `ql_autosleep_enable` 的结果：0=成功、1=失败**（`sub_6AB625E` 失败返回 1） | [核] |
-| `0x06AB634C` | `ql_sleep_flags_create` | `int f(void **out, u32 key)` | 成功 0 且 `*out=node`；`out==NULL` → **1**（仍先 malloc 24 B，泄漏）；`sub_6AB62C8(node,key)` 求值失败 → **1**。节点 24 B：`+0 key`、`+4 magic 0x514C504F`、`+8 next`、`+12 prev`、`+16 flags`、`+20 refcnt`；**不按 `*out` 查重**（环遍历 `CMP R5,R1` 比较的是常量 0 与节点指针，正常恒不命中）→ 每次调用都新建节点，重复 create 同一 `out` 会覆盖 `*out` 并泄漏旧节点（旧节点仍在环上、`count` 只增） | [核] |
-| `0x06AB63A2` | `ql_sleep_flags_set` | `int f(void *hdr, u32 mask, u32 mode)` | `hdr==NULL`→1；**`mode∉{0,2}`→1**（只接受 0 和 2）；`hdr+4 != 0x514C504F`→2；否则 `sub_6AB6300`：`refcnt(hdr+20)++`；**`mode==0` → `flags(hdr+16) \|= mask`（置位=阻止休眠）；`mode==2` → `flags &= mask`（清位=放行）**；再 `sub_6AB628C` 求值并返回结果（0 正常 / 1 求值失败） | [核] |
+| `0x06AB634C` | `ql_sleep_flags_create` | `int f(void **out, u32 key)` | 成功 0 且 `*out=node`；`out==NULL` → **1**（仍先 malloc 24 B，泄漏）；`sub_6AB62C8(node,key)` 求值失败可返回 **1** 且已插环。节点 24 B：`+0 key`、`+4 magic 0x514C504F`、`+8 next`、`+12 prev`、`+16 flags`、`+20 操作计数`；**不按 `*out` 查重**（环遍历 `CMP R5,R1` 比较的是常量 0 与节点指针，正常恒不命中）→ 每次调用都新建节点，重复 create 同一 `out` 会覆盖 `*out` 并泄漏旧节点（旧节点仍在环上、`count` 只增） | [核] |
+| `0x06AB63A2` | `ql_sleep_flags_set` | `int f(void *hdr, u32 mask, u32 mode)` | `hdr==NULL`→1；**`mode∉{0,2}`→1**（只接受 0 和 2）；`hdr+4 != 0x514C504F`→2；否则 `sub_6AB6300`：`操作计数(hdr+20)++`；**`mode==0` → `flags(hdr+16) \|= mask`（置位=阻止休眠）；`mode==2` → `flags &= mask`（传 0 清全部）**；再 `sub_6AB628C` 求值并返回结果（0 正常 / 1 求值失败） | [核] |
 | `0x06AB63E2` | `ql_sleep_flags_group_delete` | `int f(void *hdr)` | `hdr==NULL`→0（空操作）；`hdr+4 != magic`→**2**；否则摘环、`count--`、free 并返回求值结果（0 正常 / 1 失败） | [核] |
 | `0x06AB6450` | `ql_power_down` | `void f(u32 mode)`（noreturn） | mode==0 直接掉电；mode!=0 先 AT CFUN0 + 1 s 再掉电（`0x683FE14`）；不可返回 | [核] |
 | `0x06AB64A2` | `ql_power_reset` | `void f(void)`（noreturn） | 停外设/延时 ~1 s 后复位；不可返回 | [核] |
@@ -343,7 +343,7 @@ L4 代理**；若 RTU 需要按端口做应用层代理/过滤（例如只允许
 | `0x06AB655E` | `ql_get_powerdown_reason` | `u32 f(void)` | 读掉电原因寄存器/变量 | [核] |
 | `0x06AB65C4` | `ql_set_AXI_in_idle` | `void f(u32 v)` | `*(u8*)0x6B32CC7=v`（唯一写者） | [核] |
 | `0x06AB6340` | 内部 `sub_6AB6340` | `int f(void)` | 启动时清 wakelock 表 + 建 mutex（`quecMain` 调用） | [核] |
-| `0x06ADA96E` | `ql_usb_get_connect_state` | `int f(void)` | thunk→`0x69F5A0E`：懒建 mutex `0x6B37E7C`（失败打 `"[USB Detect2]create mutex failed."` 返回 **-1**），读 `0x6B37E78`；**0=未连接 / 1=已连接**（setter `sub_69F64D0` 的 p3 调用点 `0x067CF72A`/`0x067CF778` 分别传 1/0） | [核] |
+| `0x06ADA970` | `ql_usb_get_connect_state` | `int f(void)` | thunk→`0x69F5A0E`：懒建 mutex `0x6B37E7C`（失败打 `"[USB Detect2]create mutex failed."` 返回 **-1**），读 `0x6B37E78`；**0=未连接 / 1=已连接**（setter `sub_69F64D0` 的 p3 调用点 `0x067CF72A`/`0x067CF778` 分别传 1/0） | [核] |
 | `0x06ADA974` | `ql_usbdect_register_cb` | `int f(int (*cb)(int state))` | thunk→`0x69F5A42`：槽 `0x6B37E74` 非 0 或 `cb==NULL` → **-1**；否则存槽 → **0**；**只允许 1 个回调**；回调 `int cb(int state)`（setter `return slot(state)` 透传返回值） | [核] |
 | `0x06ADA978` | `ql_usbdect_unregister_cb` | `int f(void)` | thunk→`0x69F5A56`：`0x6B37E74=0`；返回 **0** | [核] |
 | `0x06A5465A` | `ql_eint_enable_wakeup` | `int f(u32 gpio, u32 flag)` | `gpio>=0x81`→日志+-1；否则 `0x6765A20(gpio)`+`0x676582A(gpio,flag)`；返回 0 | [核] |
@@ -354,58 +354,36 @@ L4 代理**；若 RTU 需要按端口做应用层代理/过滤（例如只允许
 > `ql_autosleep_enable`（0x06AB625E）与 `ql_sleep_flags_*` 的导出是**直接可调**的；`wakelock_*`/`create_wakelock`
 > **不是 OSLO 导出**（那是 app `pm` 模块的 32 槽表封装，见 §6.2），纯 Rust 不应也无法直接调用。
 > `ql_sleep_flags_create` 的节点由 OSLO 堆分配（`0x68092C2`），Rust 只需保存 `*out` 拿到的句柄指针（`set/delete`
-> 的 `hdr` 就是它，不是 `&out`）；四个 `ql_sleep_flags_*`/`ql_autosleep_enable_safty` 都先取 OSLO 内部 mutex
-> `0x6BDF3B4`（`sub_6AB624A`/`sub_6AB6256`）再操作环表 [核]。
+> 的 `hdr` 就是它，不是 `&out`）。[核] create、set、delete 与匿名 #89 调
+> `0x06AB624A/6256` 请求/释放 mutex `0x06BDF3B4`。`ql_autosleep_enable_safty` 直接求值，未取该锁。
 >
-> **外设 release 缺口**：OSLO 导出表 474 项里**没有** `ql_spi_release`/`ql_spi_close`/`ql_spi_deinit`/
+> **外设 release 缺口**：OSLO 的 474 项静态导出里**没有** `ql_spi_release`/`ql_spi_close`/`ql_spi_deinit`/
 > `ql_i2c_release`/`ql_i2c_close`/`ql_i2c_deinit`（名哈希扫描无条目、p0..p5 无对应字符串；
 > SPI 导出只有 `ql_spi_init/write/read/write_read`，I2C 只有 `ql_i2c_init/write/read/write_ext/read_ext_delay`；
 > 带 `deinit` 的只有 `ql_gpio_deinit`/`ql_adc_deinit`）。app 的 `SPI.close()`（`0x735D158`→`0x73922B0`）与
 > `I2C.close()`（`0x735D310`）也只做表查找、不调 OSLO。因此 HAL 的 `release()` 只能是**软件状态复位**
 > （清句柄/标记未初始化），需要重新使用时再调一次对应 `ql_*_init`；不能声称释放了 OSLO 内部资源。
 
-### 6.2 三套“休眠/持锁”机制（不要混）
+### 6.2 自动休眠的条件
 
-| 机制 | 位置 | 谁在用 | 与 DRX 关系 |
-|---|---|---|---|
-| **A. OSLO 内部 wakelock 环表** | `0x6BDF3A4..`（p4 BSS）；节点 24 B | `ql_autosleep_enable_safty`/`ql_sleep_flags_*`；启动清空，**stock 固件运行期无内部插入** | `safty=1` 且表空 → `ql_autosleep_enable(1)`；任一节点 flags!=0 → `enable(0)` |
-| **B. APP `pm` 模块 32 槽表** | app BSS `0x746FB44+48n` | 原厂 MicroPython `pm.create_wakelock/lock/unlock/...`（`0x7361504` 等 Thumb 方法） | 与 OSLO/DRX **无关**；`pm.autosleep(x)` 只调 `ql_autosleep_enable_safty`（懒绑定 `0x073943CC`）；APP 启动不调用 |
-| **C. quec sleep 引擎（真正决定 DRX）** | p4 `0x69F8EE0`/`0x69F8920`/`0x69F75FC`；全局 `0x6B3056C`(PMEnableSleep)、`0x6B32CC5`(SystemSleepEnable_flag)、`0x6B37EBA`(condition_bit)、`0x6B37EC4`(sleep 队列)… | OSLO 启动链自动创建（`quec_pm_task_init`）；USB/AT/业务事件驱动 | USB busy(`0x67D18BE`)→bit6；PMEnableSleep==0→bit0；AT/业务 tick→bit1..5；**不引用 A/B 表，也不显式比较 bit3**（bit3 与 DRX 合并点 [未]） |
+[核] 原厂 APP 的 `pm.create_wakelock` 使用自己的 32 槽表。OSLO 的 `ql_sleep_flags_*` 使用另一张环表。
+`ql_autosleep_enable_safty` 对环表求值，经 `ql_autosleep_enable` 更新 `0x06B37EBA` bit3。
+`0x069F7A52..0x069F7A78` 检查全部七位，任一置位都会阻止放行。通过时写 `0x06B32CC5=1`。
+`0x067B9AE0..0x067B9AF0` 在系统未放行或 `0x067CDA46` 非零时把候选深度 3 降为 1。
 
-### 6.3 USB 拔掉后进入 DRX 的前提
+[核] `emac_init_task` 及 EMAC 事件路径经 `0x067E2270` 置 `0x06B33FB0`，工作循环在 `0x067E240A` 清它。
+这个字节参与上述汇总，影响 bit1 和 p3 的深度选择。USB busy 同时影响 bit1 和 bit6。
+[未] PHY 链路空闲时是否实际进入 D2、进出时延及是否丢首包。D2、蜂窝 DRX 和 PSM 需分别验证。
 
-1. `PMEnableSleep`（`[0x6B3056C]`）=1：`quec_pm_task_init` 已置 1；若被 AT 关掉则 bit0 挂起。
-2. USB 不再 busy：`quec_sleep_flag_check` 调 `0x67D18BE()`；busy 非 0 → bit6=1 阻止休眠；USB 拔出后 bit6 清零。
-3. 其余业务/AT 条件位（bit1..5）按 tick 表（`0x6B37EF0`，由 `quec_ats_cmd_sleep_process` 等设置）到期清零。
-4. 引擎判定 `SystemSleepEnable_flag` 非 0 → `Wakeup_Sleep_Task`/`quec_send_sleep_msg` 投递 sleep 消息 → 进入 sclk/DRX。
-5. 不依赖 eth/RMII 状态；不需要 `ql_autosleep_enable`（`bit3`）也能由引擎进入睡眠（[未] 真机确认 bit3 是否在
-   别的消费点影响 DRX；p4 引擎判据里未引用）。
-6. USB 插入唤醒：`ql_eint_enable_wakeup(gpio,flag)`（USB 对应 gpio 编号/flag 语义 [未]）；`ql_usbdect_register_cb`
-   用于收到拔插通知（仅 1 个回调）。
+### 6.3 Rust 使用顺序
 
-### 6.4 纯 Rust 建议调用序列
+[推] 初始化期间先禁止自动休眠，再取得 `Pm::sleep_lock`，随后按需放开总开关。业务期间保留 guard，
+确认传输结束后在普通任务中释放。`SleepLock` 串行使用 `set(node,1,0)` 阻睡，Drop 时
+`set(node,0,2)` 清位再 delete。禁止跨任务并发改总开关与销毁环节点。不要在 IRQ 屏蔽时操作。
 
-```text
-/* 允许/禁止 OSLO 侧休眠（总闸；建议开机后调用一次，避免依赖 OSLO 默认状态） */
-ql_autosleep_enable_safty(1);         // 表空 -> 求值为 enable(1)（清 condition bit3 + 通知）
-/* 业务期间压住休眠（转发/传输时）： */
-let h = ql_sleep_flags_create(&mut hdr, KEY);   // 0=成功
-ql_sleep_flags_set(hdr, MASK, 0);              // flags |= MASK（置位=阻止休眠；safty=1 时生效）
-... 业务 ...
-ql_sleep_flags_set(hdr, MASK, 2);              // flags &= MASK（清位=放行）；mode 只接受 0/2
-ql_sleep_flags_group_delete(hdr);              // 摘环 + free（hdr==NULL 为 0 空操作）
-/* 观测 USB： */
-ql_usb_get_connect_state();  ql_usbdect_register_cb(cb);
-/* 电源/看门狗： */
-/* 软件看门狗通过 HAL Wdt::start、feed 和 stop 使用，每次启动只尝试一次 */
-ql_set_AXI_in_idle(0/1);  ql_eint_enable_wakeup(gpio,flag);
-/* 不要：把 ql_autosleep_enable(1) 当开关；在常规业务误调 ql_power_down/reset（noreturn） */
-```
-
-* **eth/RMII 无需任何持锁/解锁**：无自动 wakelock；若转发期间不希望 DRX，用 sleep_flags 投票（或依赖
-  `safty(0)` 强制禁止），否则 USB 拔掉+业务位到期后引擎可能进 DRX，以太网转发会中断（[推]，需上板验证）。
-* 需要「RMII 开启/关闭是否影响休眠」的答案：**不影响**（无引用、无 wakelock）；硬件断电省电应走
-  `set_down + autosleep(1)`（PHY EN_SLEEP_SW），与 DRX 各自独立。
+[核] `ql_usb_get_connect_state` 只报告连接，插拔回调只有一个槽。手册第 3.2 节要求允许睡眠、
+唤醒输入处于非唤醒态且 USB 主机挂起或单独断 VBUS。USB 自身有唤醒路径。
+完整调用链、串口窗口、队列载荷、时钟补偿及验收方法见[低功耗报告](power_and_onchip_periph.md)。
 
 ---
 
@@ -567,9 +545,8 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
 3. **NAT/转发**：OSLO 已内置 4G↔LAN NAT（`ipfwd=1`、NAT 默认开）；基本转发无需 Rust L4 代理；若需要按端口做
    应用层代理（RTSP/ONVIF 端口白名单、断网缓存转发等），在 Rust 应用层实现 L4/TCP 代理即可（与 OSLO NAT 并存，
    或关 NAT 后独占转发）。
-4. **低功耗**：eth/RMII 不持 wakelock；USB 拔掉后 DRX 由 quec 引擎按 `PMEnableSleep`/USB busy/AT 业务位决定。
-   若转发业务进行中不希望休眠：用 `ql_sleep_flags_create/set` 持一个 flags!=0 的投票（或 `safty(0)` 硬压）；
-   不转发/空闲时可释放并让引擎进 DRX。`ql_autosleep_enable_safty(1)` 建议显式调一次以清 bit3。
+4. **低功耗**　转发期间主动持 `SleepLock`，空闲后再释放。看 bit3 和 USB、UART、EMAC 活动位，
+   用实际 D2 返回计数与电流确认休眠。PHY 睡眠配置和 CPU 许可分别处理。
 5. **存储**：规则配置/断网缓存只放 **FS_U littlefs**（`ql_fopen`/`quectel_nv_fat_*`）；绝不裸擦 flash；
    FS_U/FS_B 在升级时 `enable=0`，用户数据保留（但升级流程/回滚是否碰 FS 需真机确认 [未]）。
 6. **FFI 落盘（下一步，不在本轮）**：`yt8512h_ethnetif_*` 13 个 + `ql_autosleep_enable_safty`/`ql_autosleep_enable`/
@@ -588,8 +565,8 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
 5. `set_defult_network_card`/`node_list` 的完整控制流（IDA 未识别完整函数边界，关键常量已确认）[未]。
 6. YT8522H 是否在某个未导出/未扫描的 OSLO 路径被支持：p2/p3/p4 字符串与 `eth_phy_startup` 均无 0x4f51/8522/8531 证据 [核→否]；但其 Linux 驱动初始化细节未在 OSLO 中；外部 ID 依据 Linux mainline [外部]。
 7. `[0x6B51BD4]` 镜像初值 = 7 的语义（autosleep 状态标志）[未]。
-8. `condition bit3`（`ql_autosleep_enable` 目标）在 quec/DRX 引擎之外的消费点未定位；bit3 与 DRX 的合并关系 [未]。
-9. 原厂 usb-detect 回调（`0x69F5A42` 注册的 `+0x0C`）实际调用点、USB 唤醒 EINT 编号/flag 语义 [未]。
+8. 允许自动休眠后至真正进入 D2 的时延、PHY 转发对 D2 驻留和蜂窝 DRX 的实际影响 [未]。
+9. 不同主机挂起策略下 USB remote wakeup、RNDIS 首包与复枚举行为 [未]。
 10. 9 个保留数据页的实际内容（NVM/校准？）需实机 dump；FS 文件 `name_max` 需实机测（`ql_fopen` 路径已确认只接受无分隔符的扁平名）[未]。
 11. `Quec_FlashEraseRecord` 的 `X`↔块号换算关系、描述表 `+0x08/+0x0C` 字段语义 [未]。
 12. `ql_fopen`（FDI 层，FAT 风格 dirent/attrib/cluster 元数据）与 FS_U littlefs 卷**是否同一卷**未证实：OSLO p0..p5 无 `littlefs` 字符串（app 段才有），`ql_fopen` 的落盘目标与 `*.nvm` 归属需实机确认 [未]。
