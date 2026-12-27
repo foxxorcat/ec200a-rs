@@ -45,7 +45,7 @@ def contracts():
     subprocess.run(cmd, check=True, cwd=ROOT)
     for case, expected in [('drop_async_listener', 'E0505'), ('drop_sync_listener', 'E0505'),
                            ('release_port3', 'E0505'), ('reuse_uart_rx', 'E0499'),
-                           ('reuse_fs', 'E0499'), ('reuse_pin', 'E0499'),
+                           ('oversized_nv', 'E0277'), ('reuse_fs', 'E0499'), ('reuse_pin', 'E0499'),
                            ('reuse_pwm', 'E0499'), ('wrong_pwm_pin', 'E0308'),
                            ('raw_adc', 'E0308'), ('rtc_alarm', 'E0599'), ('reuse_feeder', 'E0382'),
                            ('hw_version', 'E0425'), ('log_sn', 'E0277'),

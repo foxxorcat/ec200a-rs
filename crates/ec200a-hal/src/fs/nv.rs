@@ -234,3 +234,7 @@ impl NvStore<'_> {
         Ok(())
     }
 }
+
+#[path = "nv/v2.rs"]
+mod v2;
+pub use v2::{Capacity, NvStoreV2, NvWorkspace, RecordV2};

@@ -129,6 +129,10 @@ pub fn filesystem(mut fs: Fs<'_>, file: &mut File) {
     #[cfg(reuse_fs)]
     drop(fs.nv("other"));
     let _ = store.save(&[42]);
+    #[cfg(oversized_nv)]
+    let _ = fs.nv_v2::<1025>("config");
+    let _ = fs.nv_v2::<512>("config");
+    let _ = fs.nv_v2::<1024>("config");
 }
 
 pub fn pins(mut p: Peripherals) {

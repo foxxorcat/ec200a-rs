@@ -27,6 +27,12 @@ mod port3;
 #[path = "../crates/ec200a-hal/src/spi.rs"]
 mod spi;
 mod spi_device_host;
+#[path = "../crates/ec200a-hal/src/fs"]
+mod fs {
+    pub struct Fs<'a>(pub &'a mut ());
+    pub mod nv;
+}
+mod nv_host;
 #[path = "../crates/ec200a-hal/src/uart.rs"]
 mod uart;
 #[path = "../crates/ec200a-hal/src/worker.rs"]
@@ -550,6 +556,7 @@ fn apn_without_terminator_never_touches_short_or_failed_destinations() {
 }
 
 mod ffi {
+    pub use crate::nv_host::quectel::*;
     pub use crate::udp_mock::{lwip_ioctl, lwip_recvfrom, lwip_sendto};
     pub static APN_LEN: AtomicU32 = AtomicU32::new(0);
     pub unsafe fn ql_nw_get_apn(out: *mut u8, idx: u32) -> i32 {
