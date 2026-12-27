@@ -323,6 +323,10 @@ OSLO 内部另有 28 B/端口配置（`0x6C03C1C+28*port`：`+4` baud、`+8` dat
 **复位诊断**：`SPI0_BLK` 为绕过 worker 的同步对照，`SPI0` 保留异步路径；两者都打印 init/xfer/done 并延时
 20 ms 输出，以便区分 OSLO FFI 与 worker 路径问题 [核]。
 
+[核] [HAL](hal_api.md) 的 `SpiBus<u8>` 独占四根引脚，CS 由 SSP 控制。同步 `transfer` / `transfer_in_place` 以 32 B 分片，异步 worker 每片最多 256 B。长度不等时先全双工，再补读或补写。阻塞调用或 worker 正常完成后无需额外排空。取消异步等待后可用 `flush().await` 等待后台调用结束再重配引脚。
+
+[未] 多次 OSLO 调用及内部 DMA 分片间的 CS 连续性需用逻辑分析仪确认。依赖整组命令保持片选的驱动应先核实波形，HAL 暂不提供 `SpiDevice`。
+
 ### 3.4 I2C
 
 **app 层**（`machine.I2C`，类型 `0x73D1F20`；构造 `0x735D2A4`）[核]：
@@ -340,16 +344,18 @@ OSLO 内部另有 28 B/端口配置（`0x6C03C1C+28*port`：`+4` baud、`+8` dat
 | `ql_i2c_write` | `0x06AD9623` | `void ql_i2c_write(u32 port, u32 slave)` | 旧式（只写地址）；app 未用 |
 | `ql_i2c_read` | `0x06AD96F3` | `void ql_i2c_read(...)` | 旧式；app 未用 |
 | `ql_i2c_write_ext` | `0x06AD999D` | `int ql_i2c_write_ext(u32 port, u32 slave, const u8 *cmd, u32 cmdlen, const u8 *data, u32 datalen)` | 0 成功；失败返回 `[0x6BF4120]`（`0xFFFFFECC`=-308）；写 cmd→`2*slave` 写数据 |
-| `ql_i2c_read_ext_delay` | `0x06AD9A71` | `int ql_i2c_read_ext_delay(u32 port, u32 slave, const u8 *cmd, u32 cmdlen, u8 *rbuf, u32 rdlen, u32 delay_ms)` | 0 成功；失败返回 `[0x6BF4120]`；写 cmd→`2*slave+1` 读请求→读 rdlen；delay 为 ms 轮询 |
+| `ql_i2c_read_ext_delay` | `0x06AD9A71` | `int ql_i2c_read_ext_delay(u32 port, u32 slave, const u8 *cmd, u32 cmdlen, u8 *rbuf, u32 rdlen, u32 delay_ms)` | 0 成功；失败返回 `[0x6BF4120]`；写 cmd→`2*slave+1` 读请求→读 rdlen；非零 delay 以 5 ms 向上取整调用 `ql_rtos_task_sleep_ms`，HAL 传 0 |
 
 **ABI / 空指针 / NACK（IDA/raw 复核）**：前 4 参在 R0-R3，`write_ext` 第 6 参在调用者 `[SP+4]`，
 `read_ext_delay` 第 6/7 参在 `[SP+4]/[SP+8]`；slave 是未左移的 7-bit 地址 [核]。
 `cmd==NULL` 或 `cmdlen==0` 在读函数中跳过 cmd，不解引用；`rdlen==0` 不读 rbuf，但仍发读地址。
-**`ql_i2c_write_ext` 的空写必须避免**：有效 cmd 长度+datalen==0 时计算 `0-1=0xFFFFFFFF` 并继续访问
+**`ql_i2c_write_ext` 的空写必须避免**：有效 cmd 长度+datalen==0 时在 `0x06AD99EE` 计算 `0-1=0xFFFFFFFF` 并继续访问
 data；HAL 对空 write 返回 `-22`，不进入 OSLO。`rbuf==NULL && rdlen>0` 会在成功后写 NULL，禁止调用 [核]。
 状态等待函数发现总线错误或超时后重新初始化并返回错误；没有 NACK 专用 assert/reset，无上拉/NACK
 不能直接断言会复位 [核]。`I2C_BLK` 为同步对照，`I2C` 为异步 worker 对照；两者 init/read/done 分步输出，
 扫描每 16 个地址打印进度，单地址异步超时 20 ms [核]。
+
+[核] `ql_i2c_read_ext_delay` 在命令阶段依次使用 ICR `9` 和 `8`，发读地址时再用 `9`，最后一个接收字节使用 `0x0E`。`write_read` 通过单次调用完成写命令与重复 START 读，避免在中间插入 STOP。读长度为 0 会跳过最后的 STOP 请求。同步与异步入口都拒绝空阶段和大于 `0x7F` 的地址，`transaction` 对合法地址的空操作列表直接成功。连续同向段合并，分散缓冲与异步 worker 各限制到每方向 256 B。读后再写的请求在发起总线操作前返回 `-95`。`-308` 映射为 `i2c::ErrorKind::Bus`，无法据此细分 NACK、超时或仲裁丢失。
 
 **无 deinit/close 导出**；I2C 为轮询 TWSI（`sub_6AD95AE` <0 即失败）[核]。
 **上拉**：手册 Table 15：`I2C_SCL 41`/`I2C_SDA 42` 为 **OD**，“需外部 1.8 V 上拉”；图 23 参考设计为

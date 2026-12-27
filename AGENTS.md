@@ -40,7 +40,7 @@
 
    要求每个应用的 `check.txt`（汇编/ABI/镜像检查：通用 + 该 app 专属断言）、`verify.txt`（ZIP 校验）、
    `verify_orig_roundtrip.txt`（BETA0002 底座回环）**全部 PASS**，否则不得提交/交付。
-   改动 `crates/` 时要四个 app 都跑（`bringup` 不得被 embassy/alloc 拖累，`embassy_demo` 不得破坏
+   改动 `crates/` 时要五个 app 都跑（`bringup` 不得被 embassy/alloc 拖累，`embassy_demo` 不得破坏
    通用 ABI，`os_demo`/`net_demo` 必须保持零 alloc 且不引入全局分配器）；只改 `docs/` 时可跳过，
    但要在提交说明里注明。
 
@@ -76,7 +76,7 @@ crates/ec200a-hal/          硬件/OS/网络抽象（只依赖 ec200a-sys；feat
                             periph（feature `periph`，并启用 embedded-hal v1.0 + embedded-io）— 片上外设/文件/低功耗：
                               peripherals（Peripherals::take 单例 + Peri<'d,T>/reborrow；30 个 ZST 引脚与
                                 Uart/Spi/I2c 关联引脚类型约束，禁止同时复用）、
-                              gpio（Output/Input/Flex，ExtiInput 用静态 WakerSlot 等待边沿，
+                              delay（任务上下文 DelayNs，5 ms tick）、gpio（Output/Input/Flex，ExtiInput 用静态 WakerSlot 等待边沿，
                                 HISR 无参回调只做计数+wake，wait 完成/取消自动 disable+unregister）、
                               uart（Uart::new_blocking/new_async + split；Uart1/Uart2；异步 RX 使用
                                 ql_uart_register_cb 的 (port,&len) 回调；最后一个半句柄 Drop 才 close）、
@@ -109,13 +109,14 @@ apps/periph_demo/           零分配强类型/异步外设验证（Peripherals:
 tools/build.ps1             唯一构建入口（cargo → llvm-objcopy → LZMA → check → pack → verify；
                             -App bringup|embassy_demo|os_demo|net_demo|periph_demo）
 tools/lzma_alone.py         raw → LZMA-alone app.bin
+tools/test_hal.py           ARM Trait 约束与借用反例、主机外设测试、TCP 与代理模拟（含 test_proxy.py）
 tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI/防呆/heap/LZMA + 按 --app 专属断言）
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
 tools/ec200a-cli/           Windows 独立主机包，flash / ramdump / gdb，独立依赖和锁文件
 tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/dev_debug_toolchain.md
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
-docs/                       memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
+docs/                       hal_api.md / memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
                             cellular_abi.md / tls_abi.md / pinout_periph.md / oslo_capabilities.md /
                             qpy_onchip_abi.md / net_firewall_abi.md / dev_debug_toolchain.md /
                             oslo_exports.md / oslo_exports.csv / ql_symbols.csv
@@ -148,7 +149,8 @@ dist/<App>/                 构建产物（gitignore）
   主机 Cargo 构建和测试时显式传 `--manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple`。
   先准备五套 dist 和 GNU ARM GDB/readelf。在主机包目录运行 `cargo fmt --check`、
   `cargo clippy --all-targets --offline --locked -- -D warnings` 和 `cargo test --offline --locked`。
-  私有样本测试加 `-- --include-ignored`，`EC200A_TEST_RAMDUMP` 可指定配对样本的绝对路径。
+  私有样本测试加 `-- --include-ignored`，`EC200A_TEST_RAMDUMP` 和 `EC200A_TEST_ELF` 可指定配对样本和 ELF 的绝对路径。
+  重建前将配对 ELF 另存至 `dist/` 其他子目录。历史样本默认先找 `dist/net_demo-4721b65/net_demo.elf`。
   测试使用模拟串口、主机进程、离线回放与 `flash --dry-run`，不操作模组。构建缓存 `tools/ec200a-cli/target/` 已忽略。
   主机下载与调试统一使用 `ec200a-cli`。`--probe-console` 会启动真实引擎，只能在确认无下载目标时显式使用。
   仅 `PING` 可周期探测，禁止自动重试 BOOT、下载或强杀正在擦写的进程。设备操作边界见[工具链 §1](docs/dev_debug_toolchain.md)。
@@ -157,10 +159,11 @@ dist/<App>/                 构建产物（gitignore）
   `test = false`（lib 另有 `doctest = false`、`bench = false`）——**不要删掉这些字段**，否则
   `cargo check --all-targets` / rust-analyzer 会报 `can't find crate for test`。
   `cargo check --all-targets`、`cargo build --release`、`cargo test` 都应静默成功；逻辑验证不靠
-  `cargo test`，而是 `tools/check_image.py` + ZIP 校验（由 `tools/build.ps1` 串起）。
+  `cargo test`。修改 HAL 时运行 `python -B tools/test_hal.py`，并保留 `tools/build.ps1` 的镜像与 ZIP 校验。
   edition 2024 写法：`unsafe fn` 内的 unsafe 操作也要显式 `unsafe { }` 块；`extern` 块写 `unsafe extern`；
   属性写 `#[unsafe(no_mangle)]` / `#[unsafe(link_section = ...)]` / `#[unsafe(naked)]`。
-* **文档**　[OSLO 能力与封装路线](docs/oslo_capabilities.md)（475 项导出、内部调用前提、风险与验收边界）、
+* **文档**　[HAL 接口与迁移](docs/hal_api.md)（Trait、错误和编译期借用边界）、
+  [OSLO 能力与封装路线](docs/oslo_capabilities.md)（475 项导出、内部调用前提、风险与验收边界）、
   [开发与调试工具链](docs/dev_debug_toolchain.md)（刷机预检与擦写边界、JTAG、CP14、ThreadX 多线程 GDB 回放、原厂 YModem、自动复位留痕与 NV 持久性）、
   `docs/memory_map.md`（Flash/RAM/MPU、APP 安全上限 0x07470000 + heap 区、时间基准）、
   `docs/boot_abi.md`（LOGO 解压、OSLO 交接、软进下载与 USB 枚举超时（≈0.9 s）、RTOS 信号量/mutex/queue/
@@ -212,7 +215,7 @@ dist/<App>/                 构建产物（gitignore）
   所有 socket 非阻塞，阻塞等待只以 20 ms `lwip_select` 分片持锁（同步/异步可共存）。async 为固定 8 槽 +
   后台 ThreadX `net_reactor` 线程（`select` 轮询窗口 20 ms）+ `ReadyFuture` 槽 waker；`Drop` 必须清槽并
   `lwip_close`；禁止在 async 路径 busy-poll/WFE。`apps/net_demo` 零分配、无全局分配器；PDP 必须显式
-  `ql_start_data_call`。监听和客户端共用 reactor。槽锁与 lwIP 锁不嵌套，waker 的 clone/drop/wake 都在锁外且 IRQ 开启时执行。
+  `ql_start_data_call`。监听和客户端共用 reactor。同步和异步 `accept` 返回的流必须借用父监听器直至子流关闭，禁止裸 fd 绕过。槽锁与 lwIP 锁不嵌套，waker 的 clone/drop/wake 都在锁外且 IRQ 开启时执行。
   TLS 工作区由调用者独占提供，内部记录和证书由 OSLO 分配并通过配对 free 释放。`IRQ1` 覆盖 `ql_*`、`lwip_*`、
   `netif_*`、`mbedtls_*`、`quectel_nv_fat_*`、pender 和间接唤醒，时钟计数读取沿用白名单。
   `net_demo` 的 `N14` 核对四类回调仅入队并锁外唤醒，`N15` 核对短信、NV 和停拨的后台命令边界。

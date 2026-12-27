@@ -1,6 +1,6 @@
 # EC200A-CNHA 开发与调试工具链评估
 
-本报告以 BETA0002 包内的 BETA0905 OSLO 和本板 `net_demo` 为基准。五套固件源码与 `4721b65` 一致。RNDIS 验收见 [网络 ABI](net_abi.md) 和 [网络管理与防火墙](net_firewall_abi.md)。Windows 主机统一使用 `ec200a-cli`。§1.4 记录全包下载和刷前刷后对照，§4.3.4 给出两次原厂 Dump 的实测数据，§3.5.2 核对 ThreadX 任务与源码回溯。
+本报告以 BETA0002 包内的 BETA0905 OSLO 和本板 `net_demo` 为基准。本文实机采集时的五套固件源码与 `4721b65` 一致。RNDIS 验收见 [网络 ABI](net_abi.md) 和 [网络管理与防火墙](net_firewall_abi.md)。Windows 主机统一使用 `ec200a-cli`。§1.4 记录全包下载和刷前刷后对照，§4.3.4 给出两次原厂 Dump 的实测数据，§3.5.2 核对 ThreadX 任务与源码回溯。
 
 **[核]** 表示本机原始字节、反汇编、源码、手册或标明来源的日志与离线试验直接支持。**[推]** 表示由这些证据推导的工程判断和拟议方案。**[未]** 表示缺少器件资料、运行态数据或实机验证。固定地址均限本版，区间右端不含，Thumb 函数按指令地址列出。
 
@@ -39,7 +39,7 @@
 cargo build --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --release --offline --locked
 $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli.exe"
 & $cli flash --app net_demo --dry-run
-& $cli gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf dist/net_demo/net_demo.elf
+& $cli gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf dist/net_demo-4721b65/net_demo.elf
 ```
 
 | 子命令 | [核] 实现范围 | 验收依据 |
@@ -54,7 +54,7 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 
 [核] 普通下载仅在两条就绪标志顺序正确、无失败提示、父设备和串口复核一致、引擎存活且未超过 `min(15, timeout)` 秒时尝试一次切换。短写不重试。超时即使退出码为 0 也判失败。`--probe-console --timeout 3` 是另一个会**实际启动引擎**的诊断入口，其前提和限制见 §1.4。
 
-**离线回归。** 先备齐五个 `dist/<App>`、原厂参考包和内置 SWDConsole，PATH 需要 `arm-none-eabi-gdb` 与 `arm-none-eabi-readelf`。标准测试跳过私有样本。以下 `real_net_demo` 测试只在有本机样本时执行，默认查找 `tools/scratch/real_ramdump_20261227`，也可用 `EC200A_TEST_RAMDUMP` 指定配对的 `rust_ramdump_20261227` 绝对路径，示例见 §3.5.2。
+**离线回归。** 先备齐五个 `dist/<App>`、原厂参考包和内置 SWDConsole，PATH 需要 `arm-none-eabi-gdb` 与 `arm-none-eabi-readelf`。标准测试跳过私有样本。以下 `real_net_demo` 测试只在有本机样本时执行，默认查找 `tools/scratch/real_ramdump_20261227`，也可用 `EC200A_TEST_RAMDUMP` 指定配对的 `rust_ramdump_20261227` 绝对路径。历史样本测试优先取 `EC200A_TEST_ELF`，其次查找本机归档 `dist/net_demo-4721b65/net_demo.elf`，最后尝试当前 `dist/net_demo/net_demo.elf`。所有路径都要通过原有 DDR 字节比对。重建前请把配对 ELF 另存到不同的 `dist/` 子目录。示例见 §3.5.2。
 
 ```powershell
 Push-Location tools/ec200a-cli
@@ -486,7 +486,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 ```powershell
 $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli.exe"
-& $cli gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf dist/net_demo/net_demo.elf
+& $cli gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf dist/net_demo-4721b65/net_demo.elf
 ```
 
 [核] 进入 GDB 后执行 `info threads`、`thread 184`、`bt`、`frame 4`、`info frame`，用 `detach` 和 `quit` 结束。线程号只对该样本有效。使用 `--batch` 时可重复传 `-ex` 追加本地 GDB 命令，工具自动追加 `detach`。调试命令来自本机操作者，不能从不可信文件复制执行。
@@ -513,7 +513,7 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 
 [核] 线程 1 固定为 EE。350 显示 `EE ASSERT handler`，450 显示 `EE exception`。按 §3.2 的创建环枚举，检查 head/count、上限 1024、TCB 对齐和跨度、THRD、双向链接及准确闭环。坏环退到 EE 并告警。current 的栈界与 EE SP 相符时合并，无法对应时单列 current 且寄存器不可用。其余按 §3.3 解帧，坏 SP、栈界或帧标记只令对应任务失去寄存器。主动帧按 `BX LR` 合成续行 PC 和 T 位，IRQ 使用已修正 PC。任务 ID 只在本次回放有效。不能从链上恢复已删除任务、独立 ISR 或任意 future。
 
-[核] §1 的主机测试包含 [YModem 模拟](../tools/ec200a-cli/src/ymodem/tests.rs) 和 [快照回放](../tools/ec200a-cli/src/tests.rs)。默认测试只在 `tools/scratch/` 构造少量有效页面，DDR 文件逻辑长度与真机表一致，嵌入当前 `net_demo.raw.bin` 和三个合成 TCB。前者用内存发送端模拟分片、首包等待、CRC/反码/序号错误、短包、重发、回绕、重复 EOT、同名切片、占位长度、危险文件名、错误端口和损坏 EE，三份核心文件合计 **33,587,976 B**。后者覆盖坏环、坏帧、缺失区段、多页、EE 校验和跨界访问，另调用真实 ARM GDB，加载当前 `net_demo.elf`。
+[核] §1 的主机测试包含 [YModem 模拟](../tools/ec200a-cli/src/ymodem/tests.rs) 和 [快照回放](../tools/ec200a-cli/src/tests.rs)。默认测试只在 `tools/scratch/` 构造少量有效页面，DDR 文件逻辑长度与真机表一致，嵌入当前 `net_demo.raw.bin` 和三个合成 TCB。合成测试用 `arm-none-eabi-readelf -Ws` 从当前 ELF 取 `rust_main + 0x38` 和 `__bss_start`，允许平坦镜像末尾与 BSS 之间的对齐填充。前者用内存发送端模拟分片、首包等待、CRC/反码/序号错误、短包、重发、回绕、重复 EOT、同名切片、占位长度、危险文件名、错误端口和损坏 EE，三份核心文件合计 **33,587,976 B**。后者覆盖坏环、坏帧、缺失区段、多页、EE 校验和跨界访问，另调用真实 ARM GDB，加载当前 `net_demo.elf`。
 
 | 合成镜像操作 | [核] 本机 ARM GDB 观察 |
 |---|---|
@@ -523,7 +523,7 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 
 #### 3.5.2 真机回放与 Rust 源码定位（2026-12-27）
 
-**[核] 两份真机样本使用同一个 APP ELF。** 以下寄存器、任务表和全局变量细节来自首份 `tools/scratch/real_ramdump_20261227`，通过 §3.5.1 的一键入口和基础 stdio 管道核对。第二份 `tools/scratch/rust_ramdump_20261227` 使用 release CLI 一键回放，差异见下表。`dist/net_demo/net_demo.elf` 的 SHA-256 为 `4256dfebca5c886064a22b47087b3abc5322fdfa76f881ae09e8d7191bed53ff`。ELF 文件区间 `[0x10000,0x2B2E8)` 的 `.header/.text/.rodata` 与 DDR `[0x07330000,0x0734B2E8)` 逐字节相同。`crates/`、`apps/` 相对 `4721b65` 无差异。GDB 的 CP1252 转码、重读符号及源文件时间较新提示不影响这两项比对。
+**[核] 两份真机样本使用同一个 APP ELF。** 以下寄存器、任务表和全局变量细节来自首份 `tools/scratch/real_ramdump_20261227`，通过 §3.5.1 的一键入口和基础 stdio 管道核对。第二份 `tools/scratch/rust_ramdump_20261227` 使用 release CLI 一键回放，差异见下表。本机另存的 `dist/net_demo-4721b65/net_demo.elf` 的 SHA-256 为 `4256dfebca5c886064a22b47087b3abc5322fdfa76f881ae09e8d7191bed53ff`。ELF 文件区间 `[0x10000,0x2B2E8)` 的 `.header/.text/.rodata` 与 DDR `[0x07330000,0x0734B2E8)` 逐字节相同。采集时 `crates/`、`apps/` 相对 `4721b65` 无差异。核对旧行号时使用对应版本的源文件。GDB 的 CP1252 转码、重读符号及源文件时间较新提示不影响这两项比对。
 
 [核] `info threads` 分页列出 **187 项**，逐项核对名称、TCB、优先级及状态与解析结果一致。`0x06B47A94` 的 head 为 `0x06D64854`，相邻 count 为 `0xBB`，双向创建环闭合。`current=0x0700A1E0` 合并到 EE 线程。状态码 0/1/3/4/5/6/7 各有 4/3/3/3/95/60/19 项，共 184 个主动切出帧、1 个 IRQ 帧、1 个 EE 现场、1 个仅有元数据。名称按设备原文保留。
 
@@ -597,7 +597,7 @@ thread 187  0693D3D4 → Task::sleep_ms (task.rs:99, ms=10)
 **[核] 一键模式的真机样本回归。** 下列命令在仓库根执行。配对样本仅留本机。第一条查询线程、原始断言返回地址、三条 Rust 回溯和 `rust_main` 的保存槽，结束时自动 `detach`。第二组在测试进程中使用新采集的私有样本。
 
 ```powershell
-& $cli gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf dist/net_demo/net_demo.elf --batch -ex 'info threads' -ex 'thread 1' -ex 'bt 4' -ex 'x/wx $sp+44' -ex 'thread 184' -ex 'bt 6' -ex 'frame 4' -ex 'x/wx $sp+1204' -ex 'thread 186' -ex 'bt 4' -ex 'thread 187' -ex 'bt 4'
+& $cli gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf dist/net_demo-4721b65/net_demo.elf --batch -ex 'info threads' -ex 'thread 1' -ex 'bt 4' -ex 'x/wx $sp+44' -ex 'thread 184' -ex 'bt 6' -ex 'frame 4' -ex 'x/wx $sp+1204' -ex 'thread 186' -ex 'bt 4' -ex 'thread 187' -ex 'bt 4'
 
 $env:EC200A_TEST_RAMDUMP = (Resolve-Path tools/scratch/rust_ramdump_20261227).Path
 cargo test --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --offline --locked -- --include-ignored
@@ -904,7 +904,7 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 | 引脚和 eFuse | `tools/ida/ida_eval.py` 目标 `oslo_p3`，查 `0x067654CC`、`0x06760490`、`0x0684AC30`、`0x067B94EC` 的汇编及上层调用。必须核对被反编译折叠的寄存器写入 |
 | TCB 和异常 | 同一目标查 `0x06838BEA`、`0x0693D430`、`0x06941874`、`0x06941A40`、`0x0688F718`、`0x0676DC04` 和三条异常分派。p3 原始段 ARM 入口按 `0x06720000` 为基址，p5 低地址代码按 0 为基址复核 `0x64FC..0x6670`、`0x7938..0x7A30` |
 | EE 和 YModem | `tools/ida/ida_eval.py` 在 `oslo_p3` 查 `0x0676C1F0 / 0x0676E0BE`，对照 `0x0675F4D2` 与 `0x06760154` 的读写方向。`oslo_p4` 查 `0x06A210C0`，回到 p3 查 `0x067D7CAA / 0x067D7ECA / 0x067D7CC8` 与分片发送 `0x067D7DB8` |
-| GDB | `arm-none-eabi-readelf --debug-dump=frames dist/net_demo/net_demo.elf` 检查 FDE。用 `arm-none-eabi-objdump -d --start-address=0x0733D780 --stop-address=0x0733D7BC dist/net_demo/net_demo.elf` 复核栈偏移。按 §3.5.1 运行接收和回放测试 |
+| GDB | `arm-none-eabi-readelf --debug-dump=frames dist/net_demo-4721b65/net_demo.elf` 检查 FDE。用 `arm-none-eabi-objdump -d --start-address=0x0733D780 --stop-address=0x0733D7BC dist/net_demo-4721b65/net_demo.elf` 复核栈偏移。按 §3.5.1 运行接收和回放测试 |
 
 **[核] 主机侧统一使用 `ec200a-cli`。** 已完成本板全包下载、刷后独立存活核查、原厂 USB 接收与离线多线程回放。按 §1.4 区分厂商成功、USB 恢复与应用就绪，避免因单次探测失败再次擦写。
 

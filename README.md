@@ -117,14 +117,18 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 | [ec200a-rt](crates/ec200a-rt/) | 启动、链接布局、版本检查、临界区和堆边界。`embassy` 提供 ThreadX 上的执行器与时间驱动，`crash` 启用轻量崩溃记录 |
 | [ec200a-hal](crates/ec200a-hal/) | 默认提供 port 3、下载和 OS 原语。`periph` 启用外设、文件和电源管理，`net` 启用蜂窝与 lwIP，`tls` 启用 TLS 客户端，叠加 `embassy` 可用异步接口 |
 
+[HAL 接口与迁移说明](docs/hal_api.md) 列出各类型的 Trait、错误和生命周期。`periph` 可直接接入 `embedded-hal` 1.0 的 GPIO、`DelayNs`、`SpiBus<u8>` 和 7 位 `I2c` 驱动。UART、USB `Port3` 与 TCP 使用 `embedded-io` 0.7，叠加 `embassy` 可用异步接口。应用可直接导入 `ec200a_hal` 重导出的 Trait，示例见 [泛型驱动约束](tools/hal_contracts.rs)。
+
+同步和异步 `accept(&mut self)` 返回的流独占借用监听器。**先关闭子连接，再接入下一条或关闭监听器**。编译器会拒绝提前释放父监听器，避免 BETA0905 清零子连接的本地端口。用法见 [LAN 监听](apps/net_demo/src/lan.rs) 与 [TCP 转发](apps/net_demo/src/proxy.rs)。
+
 三个底层 crate 均不依赖 Rust `alloc`，只有 `embassy_demo` 安装应用层分配器。OSLO 自行管理 lwIP 和 mbedTLS 的内存。APP 装载地址为 `0x07330000`，RAM 上限为 `0x07470000`。修改底层实现前阅读 [AGENTS.md](AGENTS.md)，特别注意 IRQ1 检查和临界区外唤醒规则。
 
-裸机目标没有 `libtest`，验证固件应看五个应用的构建报告。主机 CLI 集成测试需要五套 `dist/` 产物以及 PATH 中的 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。常规测试不需要连接硬件。
+裸机目标没有 `libtest`。`tools/test_hal.py` 编译 ARM 泛型与借用反例，并在主机运行外设、TCP 和代理测试。固件还需检查五个应用的构建报告。主机 CLI 集成测试需要五套 `dist/` 产物以及 PATH 中的 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。常规测试不需要连接硬件。
 
 ```powershell
 cargo check --workspace --offline --locked
 cargo test --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --offline --locked
-python -B tools/test_proxy.py
+python -B tools/test_hal.py
 ```
 
 ## 文档索引
@@ -133,6 +137,7 @@ python -B tools/test_proxy.py
 |---|---|
 | 开发环境与调试 | [主机工具、全包擦写边界、原厂 Dump 和 GDB 回放](docs/dev_debug_toolchain.md) · [原厂文件与摘要](vendor/README.md) |
 | 启动与内存 | [OSLO 交接和运行时](docs/boot_abi.md) · [Flash 与 RAM 布局](docs/memory_map.md) · [USB port 3](docs/usb_port3.md) |
+| HAL 开发 | [Trait 对照、错误处理、借用边界与离线回归](docs/hal_api.md) |
 | 片内能力与外设 | [QuecPython 模块、USB、短信和 NV](docs/qpy_onchip_abi.md) · [引脚与总线](docs/pinout_periph.md) · [RMII、低功耗与文件系统](docs/eth_pm_abi.md) |
 | 网络 | [蜂窝信号](docs/cellular_abi.md) · [PDP、lwIP 和异步调度](docs/net_abi.md) · [TLS](docs/tls_abi.md) · [RNDIS、转发与防火墙](docs/net_firewall_abi.md) |
 | OSLO 接口 | [能力评估](docs/oslo_capabilities.md) · [导出表说明](docs/oslo_exports.md) · [导出 CSV](docs/oslo_exports.csv) · [ql 系列符号表](docs/ql_symbols.csv) |

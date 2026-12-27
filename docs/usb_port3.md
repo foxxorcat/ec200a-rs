@@ -16,7 +16,7 @@ USB REPL 是 UART **port 3**（虚拟 COM 口，host 侧即 AT/REPL 调试口；
 | `ql_uart_read(port, buf, len)` | `0x06A5552B` | 非阻塞：返回读到的字节数（`0`=空环）、`-4`=port≥4、`-11`=未 open/参数错。 |
 | `ql_uart_get_rx_data_len(port)` | `0x06A55639` | 返回 RX 环中可读字节数（未 open 时 0）。 |
 
-本仓库用 `ql_uart_open(3, 115200, 0)` 打开端口，用 `write_all` 处理短写（最多 64 次）。
+启动胶水用 `ql_uart_open(3, 115200, 0)` 打开端口。底层 `unsafe port3::write_all` 最多尝试 64 次，只返回最后一次调用的状态。
 `bringup` 轮询 `rx_len` → `read`（每次最多 32 B，最多 8 轮/周期），`periph_demo` 用 RX 回调和异步读取。
 **必须先 `open` 再 `write`**；`[app+8]` 返回后 `quec_open` 任务被删，所以打开/收发都放在 Rust 任务里。
 
@@ -76,6 +76,10 @@ BETA0905 p4 偶地址。`ql_uart_register_tx_cb`（导出 #53，Thumb `0x06A54E5
    `ql_rtos_task_create` 失败时 `[app+8]` 只记录错误码并返回，**不复位**。
 
 ### 3.2 `apps/periph_demo` 的 RX 与黑匣子命令
+
+[核] 开启 `periph` 后可用 `Port3::new(p.port3)` 包装已打开的 REPL。`read` / `write` 和 `embedded_io` 同步接口在任务上下文等待进展，写成功返回实际入环量，可能短写。发送整帧使用 Trait 的 `write_all`。`flush` 只确认 HAL 侧无积压，不能保证 USB 主机已收到。`release` 归还令牌，释放令牌不关闭全局 REPL。禁止与裸接口并发抢读。
+
+[核] 叠加 `embassy` 后，`Port3::new_async` 在构造时注册，`embedded_io_async::Read::read` 在首次非空读时按需注册，失败会返回错误。直接调用 `read_async` 时，若尚未注册则用 5 ms 定时器轮询。异步 RX future 独占借用端口和缓冲区直到完成或取消。`write_async` 和异步 Trait 同样允许短写。不要在异步任务里误用同名的固有阻塞方法。
 
 `QlUARTRx` 任务调用端口回调 `port3_rx_cb(port, &readable_len)`。回调只递增事件计数，
 从 `WakerSlot` 取出等待者，在恢复调用前的 IRQ 状态后再唤醒。`command_task` 中的 `read_async`

@@ -1,0 +1,119 @@
+# ec200a-hal 接口与迁移指南
+
+适用于 EC200A-CNHA、BETA0905 和 `armv7r-none-eabi`。[核] 表示可由源码、编译、离线测试或链接的 ABI 证据核对。[未] 标出有待实板验证的行为。本文的回归数字均来自离线构建，未驱动模组引脚。
+
+## 选择功能和 Trait
+
+[核] [HAL 清单](../crates/ec200a-hal/Cargo.toml) 默认关闭全部 feature，默认只依赖 `ec200a-sys`。本地缓存已有根 [Cargo.lock](../Cargo.lock) 锁定的版本。无须改锁、联网、添加分配器或新执行器。HAL 保持 `no_std`，固定缓冲和泛型静态分派。ThreadX、lwIP 与 TLS 在 OSLO 内部管理各自的资源。
+
+| feature | 可用模块 | 从 `ec200a_hal` 导入的 Trait crate |
+|---|---|---|
+| 默认 | `os`、`port3` 的启动接口、`download` | 无 |
+| `periph` | `Peripherals`、GPIO、Delay、SPI、I²C、UART、`Port3`、ADC、RTC、WDT、PM、FS、NV | `embedded_hal` 1.0.0、`embedded_io` 0.7.1 |
+| `net` | 蜂窝、事件、短信、网络管理、同步 TCP/UDP 和 DNS | `embedded_io` 0.7.1，保留 `net::embedded_io` |
+| `periph + embassy` | EXTI 等待、异步总线和串口 | 另有 `embedded_hal_async` 1.0.0、`embedded_io_async` 0.7.0 |
+| `net + embassy` | `net::async_io` 的 TCP、UDP 和 reactor | 另有 `embedded_io_async` 0.7.0，保留 `net::embedded_io_async` |
+| `tls` | 自动启用 `net`，提供 TLS 1.2 客户端，叠加 `embassy` 可异步收发 | 复用对应的流 Trait |
+
+直接使用重导出可以避免泛型约束来自另一版 Trait。只依赖 `embedded-io` 0.6 的第三方驱动需要适配到 0.7。异步应用还需安装 [运行时](boot_abi.md) 时间驱动，参见 [periph_demo](../apps/periph_demo/Cargo.toml)。
+
+## 外设与时间
+
+[核] 从 `peripherals::Peripherals::take() -> Option<Peripherals>` 一次领取令牌。构造器按关联类型校验总线和引脚组合。需要稍后复用时传 `p.gpio28.reborrow()`，驱动借用结束后才能再次使用原引脚。`release()` 返回的 `Peri<'d, AnyPin>` 已擦除具体引脚类型。`PinId` 是引脚描述，不能凭编号创建独占令牌。
+
+下表的 `M` 表示 `periph::Blocking` 或 `periph::Async`。除延时和另外注明的接口外，驱动的 `ErrorType::Error` 均为 `periph::Error`。`.code()` 保留 OSLO 或 HAL 的整数错误码，按使用的 Trait 选择 `Error::kind`。GPIO 和 SPI 无法确认细分原因时给出 `Other`。
+
+| 类型与主要签名 | 标准接口 | 使用约束 |
+|---|---|---|
+| `Input::new(pin)`、`Input::with_pull(pin, Pull)`、`ExtiInput::new(pin, Pull)` | `InputPin`，EXTI 叠加 `embassy` 支持 `digital::Wait` | 电平等待读取初值、使能后复查。边沿以事件计数判断，取消或完成时注销。回调只计数并在临界区外唤醒 |
+| `Output::new(pin)`、`new_with(pin, initial_high: bool)`、`set_level(bool)` | `OutputPin`、`StatefulOutputPin` | 默认低。`is_set_high` 和 `toggle` 使用最近成功设置的驱动值，实际引脚采样用输入接口 |
+| `Flex::new(pin)`、`set_input(Pull)`、`set_output(bool)` | `InputPin`、`OutputPin`、`StatefulOutputPin` | 初始为输入。未切为输出时写入、驱动值未知时查询均返回 `INVALID_ARG`。切回输入会清除缓存 |
+| `delay::Delay`、`try_delay_ms(u32) -> Result<(), os::Error>` | `DelayNs` 的 `delay_ns/us/ms` | 仅在 IRQ 开启的任务上下文阻塞。零延时直接返回。正值按 5 ms 向上取整并多留一个 tick 补偿相位，按回绕差值检查。Trait 无错误返回，OS 错误会 panic。纳秒参数不代表纳秒精度 |
+| `os::systicks() -> u32`、`Task::sleep_ms(u32)`、`embassy_time::Timer::after_millis(u64)` | OS 计数、任务休眠和异步等待 | 系统计数为 200 Hz。执行器任务优先使用 `Timer`，不要用阻塞延时做精密时序 |
+| `Spi<'d, M>::new_blocking/new_async(bus, clk_pin, mosi, miso, cs, mode, clk)` | 同步和异步 `SpiBus<u8>` | `mode: u8` 为 0…3，`clk: u8` 为 0…6 的索引，传 OSLO 时加 7。`port()`、`init_rc()` 是诊断值。独占硬件 CS，未提供 `SpiDevice` |
+| `I2c0<'d, M>::new_blocking/new_async(bus, sda, I2cMode)` | 同步和异步 `I2c<SevenBitAddress>` | SCL 专用，SDA 占 GPIO35。7 位地址原样传入。同步 `probe` 会实际读一个字节，可能改变从机状态 |
+
+[核] SPI 同步 `transfer_bytes` 和 Trait 的 `transfer` 支持收发长度不同。已完成的传输没有待排空缓冲。取消异步等待不会中止已经开始的 OSLO 调用，重配引脚前执行 `flush().await`，它会等待共享 worker 退出已取消的作业。worker 只持有静态数据，成功才向仍存活的 future 回拷结果。SPI 和 I²C 共用一个作业槽，另有一个等待者位置，更多提交者要在应用层串行化。
+
+[核] I²C 支持单读、单写、`write_read` 和同向连续分段。合法地址的 `transaction(addr, &mut [])` 为空操作。空读写阶段、越界地址、超限缓冲均返回 `INVALID_ARG (-22)`。多段合并与异步 worker 每个方向最多 256 B，简单同步调用直接传用户切片。读后再写需要 OSLO 不支持的方向转换，整笔操作在触碰总线前返回 `UNSUPPORTED (-95)`。`-308` 对应 `i2c::ErrorKind::Bus`，不能据此认定地址 NACK。详见[总线 ABI 与接线](pinout_periph.md)。
+
+下面的寄存器读取只要求标准 Trait。调用方提供设备地址与寄存器号，并确认设备允许重复 START。
+
+```rust
+use ec200a_hal::embedded_hal::i2c::I2c;
+
+fn read_reg<B: I2c>(bus: &mut B, addr: u8, reg: u8) -> Result<u8, B::Error> {
+    let mut value = [0];
+    bus.write_read(addr, &[reg], &mut value)?;
+    Ok(value[0])
+}
+```
+
+## 串口与网络流
+
+[核] 同步流使用 `embedded_io::{ErrorType, Read, Write}`，异步流使用 `embedded_io_async` 对应接口。两者共用 `ErrorType`。普通 `read(&mut [u8])` 和 `write(&[u8])` 返回 `Result<usize, Error>`，允许短读短写。空切片立即返回 `Ok(0)`。需要完整发送时使用相应 Trait 的 `write_all`。
+
+| 类型与入口 | 错误 | 语义与迁移 |
+|---|---|---|
+| `Uart<'d, M>::new_blocking/new_async(bus, tx, rx, baud: u32)`、`split(self)` | `periph::Error` | 整口读写，拆分后 `UartTx` 写、`UartRx` 读，最后一半释放才关闭。异步 `UartRx::read<'a>(&'a mut self, &'a mut [u8]) -> RxFuture<'a>` 同时借用接收器和缓冲区。UART2 与 AT 通道有冲突风险 |
+| `port3::Port3::new(p.port3)`、`new_async`、`enable_async`、`release` | `periph::Error` | 包装已打开的 USB REPL。固有 `read/write` 为阻塞调用。异步用 `read_async/write_async` 或全限定 Trait。接收 future 独占借用端口，不依赖具名返回类型。`write` 返回实际入环量 |
+| `net::sync::TcpStream<'a>`、`net::async_io::AsyncTcpStream<'a>` | `net::Error` | `connect(SocketAddrV4, timeout_ms)` 的 0 选 10 秒默认值。同步读写超时 `None` 无限等，`Some(0)` 单次尝试。异步 `local_addr()` 读本地地址，`shutdown_write()` 仅关闭写方向 |
+| `TcpListener`、`AsyncTcpListener` | `net::Error` | `bind(SocketAddrV4)` 后调用一次 `listen(backlog: u8)`。`accept(&mut self)` 成功得到子流和 `SocketAddrV4`，子流借用监听器。异步取消等待保留监听器 |
+| `UdpSocket`、`AsyncUdpSocket`、`sync::resolve_v4(&str)` | `net::Error` | 数据报用 `bind_addr/send_to/recv_from`。DNS 是同步接口。`TlsStream<'a>` 和 `AsyncTlsStream<'a>` 是字节流，独占借用 `TlsWorkspace` 并持有底层 TCP 流 |
+
+- [核] UART 和 Port3 暂无数据时等待，非空写返回 0 时让出任务再试。环满或内部错误 `-8` 仍上报。异步 Port3 Trait 首次非空读会尝试注册，直接调用 `read_async` 时未注册可按 5 ms 回退轮询。裸 `port3::read` 为非阻塞，返回 0 表示暂时为空。启动胶水使用的 `unsafe` 自由函数与拥有令牌的 API 不可并发抢读。见 [USB 与硬件 UART](usb_port3.md)。
+- [核] 网络先 `net::init()`，异步再 `net::async_io::init()`。非空 TCP 读得到 `Ok(0)` 表示 EOF。异步 `EAGAIN` 交给 reactor，`EINTR` 重试。非空发送零进度返回 `WriteZero`。`Error::Socket(errno)` 保留实际正 errno，`Error::WriteZero.code()` 的 `-5` 为 HAL 诊断值。穷举 `net::Error` 的调用点须处理新增变体。串口和 TCP 的 `flush` 只表示 HAL 无积压，无法证明线路送达或对端 ACK。
+- [核] BETA0905 在 `0x0663AC54` 清除提前关闭的监听器所关联的子连接本地端口。同步和异步 `accept` 直接用生命周期约束这一顺序，保留原方法名。显式类型改写为 `TcpStream<'_>` / `AsyncTcpStream<'_>`。同一监听器一次持有一条接入流，子流释放后才能再次接入。出向 `connect` 不借用父监听器，可保存为 `'static` 流。见 [lwIP 证据](net_abi.md)、[LAN](../apps/net_demo/src/lan.rs) 与 [代理](../apps/net_demo/src/proxy.rs)。
+
+```rust
+use ec200a_hal::{
+    embedded_io_async::Read,
+    net::{Error, async_io::AsyncTcpListener},
+};
+
+async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
+    let (mut child, _peer) = listener.accept().await?;
+    let mut buf = [0; 128];
+    let n = Read::read(&mut child, &mut buf).await?;
+    drop(child);
+    Ok(n)
+}
+```
+
+## 文件、配置与其他边界
+
+| 入口 | 返回值与注意事项 |
+|---|---|
+| `Fs::new(p.fs)`、`open(&self, path: &str, OpenMode)` | `Result<File, periph::Error>`。平坦文件名，路径缓冲 96 B 含 NUL。`File` 独立持有句柄，`Drop` 关闭。自由函数和 `File::open` 仍存在，`Fs` 令牌不提供全局文件互斥 |
+| `File::read/write`、`write_all`、`seek_from(offset: i32, SeekOrigin)` | `SeekOrigin::{Start, Current, End}` 替代裸整数。兼容入口 `seek(offset, whence: u8)` 只接受 0…2。无 `ftell`，调用方跟踪位置。`write_atomic` 拒绝忽略 ASCII 大小写或前导斜杠后同名的临时路径，其删除再改名回退无法保证掉电原子性 |
+| `Fs::nv(&mut self, key: &str) -> Result<NvStore<'_>, nv::Error>` | `fs::nv::Error` 单独区分损坏、冲突、验证失败等。借用期间独占 `Fs`。键限 1…16 个小写 ASCII 字母、数字和下划线，仅生成 `rust_<key>_a/b` 两个 APP 槽名 |
+| `NvStore::load(&self)`、`save(&mut self, data: &[u8])` | 分别得到 `Result<Option<Record>, _>` 和 `Result<Record, _>`。容量 128 B，按 `u64` 序号择优，CRC32 和写后完整回读。写入报错后先重读。`remove_corrupt_backup` 仅显式维护损坏的备用槽。见 [NV ABI](qpy_onchip_abi.md) |
+| `Adc::read_mv(Channel)`、`Rtc::read()`、`Wdt::start(token, seconds)` | 分别返回 `Result<u16, periph::Error>`、`Result<(DateTime, u8), rtc::Error>`、`Result<Wdt<'_>, wdt::StartError>`。RTC 设置可写系统持久配置。软件 WDT 每次启动限一次有效初始化尝试 |
+| `Pm::get_vbatt() -> u32`、`power_on_reason/power_down_reason`、`sleep_lock(key)` | 电压单位 mV。原因保留 `i32` 原码。锁返回 `Result<SleepLock, periph::Error>`，按作用域释放 |
+
+[核] 仍保留若干低层名称和诊断出口。`port()` 返回 OSLO 编号，可能和模组丝印不同。`fd() -> i32`、`File::handle() -> u16`、`Task/Queue/Semaphore::handle() -> *mut u8` 无所有权转移，不能据此自行关闭或在所有者释放后使用。`Task::current()` 可能为空。OS 操作使用 `os::Error`。栈信号量版 `os::block_on` 仅适用于所有唤醒都在返回前结束的 future。网络、定时器及其他可能迟到的唤醒使用 Embassy 或 `os::block_on::block_on_static` 和线程独占的常驻信号量。锁守卫不得跨 `.await`，`WakerSlot` 在临界区外执行 Waker 回调。
+
+## 如何验证
+
+```powershell
+cargo fmt --check
+cargo check --workspace --offline --locked
+cargo clippy --workspace --offline --locked
+cargo test --workspace --offline --locked
+cargo clippy -p ec200a-hal --all-features --no-deps --offline --locked -- -D warnings
+python -B tools/test_hal.py
+```
+
+[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../tools/hal_contracts.rs)，再要求 6 个误用分别触发指定的 `E0505` 或 `E0499`。包括提前释放两类监听器和 Port3，以及重复借用 UART RX、GPIO 和 NV 所属的 Fs。主机用[外设模拟](../tools/hal_host.rs) 执行 8 个测试，另跑 [TCP 与代理模拟](../tools/proxy_host.rs)。
+
+[核] 本机 Rust 1.97.1，按 [构建规范](../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。
+
+| 应用 | 基线 `1d9ddcc` | HAL 第一阶段 | 增量 | 镜像检查通过数 |
+|---|---:|---:|---:|---:|
+| bringup | 1,507 | 1,507 | 0 | 33 |
+| embassy_demo | 6,847 | 6,847 | 0 | 42 |
+| os_demo | 3,830 | 3,830 | 0 | 36 |
+| net_demo | 54,083 | 54,267 | +184（0.34%） | 45 |
+| periph_demo | 18,848 | 19,100 | +252（1.34%） | 41 |
+
+[未] 本次未做实板测试。接线前核对 [1.8 V 引脚与上拉](pinout_periph.md)。总线验收应测 SPI 分片间 CS、I²C 重复 START 和末尾 STOP。串口需复核负载下的短写与 RX 取消，网络需复核 LAN 和代理收尾时的源端口与 FIN。主机模拟无法测量这些物理时序。

@@ -683,7 +683,7 @@ lwip_close(fd);
   `0x065FB93C` 调 `0x065FB17C` 分配新 fd。`0x065FB846` 只看到新 netconn 置 bit 3，HAL 对新 fd 再做
   一次 `F_SETFL`，不依赖非阻塞标志继承。地址长度、地址族或设置失败时关闭新 fd，保留监听 fd。
 * **[核]** `net::sync::TcpListener::bind(local)` 绑定 `SocketAddrV4`，随后调用一次 `listen(backlog)`。
-  `accept()` 返回 `(TcpStream, SocketAddrV4)`。在监听前调用或重复启动监听返回 `InvalidArg`。
+  `accept(&mut self)` 成功时返回 `(TcpStream<'_>, SocketAddrV4)`。在监听前调用或重复启动监听返回 `InvalidArg`。
   `set_accept_timeout(None)` 默认一直等，`Some(0)` 只尝试一次，队列空时返回 `WouldBlock`。
   正超时按同一截止时间分片等待读就绪。仅开放给 LAN 时应绑定本地 LAN 地址，`0.0.0.0` 会监听所有接口。
 * **[核]** `net::async_io::AsyncTcpListener` 的 `bind` 和 `listen` 同步完成。`accept().await` 先试读队列，
@@ -694,7 +694,8 @@ lwip_close(fd);
   `lwip_close → 0x066935C4 → 0x0669780C` 经 TCP/IP 任务处理关闭。`tcp_close_shutdown` 处理 LISTEN 时在 `0x0663AE66` 调 `0x0663AC10`。
   它用 `0x066EE6CC` 表的第 1…3 项遍历 bound、active、TIME_WAIT 链，`+0xE0` 匹配时，`0x0663AC54` 以 STRH 清零 `+0x40`，`0x0663AC58` 再清 `+0xE0`。
   `tcp_input` 从 `[0x06B5209C]` 查 active PCB，`0x0664178A…94` 要求 `+0x40` 等于入包目的端口。未匹配且来包非 RST 时可经 `0x06691F6C` 发复位。
-  [`39547e5` 真机 TCP 头](net_firewall_abi.md#71-已完成的主机与链路实测)也观察到源端口 0。HAL 的原始返回类型不自动延长监听器寿命，调用者应遵守这个顺序。
+  [`39547e5` 真机 TCP 头](net_firewall_abi.md#71-已完成的主机与链路实测)也观察到源端口 0。同步和异步 `accept(&mut self)` 返回的 `TcpStream<'_>` / `AsyncTcpStream<'_>` 通过 `PhantomData` 独占借用父监听器，不额外保存指针或分配内存。
+  子流存活时不能释放父监听器或再次 `accept`。先结束收发、按需传播 FIN 并释放子流，再复用或释放监听器。出向 `connect` 不借用监听器。见 [HAL 迁移示例](hal_api.md) 和 [编译期反例](../tools/hal_contracts.rs)。
 * **[核] 半关闭与地址**：`0x065FE724…34` 将 `how=1` 变成 `(conn,0,1)`，`0x06694BBE` 合成位 2 交给 `0x06693FEE`。
   `AsyncTcpStream::shutdown_write` 在锁内处理正错误码和 -1/errno，保留反向读。`0x065FE984` 置 R3=1 跳到 `0x065FE7AC`（getpeername 置 0）。
   `0x065FE826…46` 生成 16 B IPv4 地址，`0x065FE956…6A` 截断复制，长度 0 会当成完整长度。`local_addr` 提供非零容量，检查长度、首字节与 AF_INET，再解析网络序端口和 IPv4。
@@ -810,6 +811,9 @@ lwip_close(fd);
 11. `lwip_getTcpState` 的 5..10 状态名按 lwIP 标准（`4`=ESTABLISHED、`2`=SYN_SENT、`0`=CLOSED 已核）。**[推]**
 
 ### 5.5 缓冲/所有权
+
+* [核] `TcpStream` 实现 `embedded_io`，`AsyncTcpStream` 实现 `embedded_io_async` 的 `ErrorType`、`Read` 和 `Write`，共用 `net::Error`。空切片立即返回 `Ok(0)`。非空读返回实际字节数，`Ok(0)` 表示 EOF。异步 `EAGAIN` 按方向挂起，`EINTR` 重试。同步可设置单次尝试或超时。
+* [核] TCP 允许短写。非空 `lwip_send` 返回 0 时上报 `Error::WriteZero`，对应 `embedded_io::ErrorKind::WriteZero`。`code()` 的 `-5` 是 HAL 本地诊断值，此路径不采样 errno。`flush` 表示 HAL 无待提交数据，不能保证对端收到。需要 FIN 时显式调用异步 `shutdown_write()`。
 
 * `ql_start_data_call` 的 APN/user/pass 指针只在调用期使用（内部 `strncpy` 到自己的 436 字节控制块），
   **调用返回后 APP 可释放**；`ql_get_data_call_info` 输出在 APP 提供的 84 字节缓冲；`lwip_getaddrinfo` 的
