@@ -111,7 +111,8 @@ tools/lzma_alone.py         raw → LZMA-alone app.bin
 tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI/防呆/heap/LZMA + 按 --app 专属断言）
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
-tools/flash.ps1             Windows 全包下载入口，-DryRun 仅预检（flash_plan.py），测试用 test_flash.ps1
+tools/ec200a-cli/           Windows 独立主机包，flash / ramdump / gdb，独立锁文件，零外部 crate
+tools/flash.ps1             保留的全包下载对照入口，-DryRun 仅预检（flash_plan.py），测试用 test_flash.ps1
 tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/dev_debug_toolchain.md
 tools/crash_gdb.py          主机离线 CRASH / 原厂 Dump 回放（回环 TCP / stdio），--ramdump 配合 --elf 一键启动 ARM GDB
 tools/oslo_cfi.py           核对 APP ELF 与 BETA0905 七处机器码指纹，仅为匹配位置生成临时 DWARF 展开信息
@@ -144,7 +145,13 @@ dist/<App>/                 构建产物（gitignore）
 
 ## 约定
 
-* **工具链 / edition**：Rust **edition 2024**（workspace `resolver = "3"`；需 rustc ≥ 1.85，本机 1.97.1）。
+* **主机 CLI** 使用 `tools/ec200a-cli/` 内的锁文件和 `.cargo/config.toml`。保持根 `workspace.exclude`，
+  固件的目标和依赖图不引入主机包。在该目录执行 `cargo test --offline --locked`，或从仓库根指定
+  `--manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple`。先准备五套 dist 和 GNU ARM GDB/readelf。
+  仅在本机有配对的 20261227 样本时加 `-- --include-ignored`。主机测试只运行模拟串口、离线回放与
+  `flash --dry-run`，不枚举或打开设备。临时文件放独占目录，构建缓存 `tools/ec200a-cli/target/` 忽略。
+  Rust CLI 完成真机实刷验收前保留 PowerShell / Python 对照实现及其测试。操作边界见[工具链 §1](docs/dev_debug_toolchain.md)。
+* **固件工具链 / edition** 使用 Rust **edition 2024**（workspace `resolver = "3"`，需 rustc ≥ 1.85，本机 1.97.1）。
   裸机 target `armv7r-none-eabi` 没有 `libtest`/`std`，所以每个 crate 的 `[lib]`/`[[bin]]` 都显式
   `test = false`（lib 另有 `doctest = false`、`bench = false`）——**不要删掉这些字段**，否则
   `cargo check --all-targets` / rust-analyzer 会报 `can't find crate for test`。

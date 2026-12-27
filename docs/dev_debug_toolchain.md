@@ -6,15 +6,57 @@
 
 | 要决定的事 | 结论 | 还缺的关键证据 |
 |---|---|---|
-| [命令行刷机](../tools/flash.ps1) | [核] 五应用预检通过。`4.9.1.3 -f` 在隔离副本中已完成 TIM 生成和 BLF 组包，进入等待设备后按预期超时。**未实刷** | [未] 首次探针失败的原始错误码、真实设备擦写范围、USB 切换和应用恢复 |
+| [命令行刷机](../tools/ec200a-cli/src/flash.rs) | [核] Rust CLI 五应用离线预检通过。`d0cdb64` 记录了 `4.9.1.3 -f` 在隔离副本中完成 TIM 生成和 BLF 组包后按预期等待超时。**未实刷** | [未] 首次探针失败的原始错误码、真实设备擦写范围、USB 切换和应用恢复 |
 | 只更新 APP | [核] 现有工具可替换整包内的 APP。BLF 另启用了地址 0 起的擦除区。[推] 当前缺少安全生成和下发 APP-only 刷写包的依据 | [未] 厂商单分区模式及主机与目标侧都只改 APP 的证据 |
 | 用 J-Link 接开发板 | [核] 可定位 MFPR 和调试 UART。五根 JTAG 信号均无可据以接线的映射 | [未] 芯片 pad 复用表、模组走线、调试授权、TAP/DAP 拓扑 |
-| [离线 GDB](../tools/crash_gdb.py) | [核] 实机列出 187 个 ThreadX 任务，186 个有寄存器上下文。用 `--ramdump` 和 `--elf` 自动载入七处已核验的 OSLO 调用帧信息后，三个 APP 线程可回溯到 Rust 源码 | [未] 通用 OSLO 展开信息及未导出的 `tcpip_th` 栈。仅配 APP ELF 时 `bt` 在 OSLO 停止 |
-| [原厂 Dump](../tools/pull_ramdump.py) | [核] 实机 `2C7C:6000` 收齐 21 个文件，共 37,686,686 B。一次受控 ASSERT 后自动恢复 `2C7C:6005`、联网和 `dumpcfg=1/1/0` | [未] 持久配置逐字节比对、冷启动和其他异常路径 |
+| [离线 GDB](../tools/ec200a-cli/src/gdb.rs) | [核] Rust CLI 用本板样本列出 187 个 ThreadX 任务，186 个有寄存器上下文。`--ramdump` 和 `--elf` 自动载入七处已核验的 OSLO 调用帧信息后，三个 APP 线程可回溯到 Rust 源码 | [未] 通用 OSLO 展开信息及未导出的 `tcpip_th` 栈。仅配 APP ELF 时 `bt` 在 OSLO 停止 |
+| [原厂 Dump](../tools/ec200a-cli/src/ymodem.rs) | [核] Python 接收器实机 `2C7C:6000` 收齐 21 个文件，共 37,686,686 B。一次受控 ASSERT 后自动恢复 `2C7C:6005`、联网和 `dumpcfg=1/1/0` | [未] Rust 接收器实机验证、持久配置逐字节比对、冷启动和其他异常路径 |
 | 能否删除 `crash.rs` | [推] **保留可选 `crash`**。默认自动复位不写 EE 文件，OSLO 在 `rust_main` 前已消费旧记录。人工开发台可优先使用原厂 Dump，详见 §4.3.6 | [未] 缺少与入口 ASSERT 等价且无人值守可回收的原厂记录 |
 | 任务级断点、单步 | [核] 现有异常路径有 fatal 和自旋分支。[推] 先做 APP 协作式暂停点 | [未] Monitor Debug 的授权、调试事件分派和安全返回协议 |
 
 ## 1. 命令行刷机与 APP 增量边界
+
+### Windows 主机工具 ec200a-cli
+
+[核] [独立 Cargo 包](../tools/ec200a-cli/) 从 `d0cdb64` 迁入三条主机路径。`workspace.exclude` 隔离固件的八个包，根工作区继续使用 `armv7r-none-eabi`。主机包自带锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从仓库根执行时需显式传 `--target host-tuple`，因为 Cargo 按当前目录向上查找配置。主机测试和缓存只进已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。
+
+[核] 本机使用 Rust/Cargo 1.97.1 和 `x86_64-pc-windows-gnu`。检查了 `CARGO_HOME` 缓存，已有 `miniz_oxide`、`sha2`、`windows-sys` 等可选依赖。最终 `cargo tree --offline --locked` 只有本包。SHA-256 由 Windows BCrypt 实现，ZIP 解码、YModem、ThreadX、RSP 和 CFI 都使用 Rust 标准库。设备枚举、串口和进程检查的 FFI 集中在 [windows.rs](../tools/ec200a-cli/src/windows.rs)。本机 release EXE 的 PE 导入只见 Windows 系统与 UCRT 组件。`flash --build` 沿用固件的 PowerShell、Python 与 LLVM 工具链。实际下载仍调用仓库 SWDConsole，交互回放调用 GNU ARM GDB。
+
+**离线使用。** 在仓库根运行以下命令。`--dry-run` 会在设备枚举和启动厂商引擎之前退出。第三行使用已构建包，加 `--build` 可先按 §1.3 重建。
+
+```powershell
+cargo build --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --release --offline --locked
+$cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli.exe"
+& $cli flash --app net_demo --dry-run
+& $cli gdb --ramdump tools/scratch/real_ramdump_20261227 --elf dist/net_demo/net_demo.elf
+```
+
+| 子命令与对照实现 | [核] 实现范围 | 仍需实机验证的部分 |
+|---|---|---|
+| [flash](../tools/ec200a-cli/src/flash.rs) 对应 `flash.ps1` 和 `flash_plan.py` | [计划解析](../tools/ec200a-cli/src/flash/plan.rs) 与 [ZIP32 解码](../tools/ec200a-cli/src/zip.rs) 核对构建报告、三份摘要、原厂文件、APP 填充、13 项校验字及擦除区。准备独占探针和引擎副本 | [未] Rust 的真实驱动枚举、单次切换、实际擦写、重枚举和 `--ping`。§1.4.4 是迁移前的隔离准备试验 |
+| [ramdump](../tools/ec200a-cli/src/ymodem.rs) 对应 `pull_ramdump.py` | 仅收 `2C7C:6000`，用 §4.3.4 的单字节握手、CRC16、重复帧处理和特殊长度。空终帧 ACK 后回读文件计算摘要，校验 EE 并写 `manifest.json` | [未] 新 Win32 串口接收。§4.3.4 的 21 个文件由 Python 采集 |
+| [gdb](../tools/ec200a-cli/src/gdb.rs) 对应 `crash_gdb.py`、`ramdump.py`、`oslo_cfi.py` | [只读 RSP](../tools/ec200a-cli/src/rsp.rs)、[EE/ThreadX](../tools/ec200a-cli/src/dump.rs) 与 [CFI](../tools/ec200a-cli/src/cfi.rs) 在本机真实样本上完成回放 | 纯离线。仅对 §3.5.2 中七处指令提供额外展开规则 |
+
+**下载边界。** `flash --app <name>` 可加 `--build`、`--dry-run`、`--repl-port COMx`、`--swd-console <path>`、`--timeout <秒>`（默认 180）、`--skip-boot` 或 `--ping`。工作目录优先用系统临时目录。本次本机 Rust 进程创建该目录收到 Win32 错误 5，回退到 `tools/scratch/fw-*/` 后五包全部预检通过，探针和引擎副本均已清理。该错误发生在创建临时目录时，本轮未启动厂商程序，不能据此推断 §1.4 的旧探针报错。外部引擎覆盖路径按 §1.3 保留同目录依赖。
+
+[核] Rust 预检固定 `vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip` 的完整 SHA-256 为 `98e13a8feb52ff34896277ff57b6d9cafad404cd3b3561faa56a68645961b4a0`。只接受当前形状的 ZIP32 Store/Deflate，核对本地头和目录、顺序、边界、CRC32 与成员内容。重新压缩的原厂参考包也会被拒绝。仅依据原厂成员名创建普通文件，原厂 BLF、FBF 和擦写参数不落地修改。
+
+[核] 去掉 `--dry-run` 会运行下载路径。普通模式要求唯一正常父设备和唯一 MI_20，且无下载或 Dump 候选。`--skip-boot` 要求唯一已识别的 Quectel 下载口，与 `--repl-port` 互斥。普通模式仅在厂商初始化及等待标记均出现、首次失败尚未发生、父设备和串口复核一致、进程存活且未超过 `min(15, timeout)` 秒时尝试写一次切换命令。短写不重试，发生错误后继续排空输出并等引擎退出。成功要求退出码 0、下载完成标记且无失败日志。`bringup` 不接受 `--ping`。详见 §1.3 的全包风险。保留对照脚本及测试，待 Rust CLI 真机实刷验收后再评估清理。
+
+**离线回归。** 先备齐五个 `dist/<App>`、原厂参考包和内置 SWDConsole，PATH 需要 `arm-none-eabi-gdb` 与 `arm-none-eabi-readelf`。标准测试跳过私有样本。以下 `real_net_demo` 测试只在有本机样本时执行，默认查找 `tools/scratch/real_ramdump_20261227`，也可用 `EC200A_TEST_RAMDUMP` 指定同一份采集的绝对路径。
+
+```powershell
+Push-Location tools/ec200a-cli
+cargo fmt --check
+cargo clippy --all-targets --offline --locked -- -D warnings
+cargo test --offline --locked
+cargo test --offline --locked --test offline real_net_demo -- --ignored
+Pop-Location
+```
+
+[核] 本次用 `flash --app <name> --build --dry-run` 分别构建并预检五个应用。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `33 / 42 / 36 / 45 / 41`，各含 `IRQ1`。每包 23 项 ZIP 检查、22 项原包回环通过。根包 `cargo check --all-targets --offline --locked` 和 `cargo test --offline --locked` 通过，根锁文件未变。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。
+
+[核] Rust 主机回归包含 24 个单元测试和 5 个进程级测试（含私有样本）。覆盖 14 组设备清单和额外 ID、厂商超时退出 0、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
 
 ### 1.1 本机引擎和实际参数
 
@@ -387,7 +429,9 @@ pwsh -NoProfile -File tools/test_flash.ps1
 
 ### 3.5 主机只读 RSP 和实测结果
 
-[核] [crash_gdb.py](../tools/crash_gdb.py) 支持黑匣子文本或 `--ramdump` 目录。回放依赖 Python 3.9+ 标准库，单次提供一代只读快照，无板端依赖。保留与故障固件配对的 ELF 和源码。以下示例以 `tools/scratch/crash.log` 为本地 UTF-8 串口日志。第一种用法在两个终端分别启动服务和调试器。
+[核] 在 §1 设好 `$cli` 后，执行 `& $cli gdb --crash tools/scratch/crash.log --listen 127.0.0.1:2333`。可省略 `--listen` 使用同一默认地址，只允许 IPv4 回环。`--stdio` 和 `--listen` 互斥。`--crash -` 从标准输入读到 EOF，适用于独立 TCP 服务。对文件输入附加 `--elf dist/periph_demo/periph_demo.elf` 会自动拉起 GDB，文本模式没有用于校验版本的 DDR，也不生成 OSLO 展开规则。应自行保留与故障固件配对的 ELF 和源码。
+
+[核] 以下命令是 [crash_gdb.py](../tools/crash_gdb.py) 的对照用法，使用 Python 3.9+ 标准库。第一种用法在两个终端分别启动服务和调试器。
 
 ```powershell
 python -B tools/crash_gdb.py tools/scratch/crash.log --port 2333
@@ -430,15 +474,16 @@ arm-none-eabi-gdb -nx -nh dist/periph_demo/periph_demo.elf
 
 #### 3.5.1 原厂 Dump 目录回放
 
-**[核] 一键交互回放。** 在仓库根执行下例，指定与采集配对的 APP ELF。只需要 Python 标准库和 PATH 上的 `arm-none-eabi-gdb`。回放不访问设备、不监听 TCP，也无需额外安装 GDB Python、汇编器或链接器。
+**[核] 一键交互回放。** 在仓库根执行下例，指定与采集配对的 APP ELF。Rust CLI 使用 PATH 上的 `arm-none-eabi-gdb`。默认通过 stdio 管道提供只读快照，无设备访问，无需监听 TCP、GDB Python、汇编器或链接器。
 
 ```powershell
-python -B tools/crash_gdb.py --ramdump tools/scratch/real_ramdump_20261227 --elf dist/net_demo/net_demo.elf
+$cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli.exe"
+& $cli gdb --ramdump tools/scratch/real_ramdump_20261227 --elf dist/net_demo/net_demo.elf
 ```
 
 [核] 进入 GDB 后执行 `info threads`、`thread 184`、`bt`、`frame 4`、`info frame`，用 `detach` 和 `quit` 结束。线程号只对该样本有效。使用 `--batch` 时可重复传 `-ex` 追加本地 GDB 命令，工具自动追加 `detach`。调试命令来自本机操作者，不能从不可信文件复制执行。
 
-[核] `--elf` 只与 `--ramdump` 搭配，与 `--port`、`--stdio` 互斥。加载器先校验 APP 是小端 ARM ELF32，并逐字节比对非空只读 `PT_LOAD` 段与 DDR。段越界、缺可执行代码或字节不符都会在启动 GDB 前报错。父进程对 DDR 取 SHA-256，stdio 子进程重新打开后复核，防止两次读取间镜像被替换。GDB 启用 `-nx -nh -iex "set auto-load off"`。辅助 ELF 和初始化命令只写进 `tools/scratch/gdb-*/` 的一次性目录，随 GDB 进程退出清理。七个展开位置的校验规则见 §3.5.2。
+[核] 下述配对校验适用于 Rust CLI 和 Python 对照实现的 `--ramdump` 加 `--elf` 路径。Python 中 `--elf` 与 `--port`、`--stdio` 互斥。Rust CLI 可显式传 `--listen 127.0.0.1:0`，由同进程服务已校验的内存快照，另起 GDB 连接本机动态端口。加载器先校验 APP 是小端 ARM ELF32，并逐字节比对非空只读 `PT_LOAD` 段与 DDR。段越界、缺可执行代码或字节不符都会在启动 GDB 前报错。父进程对 DDR 取 SHA-256，stdio 子进程重新打开后复核，防止两次读取间镜像被替换。GDB 启用 `-nx -nh -iex "set auto-load off"`。辅助 ELF 和初始化命令只写进 `tools/scratch/gdb-*/` 的一次性目录，随 GDB 进程退出清理。七个展开位置的校验规则见 §3.5.2。
 
 **基础 RSP 回放。** 不传 `--elf` 时保留原始用法，不加载辅助 CFI。`--ramdump` 与日志互斥。也可在本机运行 `python -B tools/crash_gdb.py --ramdump tools/scratch/capture --port 2333`，在 GDB 中用 `target remote 127.0.0.1:2333` 替代管道。目录来源与接收条件见 §4.3.4。
 
@@ -502,7 +547,7 @@ r12      0000000A  SP=06C07938 LR=0676E217 PC=06949828 CPSR=20000153
 
 [核] `0x06949820` 保存寄存器时没有压栈。`0x0676E1E6` 和 `0x0680958C` 各压 24 B，`[SP+20]=0x068095DD`，**`[SP+44]=0x06A21B9B`**。后者对应 `0x06A21B96 BL 0x0680958C` 的 Thumb 返回地址。EE 自身 LR 指回 `0x0676E216`，不可将这两个 LR 混用。`REACTOR_TICKS` 比断言前最近心跳的 1,386,533 大 24，`REACTOR_CLAIM/READY` 均为 1。`x/wx &__bss_start` 在 `net_demo::STATE` 首字读到 0，DTCM 首字也能直接读回。
 
-**[核] 原生 `bt` 与补充展开信息的区别。** 三个 APP 线程切出时都在 OSLO 等待。仅有 APP ELF 时，GDB 在 `0x7460` 或 `0x0693D3D4` 报 `previous frame identical`，不会自动跳回 Rust。一键模式由 [oslo_cfi.py](../tools/oslo_cfi.py) 生成单个辅助 ELF，`add-symbol-file` 加载七个窗口，每个仅覆盖返回点前后各 4 B。下表给出按实际指令核实的 DWARF 调用帧信息（CFI）。标签为分析用名，未修改 RSP、镜像、寄存器或栈，也未写入预期返回值。
+**[核] 原生 `bt` 与补充展开信息的区别。** 三个 APP 线程切出时都在 OSLO 等待。仅有 APP ELF 时，GDB 在 `0x7460` 或 `0x0693D3D4` 报 `previous frame identical`，不会自动跳回 Rust。一键模式由 [cfi.rs](../tools/ec200a-cli/src/cfi.rs) 或对照实现 [oslo_cfi.py](../tools/oslo_cfi.py) 生成单个辅助 ELF，`add-symbol-file` 加载七个窗口，每个仅覆盖返回点前后各 4 B。下表给出按实际指令核实的 DWARF 调用帧信息（CFI）。标签为分析用名，未修改 RSP、镜像、寄存器或栈，也未写入预期返回值。
 
 | 本机标签 | 展开 PC | 指令证据 | 调用者 SP / 返回地址 |
 |---|---|---|---|
@@ -532,17 +577,17 @@ thread 187  0693D3D4 → Task::sleep_ms (task.rs:99, ms=10)
 
 [核] 线程 184 从 `S=0x07157DFC` 恢复至 `SP=0x07157E28`。三层 OSLO 后 `SP=0x07157E50`，`embassy::run` 保存的 FP/LR 为 `0x07158308/0x0733E168`。`frame 4` 显示 `embassy::run();`。`info frame` 给出 `rust_main` 的 SP `0x07157E58`，CFA `0x07158310`，差 **1,208 B**。`x/wx $sp+1204` 在 `0x0715830C` 读到 `0x00003460`，与三条 APP 栈的线程入口 `0x345C BLX R1` 后继一致。GDB 在无展开信息的外层停止，两次回放均可 `detach`。这验证了真实等待栈和 APP 序言，未验证 APP 自身触发 ASSERT 或其他任意 OSLO 栈。
 
-**[核] 一键模式的真机样本回归。** 下列命令在仓库根执行。配对样本仅留本机。第一条以批处理查询原始断言返回地址、三条 Rust 回溯和 `rust_main` 的保存槽，结束时自动 `detach`。第二组仅在显式指定本板样本时启用第 9 项测试，常规 CI 不需要私有文件。
+**[核] 一键模式的真机样本回归。** 下列命令在仓库根执行。配对样本仅留本机。第一条以批处理查询原始断言返回地址、三条 Rust 回溯和 `rust_main` 的保存槽，结束时自动 `detach`。第二组为 Python 对照测试，仅在显式指定本板样本时启用第 9 项测试，常规 CI 不需要私有文件。
 
 ```powershell
-python -B tools/crash_gdb.py --ramdump tools/scratch/real_ramdump_20261227 --elf dist/net_demo/net_demo.elf --batch -ex 'thread 1' -ex 'bt 4' -ex 'x/wx $sp+44' -ex 'thread 184' -ex 'bt 6' -ex 'frame 4' -ex 'x/wx $sp+1204' -ex 'thread 186' -ex 'bt 4' -ex 'thread 187' -ex 'bt 4'
+& $cli gdb --ramdump tools/scratch/real_ramdump_20261227 --elf dist/net_demo/net_demo.elf --batch -ex 'thread 1' -ex 'bt 4' -ex 'x/wx $sp+44' -ex 'thread 184' -ex 'bt 6' -ex 'frame 4' -ex 'x/wx $sp+1204' -ex 'thread 186' -ex 'bt 4' -ex 'thread 187' -ex 'bt 4'
 
 $env:EC200A_TEST_RAMDUMP = (Resolve-Path tools/scratch/real_ramdump_20261227).Path
 python -B tools/test_ramdump.py
 Remove-Item Env:EC200A_TEST_RAMDUMP
 ```
 
-[核] 本轮 `test_ramdump.py` 9 项通过。含私有样本的 `7/7 sites verified`、187 个任务、按线程分别核对上述断言点和 Rust 行号、正常分离。另用稀疏合成镜像验证全部不匹配、仅一条匹配、破坏窗口前的序言、错误 APP 和路径含空格与 `&`。测试用 `arm-none-eabi-readelf` 复核单条 FDE，运行工具无需它。GDB 在超出已核实的最外层仍可能输出 `previous frame identical`，不能把该行单独当成栈已损坏。
+[核] `ec200a-cli` 的 [进程级测试](../tools/ec200a-cli/tests/offline.rs) 对上述样本核对 `7/7 sites verified`、187 个任务编号、线程 1 的 `0x06A21B9A` 和 Thumb 返回值，以及线程 184、186、187 各自的源码行号、`rust_main` 的保存槽和正常分离。固件重建后配对 ELF 的 SHA-256 仍为 `4256dfebca5c886064a22b47087b3abc5322fdfa76f881ae09e8d7191bed53ff`。本机 GDB 还报告 CP1252 转换和源文件时间戳警告。已核对 `apps/`、`crates/` 与 `4721b65` 无差异，源码行号和保存槽均与基准一致。Python 对照 `test_ramdump.py` 的 9 项已在 `d0cdb64` 通过。两种实现均有合成镜像、指纹失配、错误 APP 和路径含空格与 `&` 的覆盖。测试用 `arm-none-eabi-readelf` 复核单条 FDE，运行工具无需它。GDB 在超出已核实的最外层仍可能输出 `previous frame identical`，不能把该行单独当成栈已损坏。
 
 ### 3.6 后续板端传输选择
 
@@ -708,10 +753,10 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 
 [核] `0x0676C9F8 → 0x0676CAAC` 对回调输出统一填写 **`0xA00000` 占位长度**。`0x06850F70 / 0x06851FA0` 经 `0x067E725C` 包装打开的 `com_IPCDump.bin` 和 `com_GBDump.bin` 分别单次写 `0x1008 / 0x100000` B。`0x0676301C` 的 `com_rti.bin` 多次调用 `0x0676C96E → 0x067D7DB8`。`0x067D7E36..38` 在每次调用的最后一块直接返回，下一片可复用同一序号，各片还有独立填充。RTI 不能按 10 MiB 截取或仅按同号去重。
 
-**主机接收。** [pull_ramdump.py](../tools/pull_ramdump.py) 依赖 pyserial，可以先等待枚举。它只打开已进入 Dump 模式的设备并发送协议控制字节。以下为后续已授权采集的参数示例。请用新的私有目录或空目录，不能复用已有采集目录。
+**主机接收。** [Rust 接收器](../tools/ec200a-cli/src/ymodem.rs) 使用 Win32 同步串口，115200、8N1、无流控。可加 `--port COMx`。以下示例仅用于获准的实际采集，会向 Dump 设备发送协议控制字节。使用新的私有目录或空目录，不能复用已有采集目录。对照 [pull_ramdump.py](../tools/pull_ramdump.py) 使用相同参数，依赖 pyserial。
 
 ```powershell
-python -B tools/pull_ramdump.py --wait 60 --timeout 15 --block-timeout 4 --out tools/scratch/capture
+& $cli ramdump --wait 60 --timeout 15 --block-timeout 4 --out tools/scratch/capture
 ```
 
 [核] 省略 `--port` 时只选唯一 `2C7C:6000`，显式端口仍检查 VID/PID，拒绝普通复合口。`--wait` 为等待枚举的秒数，默认 0。`--timeout` 为首个 C 和首文件头阶段的单次读写超时，默认 5 秒。首头通过帧和文件名、长度检查后，在 ACK 前一次性切换到 `--block-timeout`（默认 4 秒），覆盖后续数据、EOT 及后续文件头。两项均为正整数秒，按串口读写计时，不限制整批时长。首包无响应重发 C，其后坏帧或超时回 NAK，普通重复帧仅再 ACK，每次最多重试 9 次。接收器不会发 AT、BOOT 或更改配置。中断接收不能保证设备退出等待。
@@ -831,11 +876,11 @@ python -B tools/pull_ramdump.py --wait 60 --timeout 15 --block-timeout 4 --out t
 
 | 优先级 | 交付范围 | 验收条件与停止条件 |
 |---|---|---|
-| P0 已交付 | 主机端 `-DryRun` 与只读 GDB 回放 | 五个应用、14 组模拟设备、两种 RSP 传输与两个 ELF 通过。范围见 §1.3、§3.5 |
+| P0 已交付 | Rust CLI 离线预检、模拟接收和只读回放 | 24 个单元测试、5 个集成测试通过，包含留存的私有样本。实际设备操作仍待授权验证。见 §1、§3.5 |
 | P0 已交付 | 原厂批接收器和离线多线程导入器 | 7 项内存串口、8 项合成镜像与 GDB、5 项既有文本回放测试通过。范围见 §3.5.1、§4.3.4 |
 | P0 已验收 | 本板原厂 Dump 与多线程回放 | §4.3.4 的 21 个文件、自动复位、联网和三项回读均核对。§3.5.2 列出 187 个任务，一键模式完成三个 APP 线程的源码回溯 |
 | P0 已验收 | BLF 主机准备阶段 | 原目录内生成 TIM，`ReadBLF` 成功。设备访问被隔离。等待超时并自行退出，未发 BOOT，详见 §1.4.4 |
-| P1 | 接板下载与恢复 | 先明确 §1.4.4 擦除项、FS_U、FS_B、WIFI 和 CALW 风险，在备份和救援就绪、重新获准后测试切换、下载、重枚举及应用身份 |
+| P1 | Rust CLI 接板下载与接收 | 先明确 §1.4.4 擦除项、FS_U、FS_B、WIFI 和 CALW 风险，在备份和救援就绪、重新获准后测试切换、下载、重枚举及应用身份。另行验收 Rust 串口接收。实刷验收前保留对照脚本 |
 | P1 | 只读 CPU 身份和有资料支持的调试字段 | 先交付 MIDR 和明确的 `skipped` 说明。取得 R5 与 ASR 资料后才引入 CP14。无电气图纸不接探针，无锁定位定义不下熔丝结论 |
 | P2 | 归一化异常帧、栈扩容、ThreadX 任务列表和顶帧 | 先确认 RAM 所有权、热复位保留、短临界区上界、变动任务与坏指针处理。检查 `IRQ1`、心跳、内存水位与采样失败行为。可先用普通 RAM 做运行时快照 |
 | P2 | USB 独占或受限 RNDIS RSP 直连 | 单客户端，超时恢复，跨区读与所有写请求被拒。保持系统心跳、网络和看门狗正常，确认停用后没有监听和串口占用 |

@@ -108,23 +108,32 @@ pwsh -File tools/build.ps1 -App bringup        # 或 embassy_demo / os_demo / ne
 
 ## 主机预检与离线调试
 
-```powershell
-pwsh -NoProfile -File tools/flash.ps1 -App net_demo -DryRun
-pwsh -NoProfile -File tools/test_flash.ps1
-python -B tools/test_crash_gdb.py
-python -B tools/test_pull_ramdump.py
-python -B tools/test_ramdump.py
-```
-
-`-DryRun` 只做离线预检，含 BLF 目录探针、内置引擎隔离副本及哈希校验。**去掉它将启动真实下载引擎**，存在引导区、文件系统及校准数据被改写的风险。`-App` 只选包。内置 SWDConsole 4.9.1.3 已在隔离设备访问的环境中通过 `GenerateTim` 和 `ReadBLF`。无目标时引擎等待超时仍返回 0，必须同时核对日志。接板擦写与恢复尚未验收，详见[工具链 §1.4.4](docs/dev_debug_toolchain.md)。
-
-已有 BETA0905 原厂 Dump 和配对的 APP ELF 时，在仓库根执行下例即可启动 `arm-none-eabi-gdb`。工具逐处核验七个 OSLO 展开位置，跳过不匹配的规则。省略 `--elf` 可单独启动原有的只读 RSP 服务。
+Windows 10/11 上使用独立的 [ec200a-cli](tools/ec200a-cli/)。主机包使用自己的 `Cargo.lock`，零外部 crate。固件工作区继续使用 `armv7r-none-eabi`。从仓库根执行下例，`--target host-tuple` 让 Cargo 选择本机 Windows 目标。进入 `tools/ec200a-cli/` 后也可直接运行 `cargo build --release --offline --locked`。
 
 ```powershell
-python -B tools/crash_gdb.py --ramdump tools/scratch/capture --elf dist/net_demo/net_demo.elf
+cargo build --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --release --offline --locked
+$cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli.exe"
+& $cli --help
+& $cli flash --app net_demo --dry-run
 ```
 
-GDB 回归使用 `net_demo`、`periph_demo` 的 ELF 和两份真机 ASSERT 节选。可选真机 Dump 回归见[工具链 §3.5.2](docs/dev_debug_toolchain.md)。`test_pull_ramdump.py` 只使用内存模拟串口。实际接收器 `pull_ramdump.py` 会打开已枚举的 `2C7C:6000`，只读查询的实际返回、原厂主动断言入口、NV 风险、接收参数及数据保密要求见[工具链 §4.3](docs/dev_debug_toolchain.md)。
+**保留 `--dry-run` 才是离线预检。** 它检查三项摘要、构建报告、原厂 ZIP、BLF/FBF、目录探针和引擎副本，清理临时目录后退出。加 `--build` 会先调用 `tools/build.ps1` 和原有固件构建工具。去掉 `--dry-run` 会进入真实全包下载流程。`--app` 仅选择固件包，引导区、FS_U、FS_B、WIFI 和 CALW 都有被改写的风险。Rust 实刷与重枚举仍待验收。
+
+已有原厂 Dump 和配对 ELF 时，可在同一 PowerShell 会话中一键启动 `arm-none-eabi-gdb`。下例使用本机留存样本，其他采集请替换目录和 ELF。`info threads` 列出线程，`thread 184` 和 `bt` 可在本样本回到 `rust_main`。
+
+```powershell
+& $cli gdb --ramdump tools/scratch/real_ramdump_20261227 --elf dist/net_demo/net_demo.elf
+```
+
+`gdb --crash <日志文件>` 可读黑匣子文本。省略 `--elf` 可单独提供只读 RSP。`ramdump` 是实际接收命令，会访问已进入 `2C7C:6000` 的设备。模拟串口测试无需连接硬件。
+
+五个应用都构建完成后，在仓库根运行主机回归。需要 PATH 中有 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。
+
+```powershell
+cargo test --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --offline --locked
+```
+
+[工具链说明](docs/dev_debug_toolchain.md) 给出离线验收与私有样本测试（§1 开头）、实刷风险（§1.3–1.4）、CFI 展开范围（§3.5）和原厂接收参数（§4.3.4）。保留 [flash.ps1](tools/flash.ps1)、[crash_gdb.py](tools/crash_gdb.py)、[pull_ramdump.py](tools/pull_ramdump.py) 及其依赖和测试作对照，待 Rust CLI 实刷验收后再评估清理。
 
 ## 结构
 
@@ -172,6 +181,7 @@ apps/os_demo/         零分配 OS 原语验证（后台 ThreadX 线程 mutex/qu
 apps/net_demo/        零分配 4G/lwIP 验证（蜂窝诊断、PWR、USBNET、EVENTS、SMS、NV、NETSTAT、FW DUMP、同步/异步 HTTP 和 HTTPS、回环与 LAN 监听，
                       后台 ThreadX 同步 worker + 主线程 embassy 心跳 + async reactor）
 apps/periph_demo/     强类型外设、ADC/RTC/WDT、文件与低功耗验证，支持 CRASH 回放与清除
+tools/ec200a-cli/     独立 Windows 主机包，flash / ramdump / gdb
 tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 --app 专属断言）/
                       pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）/
                       flash.ps1 / flash_plan.py / swdconsole/ / test_flash.ps1

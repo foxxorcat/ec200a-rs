@@ -1,0 +1,3 @@
+[build]
+# Override the parent firmware target only when running Cargo from here.
+target = "host-tuple"
