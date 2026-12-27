@@ -20,6 +20,8 @@ use std::{
 pub mod async_io;
 #[path = "../crates/ec200a-hal/src/net/error.rs"]
 mod error;
+#[path = "../crates/ec200a-hal/src/io06.rs"]
+mod io06;
 #[path = "../crates/ec200a-hal/src/net/lwip.rs"]
 mod lwip;
 #[path = "../apps/net_demo/src/proxy.rs"]
@@ -31,6 +33,7 @@ use lwip::init;
 
 mod net {
     pub use crate::async_io;
+    pub(crate) use crate::{error::Error, sync};
     pub mod netmgr {
         use super::super::*;
         #[derive(Clone, Copy)]
@@ -393,6 +396,31 @@ mod ffi {
     }
 }
 
+fn sync_trait_io() {
+    use embedded_io_06::{Read, Write};
+    *model() = Model {
+        case: "sync trait IO",
+        dual: true,
+        ..Default::default()
+    };
+    let mut listener =
+        sync::TcpListener::bind(SocketAddrV4::new([192, 168, 43, 1].into(), 18103)).unwrap();
+    listener.listen(1).unwrap();
+    let (mut child, _) = listener.accept().unwrap();
+    let mut buf = [0; 128];
+    assert_eq!(Read::read(&mut child, &mut buf), Ok(37));
+    assert_eq!(embedded_io::Read::read(&mut child, &mut buf), Ok(0));
+    child.set_write_timeout(Some(0));
+    let bytes = [UP as u8; 32];
+    assert_eq!(Write::write(&mut child, &bytes), Err(Error::WouldBlock));
+    assert_eq!(Write::write(&mut child, &bytes), Ok(17));
+    Write::flush(&mut child).unwrap();
+    drop(child);
+    drop(listener);
+    assert_eq!(model().open, 0);
+    println!("PASS: TCP sync 0.6/0.7, short read, EOF, WouldBlock, short write and flush");
+}
+
 async fn trait_io() {
     use embedded_io_async::{Read, Write};
     *model() = Model {
@@ -410,9 +438,18 @@ async fn trait_io() {
     assert_eq!(Write::write(&mut child, &[]).await, Ok(0));
     assert_eq!(model().would_block, 0);
     assert_eq!(Read::read(&mut child, &mut bytes).await, Ok(37));
-    assert_eq!(Read::read(&mut child, &mut bytes).await, Ok(0)); // FIN
+    assert_eq!(
+        embedded_io_async_06::Read::read(&mut child, &mut bytes).await,
+        Ok(0)
+    ); // FIN
     // First attempt gets EAGAIN. After a reactor wake, only 17 bytes fit.
-    assert_eq!(Write::write(&mut child, &[UP as u8; 32]).await, Ok(17));
+    assert_eq!(
+        embedded_io_async_06::Write::write(&mut child, &[UP as u8; 32]).await,
+        Ok(17)
+    );
+    embedded_io_async_06::Write::flush(&mut child)
+        .await
+        .unwrap();
     Write::flush(&mut child).await.unwrap();
     assert_eq!(model().written[CLIENT as usize], 17);
     assert_eq!(model().fin, 0);
@@ -422,14 +459,27 @@ async fn trait_io() {
         embedded_io::Error::kind(&error),
         embedded_io::ErrorKind::WriteZero
     );
+    use embedded_io_06::ErrorKind as Kind;
+    for (e, expected) in [
+        (error, Kind::WriteZero),
+        (Error::Timeout, Kind::TimedOut),
+        (Error::Socket(111), Kind::ConnectionRefused),
+        (Error::Socket(104), Kind::ConnectionReset),
+        (Error::NotInitialized, Kind::NotConnected),
+        (Error::Os(12), Kind::OutOfMemory),
+        (Error::WouldBlock, Kind::Other),
+    ] {
+        assert_eq!(embedded_io_06::Error::kind(&e), expected);
+    }
     drop(child);
     drop(listener);
     assert_eq!(model().open, 0);
-    println!("PASS: TCP async traits, short read, EOF, EAGAIN, short write, flush and WriteZero");
+    println!("PASS: TCP async 0.6/0.7, short read, EOF, EAGAIN, short write, flush and WriteZero");
 }
 
 fn main() {
     async_io::init().unwrap();
+    sync_trait_io();
     run(trait_io());
     for case in [
         "up_eof",

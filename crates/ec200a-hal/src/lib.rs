@@ -23,6 +23,8 @@
 //!   `net::sync` +, with feature `embassy`,
 //!   `net::async_io`); zero-allocation, sync/async coexist.
 //!
+//! * `eh02` — legacy GPIO, delay, blocking SPI and I²C drivers.
+//! * `eio06` — embedded-io 0.6 on enabled UART, Port3 and TCP streams.
 //! * `rng` — explicitly seeded, non-cryptographic software PRNG.
 //!
 //! Hardware access wraps `ec200a-sys` FFI (plus the optional
@@ -36,12 +38,21 @@
 // Export the exact trait versions used here, including when only periph is on.
 #[cfg(feature = "periph")]
 pub use embedded_hal;
+#[cfg(feature = "eh02")]
+pub use embedded_hal_02;
 #[cfg(all(feature = "periph", feature = "embassy"))]
 pub use embedded_hal_async;
 #[cfg(any(feature = "periph", feature = "net"))]
 pub use embedded_io;
 #[cfg(feature = "embassy")]
 pub use embedded_io_async;
+#[cfg(feature = "eio06")]
+pub use {embedded_io_06, embedded_io_async_06};
+
+#[cfg(feature = "eh02")]
+mod compat02;
+#[cfg(all(feature = "eio06", any(feature = "net", feature = "periph")))]
+mod io06;
 
 #[cfg(feature = "periph")]
 pub mod adc;

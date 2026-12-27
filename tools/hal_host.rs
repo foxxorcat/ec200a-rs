@@ -8,12 +8,16 @@ use std::sync::atomic::{AtomicU32, Ordering::SeqCst};
 use std::task::{Context, Poll, Wake, Waker};
 use std::{future::Future, pin::pin, sync::Arc, thread};
 
+#[path = "../crates/ec200a-hal/src/compat02.rs"]
+mod compat02;
 #[path = "../crates/ec200a-hal/src/delay.rs"]
 mod delay;
 #[path = "../crates/ec200a-hal/src/gpio.rs"]
 mod gpio;
 #[path = "../crates/ec200a-hal/src/i2c.rs"]
 mod i2c;
+#[path = "../crates/ec200a-hal/src/io06.rs"]
+mod io06;
 #[path = "../crates/ec200a-hal/src/periph.rs"]
 mod periph;
 #[path = "../crates/ec200a-hal/src/peripherals.rs"]
@@ -299,6 +303,12 @@ fn delay_rounds_up_adds_phase_and_handles_wrap() {
     assert_eq!(systicks(), 4);
     d.delay_ms(u32::MAX);
     assert_eq!(systicks(), 5 + u32::MAX / 5);
+    use embedded_hal_02::blocking::delay as legacy;
+    let start = systicks();
+    legacy::DelayUs::delay_us(&mut d, 0u8);
+    legacy::DelayUs::delay_us(&mut d, 5_001u16);
+    legacy::DelayMs::delay_ms(&mut d, 5u32);
+    assert_eq!(systicks() - start, 5);
 }
 
 #[test]
@@ -321,6 +331,19 @@ fn output_remembers_only_successful_drive_levels() {
     flex.set_input(gpio::Pull::Up).unwrap();
     assert!(flex.is_set_low().is_err());
     assert!(flex.set_low().is_err());
+    use embedded_hal_02::digital::v2 as legacy;
+    assert_eq!(
+        legacy::ToggleableOutputPin::toggle(&mut flex),
+        Err(Error::INVALID_ARG)
+    );
+    ffi::LEVEL.store(1, SeqCst);
+    assert!(legacy::InputPin::is_high(&flex).unwrap());
+    flex.set_output(false).unwrap();
+    legacy::ToggleableOutputPin::toggle(&mut flex).unwrap();
+    assert!(flex.is_set_high().unwrap());
+    flex.toggle().unwrap();
+    assert!(legacy::StatefulOutputPin::is_set_low(&flex).unwrap());
+    ffi::LEVEL.store(0, SeqCst);
 }
 
 #[test]
@@ -331,6 +354,7 @@ fn i2c_preserves_bus_phases_and_rejects_before_dispatch() {
     };
     use embedded_hal_async::i2c::I2c as AsyncI2c;
     use i2c::{I2c0, I2cMode};
+    ffi::I2C_CALLS.store(0, SeqCst);
     let mut token = Peri::new(peripherals::I2c0);
     let mut sda = Peri::new(Gpio35);
     let mut b = I2c0::new_blocking(token.reborrow(), sda.reborrow(), I2cMode::Standard).unwrap();
@@ -379,6 +403,38 @@ fn i2c_preserves_bus_phases_and_rejects_before_dispatch() {
 }
 
 #[test]
+fn legacy_i2c_checks_before_ffi_and_shares_the_bus() {
+    use embedded_hal::i2c::I2c;
+    use embedded_hal_02::blocking::i2c::{Read, Write, WriteRead};
+    let mut bus = i2c::I2c0::new_blocking(
+        Peri::new(peripherals::I2c0),
+        Peri::new(Gpio35),
+        i2c::I2cMode::Standard,
+    )
+    .unwrap();
+    let mut buf = [9; 2];
+    ffi::I2C_CALLS.store(0, SeqCst);
+    for result in [
+        Read::read(&mut bus, 128, &mut buf),
+        Read::read(&mut bus, 1, &mut []),
+        Write::write(&mut bus, 0x7f, &[]),
+        Write::write(&mut bus, 0x80, &[1]),
+        WriteRead::write_read(&mut bus, 0xff, &[1], &mut buf),
+        WriteRead::write_read(&mut bus, 1, &[], &mut buf),
+        WriteRead::write_read(&mut bus, 1, &[1], &mut []),
+    ] {
+        assert_eq!(result, Err(Error::INVALID_ARG));
+    }
+    assert_eq!(ffi::I2C_CALLS.load(SeqCst), 0);
+    Write::write(&mut bus, 0x7f, &[3, 4]).unwrap();
+    WriteRead::write_read(&mut bus, 0x51, &[1, 2], &mut buf).unwrap();
+    assert_eq!(buf, [0, 1]);
+    assert_eq!(Read::read(&mut bus, 0x20, &mut buf), Err(Error(-308)));
+    I2c::read(&mut bus, 0x51, &mut buf).unwrap();
+    assert_eq!(ffi::I2C_CALLS.load(SeqCst), 4);
+}
+
+#[test]
 fn spi_empty_unequal_and_in_place() {
     use embedded_hal::spi::SpiBus;
     use peripherals::*;
@@ -402,6 +458,13 @@ fn spi_empty_unequal_and_in_place() {
     assert_eq!(rx, expected);
     bus.transfer(&mut rx, &[7; 66]).unwrap();
     assert_eq!(rx, [7; 65]);
+    use embedded_hal_02::blocking::spi as legacy;
+    legacy::Write::write(&mut bus, &[]).unwrap();
+    legacy::Write::write(&mut bus, &[1, 2]).unwrap();
+    let ptr = rx.as_ptr();
+    let data = legacy::Transfer::transfer(&mut bus, &mut rx).unwrap();
+    assert_eq!(data.as_ptr(), ptr);
+    assert_eq!(data, [7; 65]);
     bus.flush().unwrap();
 }
 
@@ -446,6 +509,7 @@ fn spi_flush_waits_for_cancelled_worker_ffi() {
 fn port3_reports_short_io_and_registers_only_for_async_rx() {
     use embedded_io::{Read, Write};
     use embedded_io_async::{Read as ARead, Write as AWrite};
+    ffi::CALLBACKS.store(0, SeqCst);
     let mut p = port3::Port3::new(Peri::new(peripherals::Port3));
     let mut buf = [0; 4];
     assert_eq!(run(ARead::read(&mut p, &mut [])), Ok(0));
@@ -465,11 +529,22 @@ fn port3_reports_short_io_and_registers_only_for_async_rx() {
     assert_eq!(ffi::CALLBACKS.load(SeqCst), 1);
     assert_eq!(run(AWrite::write(&mut p, &buf)), Ok(2));
     run(AWrite::flush(&mut p)).unwrap();
+    assert_eq!(embedded_io_06::Read::read(&mut p, &mut buf), Ok(1));
+    assert_eq!(embedded_io_06::Write::write(&mut p, &buf), Ok(2));
+    embedded_io_06::Write::flush(&mut p).unwrap();
+    assert_eq!(
+        run(embedded_io_async_06::Read::read(&mut p, &mut buf)),
+        Ok(1)
+    );
+    assert_eq!(run(embedded_io_async_06::Write::write(&mut p, &buf)), Ok(2));
+    run(embedded_io_async_06::Write::flush(&mut p)).unwrap();
+    assert_eq!(ffi::CALLBACKS.load(SeqCst), 1);
 }
 
 #[test]
 fn uart_split_last_half_closes_once() {
     use peripherals::*;
+    ffi::CLOSE.store(0, SeqCst);
     let u = uart::Uart::new_async(
         Peri::new(Uart1),
         Peri::new(Gpio44),
@@ -477,12 +552,46 @@ fn uart_split_last_half_closes_once() {
         115200,
     )
     .unwrap();
-    let (tx, mut rx) = u.split();
+    let (mut tx, mut rx) = u.split();
+    assert_eq!(
+        run(embedded_io_async_06::Write::write(&mut tx, &[1, 2, 3])),
+        Ok(2)
+    );
+    run(embedded_io_async::Write::flush(&mut tx)).unwrap();
     drop(tx);
     assert_eq!(ffi::CLOSE.load(SeqCst), 0);
     assert_eq!(run(rx.read(&mut [0; 4])), Ok(1));
+    assert_eq!(
+        run(embedded_io_async_06::Read::read(&mut rx, &mut [0; 4])),
+        Ok(1)
+    );
     drop(rx);
     assert_eq!(ffi::CLOSE.load(SeqCst), 1);
+}
+
+#[test]
+fn uart_dual_io_short_transfers_and_error_kinds() {
+    use embedded_io_06::{Error as _, ErrorKind, Read, Write};
+    use peripherals::*;
+    let mut u = uart::Uart::new_blocking(
+        Peri::new(Uart1),
+        Peri::new(Gpio44),
+        Peri::new(Gpio45),
+        115200,
+    )
+    .unwrap();
+    let mut buf = [0; 3];
+    assert_eq!(Read::read(&mut u, &mut []), Ok(0));
+    assert_eq!(Read::read(&mut u, &mut buf), Ok(1));
+    assert_eq!(embedded_io::Write::write(&mut u, &buf), Ok(2));
+    let (mut tx, mut rx) = u.split();
+    assert_eq!(Read::read(&mut rx, &mut buf), Ok(1));
+    assert_eq!(Write::write(&mut tx, &buf), Ok(2));
+    Write::flush(&mut tx).unwrap();
+    assert_eq!(Error::INVALID_ARG.kind(), ErrorKind::InvalidInput);
+    assert_eq!(Error::UNSUPPORTED.kind(), ErrorKind::Unsupported);
+    assert_eq!(Error(-9).kind(), ErrorKind::NotConnected);
+    assert_eq!(Error(-8).kind(), ErrorKind::Other);
 }
 
 #[test]

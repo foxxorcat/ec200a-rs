@@ -287,7 +287,7 @@ impl<'d> embedded_hal::digital::OutputPin for Output<'d> {
 /// Track drive state only after a successful write. Pad voltage can differ.
 impl embedded_hal::digital::StatefulOutputPin for Output<'_> {
     fn is_set_high(&mut self) -> Result<bool, Error> {
-        Ok(self.high)
+        self.driven_high()
     }
     fn is_set_low(&mut self) -> Result<bool, Error> {
         Ok(!self.high)
@@ -437,7 +437,7 @@ impl<'d> embedded_hal::digital::InputPin for Flex<'d> {
 /// No valid drive state until `set_output` has successfully set a level.
 impl embedded_hal::digital::StatefulOutputPin for Flex<'_> {
     fn is_set_high(&mut self) -> Result<bool, Error> {
-        self.high.ok_or(Error::INVALID_ARG)
+        self.driven_high()
     }
     fn is_set_low(&mut self) -> Result<bool, Error> {
         self.is_set_high().map(|high| !high)
@@ -759,5 +759,19 @@ impl<'d> embedded_hal_async::digital::Wait for ExtiInput<'d> {
     }
     async fn wait_for_any_edge(&mut self) -> Result<(), Error> {
         ExtiInput::wait_for_any_edge(self).await
+    }
+}
+
+// Both digital trait generations query the same cached state. v0.2
+// requires shared access, while v1.0 takes an exclusive borrow.
+impl Output<'_> {
+    pub(crate) fn driven_high(&self) -> Result<bool, Error> {
+        Ok(self.high)
+    }
+}
+
+impl Flex<'_> {
+    pub(crate) fn driven_high(&self) -> Result<bool, Error> {
+        self.high.ok_or(Error::INVALID_ARG)
     }
 }

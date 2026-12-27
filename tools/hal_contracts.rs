@@ -2,7 +2,10 @@
 #![no_std]
 use ec200a_hal::{
     delay::Delay,
-    embedded_hal as hal, embedded_hal_async as ah, embedded_io as io, embedded_io_async as aio,
+    embedded_hal as hal,
+    embedded_hal_02::{blocking as old, digital::v2 as d02},
+    embedded_hal_async as ah, embedded_io as io, embedded_io_06 as io06, embedded_io_async as aio,
+    embedded_io_async_06 as aio06,
     fs::{File, Fs, SeekOrigin},
     gpio::{ExtiInput, Flex, Input, Output},
     i2c::I2c0,
@@ -15,15 +18,43 @@ use ec200a_hal::{
 };
 
 pub fn contracts() {
-    fn input<P: hal::digital::InputPin>() {}
-    fn output<P: hal::digital::StatefulOutputPin>() {}
+    fn input<P: hal::digital::InputPin + d02::InputPin>() {}
+    fn output<
+        P: hal::digital::StatefulOutputPin + d02::StatefulOutputPin + d02::ToggleableOutputPin,
+    >() {
+    }
     fn interrupt<P: hal::digital::InputPin + ah::digital::Wait>() {}
-    fn bus<S: hal::spi::SpiBus<u8>, I: hal::i2c::I2c, D: hal::delay::DelayNs>() {}
+    fn bus<S, I, D>()
+    where
+        S: hal::spi::SpiBus<u8> + old::spi::Transfer<u8> + old::spi::Write<u8>,
+        I: hal::i2c::I2c + old::i2c::Read + old::i2c::Write + old::i2c::WriteRead,
+        D: hal::delay::DelayNs
+            + old::delay::DelayMs<u8>
+            + old::delay::DelayMs<u16>
+            + old::delay::DelayMs<u32>
+            + old::delay::DelayUs<u8>
+            + old::delay::DelayUs<u16>
+            + old::delay::DelayUs<u32>,
+    {
+    }
     fn async_bus<S: ah::spi::SpiBus<u8>, I: ah::i2c::I2c>() {}
-    fn serial<R: io::Read, W: io::Write<Error = R::Error>>() {}
-    fn async_serial<R: aio::Read, W: aio::Write<Error = R::Error>>() {}
+    fn serial<R, W>()
+    where
+        R: io::Read + io06::Read<Error = <R as io::ErrorType>::Error>,
+        W: io::Write<Error = <R as io::ErrorType>::Error>
+            + io06::Write<Error = <R as io::ErrorType>::Error>,
+    {
+    }
+    fn async_serial<R, W>()
+    where
+        R: aio::Read + aio06::Read<Error = <R as io::ErrorType>::Error>,
+        W: aio::Write<Error = <R as io::ErrorType>::Error>
+            + aio06::Write<Error = <R as io::ErrorType>::Error>,
+    {
+    }
     input::<Input>();
     input::<Flex>();
+    input::<ExtiInput>();
     interrupt::<ExtiInput>();
     output::<Output>();
     output::<Flex>();
@@ -37,6 +68,11 @@ pub fn contracts() {
     async_serial::<UartRx<Async>, UartTx<Async>>();
     async_serial::<Port3, Port3>();
     async_serial::<AsyncTcpStream, AsyncTcpStream>();
+    #[cfg(spi_full_duplex)]
+    {
+        fn duplex<S: ec200a_hal::embedded_hal_02::spi::FullDuplex<u8>>() {}
+        duplex::<Spi<Blocking>>();
+    }
 }
 
 // The same code must compile with the child released first. Each negative

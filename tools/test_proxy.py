@@ -46,9 +46,10 @@ def trait_deps(*aliases):
 
 
 def main():
-    deps = trait_deps('embedded_io', 'embedded_io_async')
+    deps = trait_deps('embedded_io', 'embedded_io_async', 'embedded_io_06', 'embedded_io_async_06')
     exe = OUT / ('proxy_host.exe' if sys.platform == 'win32' else 'proxy_host')
     subprocess.run(['rustc', '--edition=2024', '--cfg', 'feature="embassy"',
+                    '--cfg', 'feature="net"', '--cfg', 'feature="eio06"',
                     *deps, 'tools/proxy_host.rs', '-o', exe], check=True, cwd=ROOT)
     subprocess.run([exe], check=True, timeout=30, cwd=ROOT)
 
