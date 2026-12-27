@@ -4,12 +4,13 @@
 
 ## 选择功能和 Trait
 
-[核] [HAL 清单](../crates/ec200a-hal/Cargo.toml) 默认关闭全部 feature，默认只依赖 `ec200a-sys`。本轮完全使用本机缓存更新根 [Cargo.lock](../Cargo.lock)，未启用 `std`、`alloc` 或额外执行器。HAL 保持 `no_std`，固定缓冲和泛型静态分派。ThreadX、lwIP 与 TLS 在 OSLO 内部管理各自的资源。
+[核] [HAL 清单](../crates/ec200a-hal/Cargo.toml) 默认关闭全部 feature，默认只依赖 `ec200a-sys`。本轮不新增依赖，沿用根 [Cargo.lock](../Cargo.lock)，未启用 `std`、`alloc` 或额外执行器。HAL 保持 `no_std`，固定缓冲和泛型静态分派。ThreadX、lwIP 与 TLS 在 OSLO 内部管理各自的资源。
 
 | feature | 可用模块 | 从 `ec200a_hal` 导入的 Trait crate |
 |---|---|---|
 | 默认 | `os`、`port3` 的启动接口、`download` | 无 |
 | `periph` | `Peripherals`、GPIO、Delay、SPI、I²C、UART、`Port3`、ADC、RTC、WDT、PM、FS、NV | `embedded_hal` 1.0.0、`embedded_io` 0.7.1 |
+| `pwm` | 自动启用 `periph`，开放 PWM0 和 PWM1，独占引脚并共享时钟门控 | 不新增依赖 |
 | `net` | 蜂窝、事件、短信、网络管理、同步 TCP/UDP 和 DNS | `embedded_io` 0.7.1，保留 `net::embedded_io` |
 | `periph + embassy` | EXTI 等待、异步总线和串口 | 另有 `embedded_hal_async` 1.0.0、`embedded_io_async` 0.7.0 |
 | `net + embassy` | `net::async_io` 的 TCP、UDP 和 reactor | 另有 `embedded_io_async` 0.7.0，保留 `net::embedded_io_async` |
@@ -154,9 +155,48 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 | `Fs::nv(&mut self, key: &str) -> Result<NvStore<'_>, nv::Error>` | `fs::nv::Error` 单独区分损坏、冲突、验证失败等。借用期间独占 `Fs`。键限 1…16 个小写 ASCII 字母、数字和下划线，仅生成 `rust_<key>_a/b` 两个 APP 槽名 |
 | `NvStore::load(&self)`、`save(&mut self, data: &[u8])` | 分别得到 `Result<Option<Record>, _>` 和 `Result<Record, _>`。容量 128 B，按 `u64` 序号择优，CRC32 和写后完整回读。写入报错后先重读。`remove_corrupt_backup` 仅显式维护损坏的备用槽。见 [NV ABI](qpy_onchip_abi.md) |
 | `Adc::read_mv(Channel)`、`Rtc::read()`、`Wdt::start(token, seconds)` | 分别返回 `Result<u16, periph::Error>`、`Result<(DateTime, u8), rtc::Error>`、`Result<Wdt<'_>, wdt::StartError>`。RTC 设置可写系统持久配置。软件 WDT 每次启动限一次有效初始化尝试 |
-| `Pm::get_vbatt() -> u32`、`power_on_reason/power_down_reason`、`sleep_lock(key)` | 电压单位 mV。原因保留 `i32` 原码。锁返回 `Result<SleepLock, periph::Error>`，按作用域释放 |
+| `Pm::get_vbatt() -> u32`、`power_on_reason/power_down_reason`、`sleep_lock(key)` | 电压单位 mV。原因保留 `i32` 原码。锁返回 `Result<SleepLockGuard, periph::Error>`，按作用域释放 |
 
 [核] 仍保留若干低层名称和诊断出口。`port()` 返回 OSLO 编号，可能和模组丝印不同。`fd() -> i32`、`File::handle() -> u16`、`Task/Queue/Semaphore::handle() -> *mut u8` 无所有权转移，不能据此自行关闭或在所有者释放后使用。`Task::current()` 可能为空。OS 操作使用 `os::Error`。栈信号量版 `os::block_on` 仅适用于所有唤醒都在返回前结束的 future。网络、定时器及其他可能迟到的唤醒使用 Embassy 或 `os::block_on::block_on_static` 和线程独占的常驻信号量。锁守卫不得跨 `.await`，`WakerSlot` 在临界区外执行 Waker 回调。
+
+## 电源与片上外设
+
+[核] 以下 API 均要求普通任务、IRQ 开启，包括资源析构。心跳登记和打卡只用原子指令。详见[底座指令证据、30 个 GPIO 表和 EVB 验收](power_and_onchip_periph.md)。
+
+### 低功耗观测和投票
+
+- `Pm::snapshot(&self) -> Result<PmSnapshot, SnapshotError>` 严格先比对 BETA0905 的指令、地址字面量和 resolver。任一失配返回 `Unsupported`，不触碰 PM 数据。只读固定宽度标量，不遍历环表，不建 OS 对象。`sleep_lock_count` 为环节点数，`blockers` 只保留低七位，按 `PmSnapshot::BLOCKER_NAMES` 的位序解码。`system_sleep` 是系统许可，`shallow_returns` 和 `d2_returns` 是回绕计数。各字段为顺序读，不能当作事务一致的快照。
+- `Pm::autosleep_enable`、`Pm::sleep_lock`、自由函数和 `SleepLockGuard` 释放共用一把按需创建的 OS 任务互斥量。获取期间保护 create + set，释放期间保护 clear + delete。持票期间不占互斥量，可同时持多票。`SleepLock` 是兼容别名。需要检查失败时用 `guard.release()?`，否则 Drop 尽力释放。即使删除返回错误也不能重用句柄。
+- [推] 建议单一任务决定是否允许睡眠。准备阶段先禁睡、拿到首票再按需打开总闸，避免底座在 create 与 set 之间求值时看到空票。HAL 锁不能串行化外部直接调用 OSLO 的代码。仅凭释放成功不能断定进入 D2。
+
+### ADC 和 RTC
+
+[核] `Adc::read_mv` 和 `Adc::read_timed` 只接受 `Channel::Adc0`（脚 45）、`Adc1`（脚 44）。输入 0…VBAT_BB，掉电不得反灌。每次正常采样 14 次 PMIC 事务，可等锁和重传。`Sample` 含 `millivolts`、`os_ticks`（5 ms）和 `rtc_ticks`（#111 原始时基）。零系统 tick 表示没有跨过 5 ms 边界，原始计数未标定。底层可能吞掉总线错误。
+
+[核] `Rtc::read` 校验日历及星期。设置入口从 `set` 改名为 `set_with_nvm_write`，可能改写 `PMIC_RTC_SETTING.nvm`，返回成功也不保证已持久化。原厂 APP 闹钟三处后端只返回零，因此 HAL 不提供闹钟和回调。`periph_demo` 只保留查询。
+
+### PWM 引脚与时钟
+
+[核] 打开 `pwm` 后，`Pwm0` 消耗 `gpio28`（脚 1 / GPIO117），`Pwm1` 消耗 `gpio30`（脚 4 / GPIO118）。不接收脚 6 的 `gpio46`。示例中的 `p` 是唯一的 `Peripherals`，在确认引脚空闲后才执行。`Clock::Fast` 与 `Clock::Slow` 分别对应原厂时钟选择值 0 和 1，名义频率 12,799,800 Hz 和 32,787 Hz，实际频率待测。
+
+```rust
+use ec200a_hal::pwm::{Clock, Config, Pwm0, Pwm1};
+
+let cfg = Config::new(Clock::Fast, 16, 800, 400)?;
+let first = Pwm0::new(p.gpio28.reborrow(), cfg)?;
+let mut second = Pwm1::new(p.gpio30.reborrow(), cfg)?;
+first.stop()?;
+second.configure(Config::new(Clock::Fast, 16, 800, 0)?)?;
+second.stop()?;
+```
+
+[核] `Config::new(clock, div, period, high)` 只接受 div 1…64、period 1…1024、high 0…period，非法值在硬件操作前返回 `Error::INVALID_ARG`。0% 和 100% 经 GPIO 输出常量，时钟引用数只统计实际波形。串行重配时先停旧输出，失败不会恢复旧波形。非末路只清本路功能时钟位，最后一路才允许原厂关闭组时钟。门控指纹失配报 `Error::UNSUPPORTED`。不得混用其他 PWM 所有者。实际波形连续性 [未]，对错误敏感的场景用 `stop` 并检查返回值。
+
+### 多任务看门狗
+
+[核] `static TASKS: wdt::Progress = wdt::Progress::new();` 支持 16 个固定槽。调用 `register()` 取得各自的 `Heartbeat`，容量耗尽返回 `None`。任务收到令牌后仅在完成有效工作或确认正常空闲时调用 `beat(&mut self)`。丢弃令牌不会注销该任务。先注册所有任务，再把 `Wdt::start` 返回的唯一句柄交给 `wdt.supervise(&TASKS)`，各任务需在首个窗口内重新打卡。
+
+[核] 由应用确定窗口，留足调度和 OSLO 喂狗时间。每个周期末仅由监督任务调用一次 `finish_window()`。它原子地截取注册集和进度并清空当期打卡，全部到齐才调原厂 feed。重复打卡不累计。`NoTasks`、`Missing(mask)` 或 `Feed(error)` 会锁存，之后不再喂。用 `Heartbeat::mask` 关联缺席任务。**普通 Wdt 的 Drop 请求停止，监督器 Drop 保持狗运行**，维护时需显式 `stop`。无锁保证限于登记、打卡与位图交换。软件狗复位仍依赖 OSLO 正常调度及其内部互斥量。
 
 ## 如何验证
 
@@ -173,18 +213,18 @@ cargo doc -p ec200a-hal --all-features --no-deps --offline --locked
 python -B tools/test_hal.py
 ```
 
-[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../tools/hal_contracts.rs)，再要求 6 个误用分别触发指定的 `E0505` 或 `E0499`。包括提前释放两类监听器和 Port3，以及重复借用 UART RX、GPIO 和 NV 所属的 Fs。另外 4 个 `E0277` 反例覆盖三个版本的 `CryptoRng` 和 0.2 SPI `FullDuplex`。主机用[外设模拟](../tools/hal_host.rs) 执行 12 个测试，包括跨版本复用、非法 I²C 操作零调用、PCG32 参考向量和长度为 0…17 字节的切片。另跑 [TCP 与代理模拟](../tools/proxy_host.rs)，覆盖两版同步和异步字节流以及 11 轮代理场景。
+[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../tools/hal_contracts.rs)，再要求 15 个反例分别触发指定的错误。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。主机用[外设模拟](../tools/hal_host.rs) 执行 18 个测试，包括四线程 PM 事务、逐项破坏 56 个探针且拒读数据、PWM 双向停机与部分失败、WDT 任务停滞、计数回绕和 RTC 写前校验。另有 [TCP 与代理模拟](../tools/proxy_host.rs)，覆盖两版同步和异步字节流以及 11 轮代理场景。
 
-[核] 本机 Rust 1.97.1。共 21 组 HAL 配置通过 Clippy 和 Rustdoc 的 `-D warnings`。覆盖默认、全开、每个新增 feature 单开、两个旧版 `rand_core` 叠加，以及 `eio06` 搭配 `periph`、`net`、`embassy` 等组合。全开配置另通过 ARM release 构建。整个工作区常规 Clippy 仍报告运行时、应用和主机链接器的既有警告。
+[核] 本机 Rust 1.97.1，按 feature 依赖闭包去重后的 **300 组配置** 均通过 HAL Clippy 与 Rustdoc 的 `-D warnings`。组合是 5 种外设状态（关、periph、eh02、pwm、eh02+pwm）× 3 种网络状态（关、net、tls）× 2 种 embassy × 2 种 eio06 × 5 种随机数状态（关、rng、两个旧版本各自单开、两者同时开）。全开配置另通过 ARM release 构建。整个工作区常规 Clippy 仍报告运行时、应用和主机链接器的既有警告。
 
-[核] 按 [构建规范](../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。五个应用未启用新 feature，逐一核对 SHA-256 均与 `6b3260e` 相同。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。
+[核] 按 [构建规范](../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。除扩展命令并启用 `rng` 的 `periph_demo`，其余四个镜像的 SHA-256 与 `28d69fe` 完全相同。五套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。
 
-| 应用 | 基线 `6b3260e` | HAL 第二阶段 | 增量 | 镜像检查通过数 |
+| 应用 | 基线 `28d69fe` | HAL 第三阶段 | 增量 | 镜像检查通过数 |
 |---|---:|---:|---:|---:|
 | bringup | 1,507 | 1,507 | 0 | 33 |
 | embassy_demo | 6,847 | 6,847 | 0 | 42 |
 | os_demo | 3,830 | 3,830 | 0 | 36 |
 | net_demo | 54,267 | 54,267 | 0 | 45 |
-| periph_demo | 19,100 | 19,100 | 0 | 41 |
+| periph_demo | 19,100 | 20,787 | +1,687 | 41 |
 
 [未] 本次未做实板测试。接线前核对 [1.8 V 引脚与上拉](pinout_periph.md)。总线验收应测 SPI 分片间 CS、I²C 重复 START 和末尾 STOP。串口需复核负载下的短写与 RX 取消，网络需复核 LAN 和代理收尾时的源端口与 FIN。主机模拟无法测量这些物理时序。

@@ -47,7 +47,7 @@
 | 4 | **APP `pm` 模块是另一套**：`create_wakelock` 返回 **slot 0..31**（表 `0x746FB44+48n`），`lock/unlock` 操作 app 槽标志，`get_wakelock_num` 统计占用槽；`pm.autosleep(x)` 只调 `ql_autosleep_enable_safty`（懒绑定 `0x073943CC`）。与 OSLO wakelock 表**互不引用**；原厂 APP 启动**不**调用 autosleep。纯 Rust 复刻该 32 槽表无收益。 | [核] |
 | 5 | **自动休眠许可**由 `0x069F75FC` 汇总七位，含 bit3。只有 bit4/5 使用两项 UART tick 窗口。通过后 `0x069F89E2` 置系统许可，p3 继续判定能否进 D2。 | [核] |
 | 6 | **EMAC 活动**可经 `0x06B33FB0 → 0x067E255E → 0x067CDA46` 阻睡，无须创建 wakelock。PHY 自动睡眠另有独立配置。 | [核] |
-| 7 | **USB** 连接态 `#308 0x06ADA970` 与 busy 字节 `0x06B32D9C` 分开。总线挂起或单独断 VBUS 还须满足其他条件。 | [核] |
+| 7 | **USB** 连接态 `#308 0x06ADA970` 与 busy 字 `0x06B32D9C` 分开。总线挂起或单独断 VBUS 还须满足其他条件。 | [核] |
 | 8 | **Rust 建议**由一个普通任务串行使用 `Pm` 和 `SleepLock`，业务完成后释放。详见[片上外设与低功耗第 5 节](power_and_onchip_periph.md)。 | [推] |
 
 ### 0.3 Flash 安全区
@@ -378,8 +378,9 @@ L4 代理**；若 RTU 需要按端口做应用层代理/过滤（例如只允许
 ### 6.3 Rust 使用顺序
 
 [推] 初始化期间先禁止自动休眠，再取得 `Pm::sleep_lock`，随后按需放开总开关。业务期间保留 guard，
-确认传输结束后在普通任务中释放。`SleepLock` 串行使用 `set(node,1,0)` 阻睡，Drop 时
-`set(node,0,2)` 清位再 delete。禁止跨任务并发改总开关与销毁环节点。不要在 IRQ 屏蔽时操作。
+确认传输结束后在普通任务中释放。[核] HAL 的 `SleepLockGuard`（兼容名 `SleepLock`）与总开关共用任务互斥量。
+`set(node,1,0)` 阻睡，`release` 或 Drop 经 `set(node,0,2)` 清位再 delete。不能绕过 HAL 直接并发改环，禁止在 IRQ 屏蔽时操作。
+`Pm::snapshot` 只校验指纹并读取标量。`periph_demo` 的 `PM` 不建锁、不改位、不触发重新求值。
 
 [核] `ql_usb_get_connect_state` 只报告连接，插拔回调只有一个槽。手册第 3.2 节要求允许睡眠、
 唤醒输入处于非唤醒态且 USB 主机挂起或单独断 VBUS。USB 自身有唤醒路径。

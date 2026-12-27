@@ -103,8 +103,10 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 
 | 用途 | 命令 | 注意事项 |
 |---|---|---|
-| 电压与日历 | `ADC`、`ADC 0`、`ADC 1`、`RTC` | 不指定 ADC 通道时读取两路电压，单位 mV。`RTC SET YYYY-MM-DD HH:MM:SS` 会设置系统时间 |
-| 看门狗与电源 | `WDT`、`PM` | 软件看门狗测试会初始化、喂狗并请求停止，每次上电限一次有效初始化。`PM` 会操作自动休眠和唤醒锁 |
+| 只读状态 | `PING`、`STATUS`、`PM` | `STATUS` 打印系统 tick。`PM` 先核对 BETA0905 指纹，再显示总开关、节点数、USB busy、阻睡位、系统许可和浅睡/D2 返回计数。不会改变休眠策略 |
+| 电压 | `ADC`、`ADC 0`、`ADC 1` | 默认两路。每路单次及另 10 次的均值、最大耗时。ADC0 脚 45、ADC1 脚 44，输入 0…VBAT_BB。未供电时禁止外部输入 |
+| 日历与随机序列 | `RTC`、`RNG` | 首次 `RTC` 建基线，再次查询显示上次日历和间隔，拒绝设置时间。`RNG` 用固定种子输出四个 PCG32 样本，仅用于对照 |
+| 软件看门狗 | `WDT` | 显式初始化、喂狗并请求停止，每次上电限一次有效初始化。此命令有副作用，不属于只读验收 |
 | 外设 | `GPIO`、`UART1`、`SPI0`、`I2C [addr]` | 先核对 [1.8 V 引脚、回环接线和上拉](docs/pinout_periph.md)。同步对照使用 `SPI0_BLK`、`I2C_BLK [addr]` |
 | 文件 | `FS`、`FS_KEEP`、`FS_READ` | `FS` 写入、替换并清理测试文件。用 `FS_KEEP` 留存，重启后用 `FS_READ` 核对 |
 | 崩溃记录 | `CRASH`、`CRASH CLR`、`CRASH TEST`、`DBG_MAIN` | 分别回放、清除、写测试记录和切换诊断输出。详见 [port 3 与黑匣子](docs/usb_port3.md) |
@@ -119,6 +121,7 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 
 [HAL 接口与迁移说明](docs/hal_api.md) 列出各类型的 Trait、错误和生命周期。`periph` 可直接接入 `embedded-hal` 1.0 的 GPIO、`DelayNs`、`SpiBus<u8>` 和 7 位 `I2c` 驱动。UART、USB `Port3` 与 TCP 使用 `embedded-io` 0.7，叠加 `embassy` 可用异步接口。应用可直接导入 `ec200a_hal` 重导出的 Trait，示例见 [泛型驱动约束](tools/hal_contracts.rs)。
 
+- [电源与片上外设](docs/hal_api.md#电源与片上外设)中，`periph` 提供只读 `PmSnapshot`、串行化 `SleepLockGuard`、双时基 ADC 和 16 槽软件狗监督器。`pwm` 另行启用，限脚 1 和 4，脚 6 留给网络灯。五个示例均不主动配置 PWM。
 - [兼容旧版驱动](docs/hal_api.md#同一实例接入两版驱动)时，`eh02` 增加 0.2 GPIO、延时和阻塞 SPI / I²C，`eio06` 给已启用的串口和 TCP 增加同步或异步 0.6 接口。新旧版本可使用同一实例。不提供 `nb` 串口读写或 SPI `FullDuplex`。
 - [`rng`](docs/hal_api.md#rng-与熵源) 提供显式播种的 PCG32 和 `rand_core` 0.10。`rand-core-06` 和 `rand-core-09` 可同时启用。**仅用于退避、抖动和测试**。未证实硬件熵源，不实现 `CryptoRng`。
 
@@ -141,6 +144,6 @@ python -B tools/test_hal.py
 | 开发环境与调试 | [主机工具、全包擦写边界、原厂 Dump 和 GDB 回放](docs/dev_debug_toolchain.md) · [原厂文件与摘要](vendor/README.md) |
 | 启动与内存 | [OSLO 交接和运行时](docs/boot_abi.md) · [Flash 与 RAM 布局](docs/memory_map.md) · [USB port 3](docs/usb_port3.md) |
 | HAL 开发 | [Trait 对照、错误处理、借用边界与离线回归](docs/hal_api.md) |
-| 片内能力与外设 | [QuecPython 模块、USB、短信和 NV](docs/qpy_onchip_abi.md) · [引脚与总线](docs/pinout_periph.md) · [RMII、低功耗与文件系统](docs/eth_pm_abi.md) |
+| 片内能力与外设 | [片上外设、低功耗、选脚与验收](docs/power_and_onchip_periph.md) · [QuecPython 模块、USB、短信和 NV](docs/qpy_onchip_abi.md) · [引脚与总线](docs/pinout_periph.md) · [RMII、低功耗与文件系统](docs/eth_pm_abi.md) |
 | 网络 | [蜂窝信号](docs/cellular_abi.md) · [PDP、lwIP 和异步调度](docs/net_abi.md) · [TLS](docs/tls_abi.md) · [RNDIS、转发与防火墙](docs/net_firewall_abi.md) |
 | OSLO 接口 | [能力评估](docs/oslo_capabilities.md) · [导出表说明](docs/oslo_exports.md) · [导出 CSV](docs/oslo_exports.csv) · [ql 系列符号表](docs/ql_symbols.csv) |
