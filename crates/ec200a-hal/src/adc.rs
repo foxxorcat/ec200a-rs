@@ -7,6 +7,7 @@ use ec200a_sys::ffi;
 
 pub use crate::periph::Error;
 use crate::peripherals::{self, Peri};
+use crate::rtc::Instant;
 
 /// Dedicated analog inputs on EC200A-CNHA.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
@@ -41,9 +42,9 @@ impl<'d> Adc<'d> {
     /// Includes task preemption and clock read overhead. Both counters wrap.
     pub fn read_timed(&mut self, channel: Channel) -> Result<Sample, Error> {
         let start = crate::os::systicks();
-        let raw = unsafe { ffi::ql_rtc_get_ticks() };
+        let raw = Instant::now();
         let millivolts = self.read_mv(channel)?;
-        let rtc_ticks = unsafe { ffi::ql_rtc_get_ticks() }.wrapping_sub(raw);
+        let rtc_ticks = Instant::now().ticks_since(raw);
         let os_ticks = crate::os::systicks().wrapping_sub(start);
         Ok(Sample {
             millivolts,

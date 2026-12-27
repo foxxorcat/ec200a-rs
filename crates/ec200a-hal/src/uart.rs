@@ -163,6 +163,17 @@ impl<'d, M> Uart<'d, M> {
 }
 
 impl<'d> Uart<'d, Blocking> {
+    /// Borrow the port for one blocking exchange. Short reads and writes share
+    /// the same deadline. A single OSLO call cannot be interrupted. A zero
+    /// budget permits no non-empty I/O. Resolution is one OS tick (5 ms).
+    pub fn with_timeout_ms(&mut self, ms: u32) -> TimedUart<'_, 'd> {
+        TimedUart {
+            uart: self,
+            start: crate::os::systicks(),
+            budget: ms.div_ceil(5),
+        }
+    }
+
     pub fn new_blocking<T: UartToken>(
         _token: Peri<'d, T>,
         _tx: Peri<'d, T::Tx>,
@@ -262,6 +273,52 @@ fn write_once(port: u32, buf: &[u8]) -> Result<usize, Error> {
     }
     let n = unsafe { ffi::ql_uart_write(port, buf.as_ptr(), buf.len() as u32) };
     if n < 0 { Err(Error(n)) } else { Ok(n as usize) }
+}
+
+/// Exclusive blocking UART borrow with a shared exchange deadline.
+pub struct TimedUart<'a, 'd> {
+    uart: &'a mut Uart<'d, Blocking>,
+    start: u32,
+    budget: u32,
+}
+
+impl TimedUart<'_, '_> {
+    fn until_progress(
+        &self,
+        mut op: impl FnMut(u32) -> Result<usize, Error>,
+    ) -> Result<usize, Error> {
+        while crate::os::systicks().wrapping_sub(self.start) < self.budget {
+            let n = op(self.uart.port)?;
+            if n != 0 {
+                return Ok(n);
+            }
+            Task::sleep_ms(5).map_err(|e| Error(e.code()))?;
+        }
+        Err(Error::TIMED_OUT)
+    }
+}
+
+impl embedded_io::ErrorType for TimedUart<'_, '_> {
+    type Error = Error;
+}
+impl embedded_io::Read for TimedUart<'_, '_> {
+    fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        self.until_progress(|port| read_once(port, buf))
+    }
+}
+impl embedded_io::Write for TimedUart<'_, '_> {
+    fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        self.until_progress(|port| write_once(port, buf))
+    }
+    fn flush(&mut self) -> Result<(), Error> {
+        self.uart.flush()
+    }
 }
 
 pub(crate) fn blocking_read(port: u32, buf: &mut [u8]) -> Result<usize, Error> {

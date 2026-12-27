@@ -1473,12 +1473,30 @@ def checks_periph_demo(img, ck):
     # Every call *and tail-call* target anywhere in .text: at `opt-level=z` the
     # release build turns most wrappers into `b.w` tail calls, so counting only
     # `bl`/`blx` would report live code as unreachable.
-    reach = set()
-    for _n, ins2 in img.text_disasm():
-        for (_i, _ins, t) in img.calls(ins2):
-            reach.add(t)
-        for (_i, _ins, t) in img.branches(ins2):
-            reach.add(t)
+    graph = {}
+    conditional = re.compile(r'b(?:l)?(?:eq|ne|cs|hs|cc|lo|mi|pl|vs|vc|hi|ls|ge|lt|gt|le)$')
+    for name, body in img.text_disasm():
+        edges = graph.setdefault(img.addr(name), set())
+        edges.update(t for _, _, t in img.calls(body) + img.branches(body))
+        edges.update(int(i.op[1:], 0) for i in body
+                     if conditional.fullmatch(i.mnem) and i.op.startswith('#'))
+    reach = set().union(*graph.values())
+
+    def walk(roots, cut=()):
+        # Task poll functions are indirect entry points. Seed them explicitly.
+        blocked = {img.addr(n) for n in cut if n}
+        todo = [img.addr(n) for n in roots if n]
+        visited = set()
+        while todo:
+            addr = todo.pop()
+            if addr not in visited and addr not in blocked:
+                visited.add(addr)
+                todo.extend(graph.get(addr, ()))
+        return visited
+
+    def touches(nodes, names):
+        return [n for n in names if any(k in syms and img.addr(k) in nodes
+                for k in (n, '__ARMv7ABSLongThunk_' + n))]
 
     def missing(names):
         # A `bl` out of +/-16 MiB goes through `__ARMv7ABSLongThunk_<name>`,
@@ -1578,17 +1596,24 @@ def checks_periph_demo(img, ck):
              '不引用 ql_norflash_*/ql_fat_*（严禁裸 Flash 擦除）',
              'missing=%s raw_flash=%s' % (fs_bad, raw_flash[:6]))
 
-    # P8: PM and RTC diagnostic commands cannot mutate sleep policy or the clock.
-    # The legacy assembler section retains unused stubs. Reject reachable calls
-    # (including tail branches/thunks), not the mere presence of a symbol.
-    forbidden = ('ql_autosleep_enable_safty', 'ql_sleep_flags_create', 'ql_sleep_flags_set',
-                 'ql_sleep_flags_group_delete', 'ql_rtc_set_time', 'ql_pwm_config_plus_ex',
-                 'ql_pwm_enable', 'ql_pwm_disable')
-    touched = [n for n in forbidden if any(k in syms and img.addr(k) in reach
-               for k in (n, '__ARMv7ABSLongThunk_' + n))]
+    # P8: the dispatcher is the only boundary into pin/sleep/reset tests.
+    # Distinguish the live poll bodies from future constructors and Drop glue.
+    pm_writes = ('ql_autosleep_enable_safty', 'ql_sleep_flags_create',
+                 'ql_sleep_flags_set', 'ql_sleep_flags_group_delete')
+    pwm_writes = ('ql_pwm_config_plus_ex', 'ql_pwm_enable', 'ql_pwm_disable')
+    dog = ('ql_machine_wdt_init', 'ql_machine_wdt_feed', 'ql_machine_wdt_stop')
+    writes = pm_writes + pwm_writes + dog
+    cp = img.find('command_task', 'poll')
+    heart = img.find('heartbeat_task', 'poll')
+    peer = img.find('peer_task', 'poll')
+    gate = img.find_code('4Gate6select')
+    vote = img.find_code('4vote4vote')
+    wave = img.find_code('11poll_active', '5loops3pwm')
+    stall = img.find_code('11poll_active', '6active5stall')
+    smoke = img.find_code('periph_demo7cmd_wdt')
     snap = img.find_code('10ec200a_hal2pm13read_snapshot')
     guard = img.find_code('10ec200a_hal2pm14check_firmware')
-    disp = img.find_code('periph_demo8dispatch')
+    disp = img.find_code('periph_demo8dispatch0')
     protected = False
     if snap and guard and disp:
         body, test = img.disasm(snap), img.disasm(guard)
@@ -1612,12 +1637,40 @@ def checks_periph_demo(img, ck):
                      and img.addr(snap) in img.call_targets(img.disasm(disp))
                      and all(k in raw for k in (b'PMEnableSleep=', b'blocked_by', b'QSCLK',
                                                 b'usb_busy=', b' D2=', b'Unsupported (BETA0905')))
-    ck.check(protected and not touched,
-             'P8 PM 只读快照：先匹配 BETA0905 指纹再取值，禁止改 PM、RTC 或 PWM',
-             'guard=%s touched=%s' % (protected, touched))
+    # Cancelling an active future can only shut down the waveform. The shell
+    # also contains the destructor of the entire dispatch future. Verify these
+    # cleanup paths separately, never filter ordinary function calls by name.
+    cleanup = [n for n in syms if 'drop_glue' in n and
+               ('periph_demo8dispatch' in n or '5loops3pwm' in n or '6active5stall' in n)]
+    dirty_drop = touches(walk(cleanup), pm_writes + pwm_writes[:2] + dog[:2])
+    start = walk(['rust_main', heart, peer])
+    pre_dispatch = walk([cp], [disp, *cleanup])
+    boot_bad = touches(start | pre_dispatch, writes + ('ql_gpio_init', 'ql_gpio_set_level',
+                       'ql_eint_register', 'ql_spi_init', 'ql_i2c_init', 'ql_adc_init'))
+    bad = []
+    for label, owner, required, others in (
+        ('vote', vote, pm_writes + ('ql_usb_get_connect_state',), []),
+        ('pwm', wave, pwm_writes, []),
+        ('stall', stall, dog, [smoke]),
+        ('smoke', smoke, dog, [stall]),
+    ):
+        inside = walk([owner])
+        outside = walk([disp], [owner, *others, *cleanup])
+        allowed = tuple(n for n in required if n in writes)
+        if (not owner or not disp or img.addr(owner) not in graph[img.addr(disp)]
+                or touches(inside, required) != list(required) or touches(outside, allowed)):
+            bad.append(label)
+    # The RTC setter is a separately linked stub. Reject even an address-only
+    # reference, and also reject the unsafe #90 bypass of the vote mechanism.
+    banned = [n for n in ('ql_rtc_set_time', 'ql_autosleep_enable') if n in syms]
+    gated = (cp and heart and peer and gate and disp and img.addr(disp) not in start
+             and snap and img.addr(snap) in walk([vote])
+             and img.addr(gate) in graph[img.addr(cp)] and not (boot_bad or dirty_drop or bad or banned))
+    ck.check(protected and gated,
+             'P8 PM 56 条指纹先于读数，启动无写，PM VOTE / LOOP PWM / WDT 独立分支，全局禁 RTC SET',
+             'guard=%s boot=%s drop=%s routes=%s banned=%s' % (protected, boot_bad, dirty_drop, bad, banned))
 
     # P9: command_task polls the REPL port and dispatch is reachable
-    cp = img.find('command_task', 'poll')
     ins = img.disasm(cp)
     ts = set(t for (_, _, t) in img.calls(ins))
     timerish = [n for n in syms if 'embassy_time' in n and 'timer' in n]
@@ -1686,21 +1739,27 @@ def checks_periph_demo(img, ck):
 
     # P13: the only ADC read is timed on both OS and raw clocks. Require its
     # live helper and all other service entries from dispatch, not drop glue.
-    services = ['ql_adc_init', 'ql_adc_deinit', 'ql_rtc_get_time',
-                'ql_machine_wdt_init', 'ql_machine_wdt_feed', 'ql_machine_wdt_stop']
+    services = ['ql_adc_init', 'ql_adc_deinit', 'ql_rtc_get_time', 'ql_rtc_get_ticks',
+                'ql_get_powerup_reason', 'ql_get_powerdown_reason']
     targets = img.call_targets(img.disasm(disp)) if disp else set()
-    absent = [n for n in services if not any(k in syms and img.addr(k) in targets
-              for k in (n, '__ARMv7ABSLongThunk_' + n))]
+    absent = [n for n in services if not touches(targets, (n,))]
+    register = img.find_code('8Progress8register')
+    if (not register or not stall or sum(t == img.addr(register) for _, _, t in
+            img.calls(img.disasm(stall))) != 2 or not peer):
+        absent.append('two supervisor slots')
     timed = img.find_code('3adc', '10read_timed')
     clocks = ['ql_rtos_get_systicks', 'ql_rtc_get_ticks']
     if (not timed or img.addr(timed) not in targets or
             [t for _, _, t in img.calls(img.disasm(timed))] !=
             [img.addr(n) for n in clocks + ['ql_adc_read'] + clocks[::-1]]):
         absent.append('timed ADC')
-    markers = [b'usage ADC [0|1]', b'single/avg10/max10', b'invalid readback', b'elapsed_5ms_ticks=',
-               b'once per boot', b'init and feed OK, stop requested', b'RNG PCG32', b'STATUS periph_demo']
-    ck.check(not absent and all(m in raw for m in markers),
-             'P13 ADC 双时基、RTC 只读对照、RNG、软件 WDT init/feed/stop 和单次保护',
+    markers = [b'usage ADC [0|1]', b'single/avg10/max10', b'min10_ms/ticks=', b'invalid readback', b'elapsed_5ms_ticks=',
+               b'once per boot', b'init and feed OK, stop requested', b'RNG PCG32', b'STATUS periph_demo',
+               b'raw_start=', b'raw_end=', b'elapsed_rtc_ticks=', b'LOOP GPIO', b'LOOP PWM', b'LOOP UART',
+               b'LOOP SPI', b'PM VOTE', b'WDT STALL CONFIRM', b'window 3 missing=2', b'cancel flush reuse']
+    absent.extend(m.decode('ascii') for m in markers if m not in raw)
+    ck.check(not absent,
+             'P13 ADC 双时基、RTC #111、RNG、四路环回、WDT 单次保护与双任务确认',
              'missing=%s' % absent)
 
 

@@ -98,3 +98,33 @@ impl<'d> Rtc<'d> {
         }
     }
 }
+
+/// A wrapping read of BETA0905 timer 1 (#111), independent of the calendar.
+/// Sample in task context. Compare within one continuous run, less than
+/// 2^32 ticks apart (about 36 h 25 min). Continuity across D2 is unverified.
+#[derive(Debug, Copy, Clone, PartialEq, Eq)]
+pub struct Instant(u32);
+
+impl Instant {
+    /// Nominal rate for the 32 kHz clock selection on the CNHA EVB.
+    pub const HZ: u32 = 32_768;
+
+    #[inline]
+    pub fn now() -> Self {
+        Self(unsafe { ffi::ql_rtc_get_ticks() })
+    }
+
+    pub const fn ticks(self) -> u32 {
+        self.0
+    }
+
+    pub const fn ticks_since(self, earlier: Self) -> u32 {
+        self.0.wrapping_sub(earlier.0)
+    }
+
+    /// Nominal elapsed time, rounded down to whole microseconds. The
+    /// widened product fits even for a full u32 delta.
+    pub const fn micros_since(self, earlier: Self) -> u64 {
+        self.ticks_since(earlier) as u64 * 1_000_000 / Self::HZ as u64
+    }
+}

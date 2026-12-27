@@ -61,6 +61,7 @@ pub fn contracts() {
     bus::<Spi<Blocking>, I2c0<Blocking>, Delay>();
     async_bus::<Spi<Async>, I2c0<Async>>();
     serial::<Uart<Blocking>, Uart<Blocking>>();
+    serial::<ec200a_hal::uart::TimedUart, ec200a_hal::uart::TimedUart>();
     serial::<UartRx<Blocking>, UartTx<Blocking>>();
     serial::<Port3, Port3>();
     serial::<TcpStream, TcpStream>();

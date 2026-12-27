@@ -66,7 +66,7 @@ mod serial {
     use crate::{
         periph::{Blocking, Error},
         port3::Port3,
-        uart::{Uart, UartRx, UartTx},
+        uart::{TimedUart, Uart, UartRx, UartTx},
     };
     impl old::Error for Error {
         fn kind(&self) -> old::ErrorKind {
@@ -75,12 +75,13 @@ mod serial {
     }
     error_types!(
         Port3<'_>,
+        TimedUart<'_, '_>,
         Uart<'_, Blocking>,
         UartRx<'_, Blocking>,
         UartTx<'_, Blocking>
     );
-    sync_io!(read Port3<'_>, Uart<'_, Blocking>, UartRx<'_, Blocking>;
-             write Port3<'_>, Uart<'_, Blocking>, UartTx<'_, Blocking>);
+    sync_io!(read Port3<'_>, TimedUart<'_, '_>, Uart<'_, Blocking>, UartRx<'_, Blocking>;
+             write Port3<'_>, TimedUart<'_, '_>, Uart<'_, Blocking>, UartTx<'_, Blocking>);
 
     #[cfg(feature = "embassy")]
     use crate::periph::Async;

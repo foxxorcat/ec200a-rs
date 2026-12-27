@@ -542,6 +542,24 @@ impl<'d> ExtiInput<'d> {
         COUNTS[self.pin.as_ref().unwrap().value.index()].load(Ordering::Acquire)
     }
 
+    /// Count callbacks over one continuously armed interval. No per-edge
+    /// re-registration gap. Dropping this future also disarms the input.
+    /// A slow HISR can coalesce edges, so this is not a hardware counter.
+    #[cfg(feature = "embassy")]
+    pub async fn count_edges_for(&mut self, trigger: Trigger, ms: u32) -> Result<u32, Error> {
+        struct Armed<'a, 'd>(&'a mut ExtiInput<'d>);
+        impl Drop for Armed<'_, '_> {
+            fn drop(&mut self) {
+                self.0.disarm();
+            }
+        }
+        self.arm(trigger)?;
+        let armed = Armed(self);
+        let start = armed.0.count();
+        embassy_time::Timer::after_millis(ms.into()).await;
+        Ok(armed.0.count().wrapping_sub(start))
+    }
+
     #[cfg(feature = "embassy")]
     fn arm(&mut self, trigger: Trigger) -> Result<(), Error> {
         if self.active && self.trigger == trigger {

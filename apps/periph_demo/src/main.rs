@@ -35,7 +35,11 @@ const FS_TEST: &str = "periph_test.bin";
 const FS_TMP: &str = "periph_test.tmp";
 const FS_KEEP: &str = "periph_keep.bin";
 const FS_DATA: &[u8] = b"EC200A periph_demo file payload 0123456789\r\n";
-const LINE_MAX: usize = 64;
+mod active;
+mod commands;
+mod loops;
+mod vote;
+use commands::{Action, Gate, Input, parse_u8, split_command};
 
 // ---------------------------------------------------------------------------
 // Tiny no-alloc output formatter
@@ -416,7 +420,12 @@ async fn cmd_spi0(p: &mut Peripherals) {
                 .send();
         }
         Ok(Err(e)) => put_err(b"spi0 transfer", e.code()),
-        Err(_) => put_line(b"SPI0", b"TIMEOUT"),
+        Err(_) => {
+            put_line(b"SPI0", b"TIMEOUT, draining worker");
+            if let Err(e) = spi.flush().await {
+                return put_err(b"spi0 flush", e.code());
+            }
+        }
     }
     spi_stage(3, b"done").await;
 }
@@ -474,34 +483,6 @@ async fn cmd_spi0_blk(p: &mut Peripherals) {
 // I2C0 async scan/read + blocking bisection
 // ---------------------------------------------------------------------------
 
-fn parse_u8(s: &[u8]) -> Option<u8> {
-    if s.is_empty() {
-        return None;
-    }
-    let (d, radix) = if s.len() > 2 && s[0] == b'0' && (s[1] == b'x' || s[1] == b'X') {
-        (&s[2..], 16u32)
-    } else {
-        (s, 10u32)
-    };
-    let mut v = 0u32;
-    for c in d {
-        let x = match *c {
-            b'0'..=b'9' => (c - b'0') as u32,
-            b'a'..=b'f' => (c - b'a') as u32 + 10,
-            b'A'..=b'F' => (c - b'A') as u32 + 10,
-            _ => return None,
-        };
-        if x >= radix {
-            return None;
-        }
-        v = v * radix + x;
-        if v > 255 {
-            return None;
-        }
-    }
-    Some(v as u8)
-}
-
 async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
     log_ffi(b"[i2c] init", ffi::ql_i2c_init as *const () as usize).await;
     i2c_stage(1, b"init").await;
@@ -548,16 +529,13 @@ async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
     log_i2c_args(i2c.init_rc(), addr, &probe).await;
     while addr <= 0x77 {
         let mut b = [0u8; 1];
-        match with_timeout(Duration::from_millis(20), i2c.read(addr, &mut b)).await {
-            Ok(Ok(())) => {
-                found += 1;
-                Line::new()
-                    .s(b"ACK addr=")
-                    .x(addr as u32, 2)
-                    .s(b"\r\n")
-                    .send();
-            }
-            Ok(Err(_)) | Err(_) => {}
+        if let Ok(Ok(())) = with_timeout(Duration::from_millis(20), i2c.read(addr, &mut b)).await {
+            found += 1;
+            Line::new()
+                .s(b"ACK addr=")
+                .x(addr as u32, 2)
+                .s(b"\r\n")
+                .send();
         }
         addr += 1;
         if addr & 0x0f == 0 {
@@ -738,6 +716,10 @@ fn cmd_pm(p: &mut Peripherals) {
     let Ok(s) = Pm::new(p.pm.reborrow()).snapshot() else {
         return put_line(b"PM", b"Unsupported (BETA0905 fingerprint)");
     };
+    print_pm(s);
+}
+
+fn print_pm(s: PmSnapshot) {
     Line::new()
         .s(b"PM PMEnableSleep=")
         .u(s.pm_enable_sleep.into())
@@ -774,11 +756,14 @@ fn adc_stats(adc: &mut Adc<'_>, channel: Channel) -> Result<Line, ec200a_hal::pe
     let first = adc.read_timed(channel)?;
     let (mut sum_mv, mut sum_ms, mut sum_raw) = (0u32, 0u32, 0u64);
     let (mut max_ms, mut max_raw) = (0, 0);
+    let (mut min_ms, mut min_raw) = (u32::MAX, u32::MAX);
     for _ in 0..10 {
         let s = adc.read_timed(channel)?;
         let ms = s.os_ticks.saturating_mul(5);
         sum_mv += u32::from(s.millivolts);
         sum_ms = sum_ms.saturating_add(ms);
+        min_ms = min_ms.min(ms);
+        min_raw = min_raw.min(s.rtc_ticks);
         max_ms = max_ms.max(ms);
         sum_raw += u64::from(s.rtc_ticks);
         max_raw = max_raw.max(s.rtc_ticks);
@@ -806,6 +791,10 @@ fn adc_stats(adc: &mut Adc<'_>, channel: Channel) -> Result<Line, ec200a_hal::pe
         .u((sum_raw / 10) as u32)
         .s(b"/")
         .u(max_raw)
+        .s(b" min10_ms/ticks=")
+        .u(min_ms)
+        .s(b"/")
+        .u(min_raw)
         .s(b"\r\n"))
 }
 
@@ -845,23 +834,30 @@ impl Line {
 }
 
 // Compare successive commands rather than holding the REPL across a delay.
-fn cmd_rtc(p: &mut Peripherals, previous: &mut Option<(DateTime, u32)>) {
+fn cmd_rtc(p: &mut Peripherals, previous: &mut Option<(DateTime, u32, rtc::Instant)>) {
     match Rtc::new(p.rtc.reborrow()).read() {
         Ok((time, weekday)) => {
             let now = os::systicks();
+            let raw = rtc::Instant::now();
             let mut line = Line::new()
                 .s(b"RTC ")
                 .calendar(time)
                 .s(b" weekday=")
                 .u(weekday.into());
-            if let Some((last, tick)) = previous.replace((time, now)) {
+            if let Some((last, tick, start)) = previous.replace((time, now, raw)) {
                 line = line
                     .s(b" previous=")
                     .calendar(last)
                     .s(b" elapsed_5ms_ticks=")
-                    .u(now.wrapping_sub(tick));
+                    .u(now.wrapping_sub(tick))
+                    .s(b" raw_start=")
+                    .u(start.ticks())
+                    .s(b" raw_end=")
+                    .u(raw.ticks())
+                    .s(b" elapsed_rtc_ticks=")
+                    .u(raw.ticks_since(start));
             } else {
-                line = line.s(b" baseline");
+                line = line.s(b" baseline raw_now=").u(raw.ticks());
             }
             line.s(b"\r\n").send();
         }
@@ -879,6 +875,7 @@ fn cmd_rng() {
     line.s(b"\r\n").send();
 }
 
+#[inline(never)]
 fn cmd_wdt(p: &mut Peripherals) {
     // Keep a wide reset margin. Never log, delay or await while armed.
     let mut wdt = match Wdt::start(p.wdt.reborrow(), 60) {
@@ -904,55 +901,43 @@ fn cmd_wdt(p: &mut Peripherals) {
 // Shell
 // ---------------------------------------------------------------------------
 
-fn split_command(line: &[u8]) -> (&[u8], &[u8]) {
-    let line = line.trim_ascii();
-    let pos = line
-        .iter()
-        .position(u8::is_ascii_whitespace)
-        .unwrap_or(line.len());
-    (&line[..pos], line[pos..].trim_ascii_start())
-}
-
-// Only fixed commands with no longer form are safe to dispatch byte-by-byte.
-fn is_bare_token(line: &[u8]) -> bool {
-    matches!(
-        line,
-        b"PING"
-            | b"GPIO"
-            | b"UART1"
-            | b"SPI0_BLK"
-            | b"FS_KEEP"
-            | b"FS_READ"
-            | b"STATUS"
-            | b"RNG"
-            | b"PM"
-            | b"BOOT"
-            | b"DBG_MAIN"
-    )
-}
-
-// Some USB clients omit CR/LF. An idle gap can end an ambiguous command,
-// but a USB packet boundary alone must not split CRASH from CLR or TEST.
-fn complete_after_idle(line: &[u8]) -> bool {
-    let (cmd, arg) = split_command(line);
-    // A separator after a command that accepts arguments can also mean
-    // the sender is still typing. Wait for the suffix or a line ending.
-    if arg.is_empty()
-        && matches!(cmd, b"CRASH" | b"I2C" | b"I2C_BLK" | b"ADC" | b"RTC")
-        && line.last().is_some_and(u8::is_ascii_whitespace)
-    {
-        return false;
+// Keep the poll bodies of the two state-changing futures distinct in the
+// release call graph. inline(never) on an async fn only isolates construction.
+async fn run_active<F: Future>(test: F) -> F::Output {
+    #[inline(never)]
+    fn poll_active<F: Future>(
+        test: core::pin::Pin<&mut F>,
+        cx: &mut core::task::Context<'_>,
+    ) -> core::task::Poll<F::Output> {
+        test.poll(cx)
     }
-    match cmd {
-        b"CRASH" => matches!(arg, b"" | b"CLR" | b"TEST"),
-        b"I2C" | b"I2C_BLK" => arg.is_empty() || parse_u8(arg).is_some(),
-        b"ADC" => matches!(arg, b"" | b"0" | b"1"),
-        b"RTC" | b"WDT" | b"SPI0" | b"FS" => arg.is_empty(),
-        _ => false,
-    }
+    let mut test = core::pin::pin!(test);
+    core::future::poll_fn(|cx| poll_active(test.as_mut(), cx)).await
 }
 
-async fn dispatch(p: &mut Peripherals, previous: &mut Option<(DateTime, u32)>, line: &[u8]) {
+#[inline(never)]
+async fn dispatch(
+    action: Action,
+    p: &mut Peripherals,
+    previous: &mut Option<(DateTime, u32, rtc::Instant)>,
+    line: &[u8],
+) {
+    match action {
+        Action::Gpio => return loops::report(b"LOOP GPIO", loops::gpio(p).await),
+        Action::Pwm => return loops::report(b"LOOP PWM", run_active(loops::pwm(p)).await),
+        Action::Uart => return loops::report(b"LOOP UART", loops::uart(p).await),
+        Action::Spi => return loops::report(b"LOOP SPI", loops::spi(p).await),
+        Action::Vote => return vote::vote(&Pm::new(p.pm.reborrow())),
+        Action::Smoke => return cmd_wdt(p),
+        Action::Prompt => {
+            return put_line(
+                b"WDT STALL",
+                b"will RESET; next line WDT STALL CONFIRM within 30s",
+            );
+        }
+        Action::Stall => return run_active(active::stall(p)).await,
+        Action::Legacy => {}
+    }
     let (cmd, arg) = split_command(line);
     match cmd {
         b"" => {}
@@ -966,13 +951,18 @@ async fn dispatch(p: &mut Peripherals, previous: &mut Option<(DateTime, u32)>, l
         b"FS" => cmd_fs(p),
         b"FS_KEEP" => cmd_fs_keep(p),
         b"FS_READ" => cmd_fs_read(p),
-        b"STATUS" => Line::new().s(b"STATUS periph_demo ticks_5ms=").u(os::systicks()).s(b"\r\n").send(),
+        b"STATUS" => {
+            let pm = Pm::new(p.pm.reborrow());
+            Line::new().s(b"STATUS periph_demo ticks_5ms=").u(os::systicks())
+                .s(b" power_on_reason=").i(pm.power_on_reason())
+                .s(b" power_down_reason=").i(pm.power_down_reason()).s(b"\r\n").send();
+        }
         b"RNG" => cmd_rng(),
-        b"PM" => cmd_pm(p),
+        b"PM" if arg.is_empty() => cmd_pm(p),
         b"ADC" => cmd_adc(p, arg),
         b"RTC" if arg.is_empty() => cmd_rtc(p, previous),
         b"RTC" => put_line(b"RTC", b"read only"),
-        b"WDT" if arg.is_empty() => cmd_wdt(p),
+        b"WDT" => put_line(b"WDT", b"refused; send WDT STALL first"),
         b"BOOT" => unsafe { download::enter_download() },
         b"CRASH" => match arg {
             b"" => print_crash_record(),
@@ -1001,7 +991,7 @@ async fn dispatch(p: &mut Peripherals, previous: &mut Option<(DateTime, u32)>, l
         }
         _ => put_line(
             b"periph",
-            b"commands: PING STATUS RNG GPIO UART1 SPI0 SPI0_BLK I2C I2C_BLK FS FS_KEEP FS_READ PM ADC [0|1] RTC WDT BOOT CRASH [CLR|TEST] DBG_MAIN",
+            b"commands: PING STATUS RNG GPIO UART1 SPI0 SPI0_BLK I2C I2C_BLK FS FS_KEEP FS_READ PM ADC [0|1] RTC LOOP GPIO|PWM|UART|SPI PM VOTE WDT [STALL] BOOT CRASH [CLR|TEST] DBG_MAIN",
         ),
     }
 }
@@ -1018,12 +1008,10 @@ async fn heartbeat_task() {
 
 #[embassy_executor::task]
 async fn command_task() {
-    const IDLE_POLLS: u8 = 30; // 30 consecutive 10 ms timeouts
     let p = periph();
     let mut previous = None;
-    let mut line = [0u8; LINE_MAX];
-    let mut n = 0usize;
-    let mut idle_polls = 0u8;
+    let mut input = Input::new();
+    let mut gate = Gate::default();
     let mut tmp = [0u8; 32];
     loop {
         // End the RX borrow before dispatch needs the entire peripheral set.
@@ -1035,40 +1023,31 @@ async fn command_task() {
             with_timeout(Duration::from_millis(10), repl.read_async(&mut tmp)).await
         };
         match incoming {
-            Ok(Ok(got)) if got > 0 => {
-                idle_polls = 0;
-                let mut i = 0;
-                while i < got {
-                    let b = tmp[i];
-                    i += 1;
-                    if b == b'\r' || b == b'\n' {
-                        if n > 0 {
-                            dispatch(p, &mut previous, &line[..n]).await;
-                            n = 0;
+            Ok(Ok(got)) => {
+                for &byte in &tmp[..got] {
+                    match input.push(byte) {
+                        Ok(Some((line, complete))) => {
+                            let action = gate.select(line, complete, os::systicks());
+                            dispatch(action, p, &mut previous, line).await;
                         }
-                        continue;
-                    }
-                    if n < line.len() {
-                        line[n] = b;
-                        n += 1;
-                    }
-                    if is_bare_token(&line[..n]) {
-                        dispatch(p, &mut previous, &line[..n]).await;
-                        n = 0;
-                    } else if n == line.len() {
-                        n = 0;
-                        put_line(b"periph", b"line too long");
+                        Ok(None) => {}
+                        Err(()) => {
+                            gate = Gate::default();
+                            put_line(b"periph", b"line too long");
+                        }
                     }
                 }
             }
-            Err(_) if n != 0 && idle_polls < IDLE_POLLS => {
-                idle_polls += 1;
-                if idle_polls == IDLE_POLLS && complete_after_idle(&line[..n]) {
-                    dispatch(p, &mut previous, &line[..n]).await;
-                    n = 0;
+            Err(_) => {
+                if let Some(line) = input.idle_poll() {
+                    let action = gate.select(line, false, os::systicks());
+                    dispatch(action, p, &mut previous, line).await;
                 }
             }
-            _ => {}
+            Ok(Err(_)) => {
+                gate = Gate::default();
+                input.reject_line();
+            }
         }
     }
 }
@@ -1079,6 +1058,8 @@ fn idle() -> ! {
     }
 }
 
+/// # Safety
+/// Called once by the runtime after OSLO initialization, on the APP thread.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_main(_arg: usize) {
     unsafe {
@@ -1105,7 +1086,7 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
         }
         put_line(
             b"periph_demo",
-            b"ready; PING STATUS RNG GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM ADC RTC WDT BOOT CRASH DBG_MAIN",
+            b"ready; PING STATUS RNG GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM ADC RTC LOOP GPIO|PWM|UART|SPI PM VOTE WDT [STALL] BOOT CRASH DBG_MAIN",
         );
         let hook_rc = crash::install_crash_hook();
         if hook_rc != 0 {

@@ -18,6 +18,8 @@ pub struct Error(pub i32);
 impl Error {
     /// A HAL argument or pin mode was invalid. No I/O was attempted.
     pub const INVALID_ARG: Self = Self(-22);
+    /// The caller's I/O budget expired before further progress.
+    pub const TIMED_OUT: Self = Self(-110);
     /// OSLO cannot encode this transaction without inserting extra STOPs.
     pub const UNSUPPORTED: Self = Self(-95);
 
@@ -69,6 +71,7 @@ impl embedded_io::Error for Error {
     fn kind(&self) -> embedded_io::ErrorKind {
         match *self {
             Self::INVALID_ARG => embedded_io::ErrorKind::InvalidInput,
+            Self::TIMED_OUT => embedded_io::ErrorKind::TimedOut,
             Self::UNSUPPORTED => embedded_io::ErrorKind::Unsupported,
             Self(-9) => embedded_io::ErrorKind::NotConnected,
             _ => embedded_io::ErrorKind::Other,

@@ -33,6 +33,171 @@ mod worker;
 use periph::Error;
 use peripherals::{Gpio35, Peri};
 
+#[path = "../apps/periph_demo/src/commands.rs"]
+mod commands;
+
+#[test]
+fn explicit_commands_require_an_exact_line_even_when_usb_splits_it() {
+    use commands::{Action::*, Gate, Input};
+    let mut gate = Gate::default();
+    let mut input = Input::new();
+    for (line, expected) in [
+        (b"PM VOTE" as &[u8], Vote),
+        (b"LOOP GPIO", Gpio),
+        (b"LOOP PWM", Pwm),
+        (b"LOOP UART", Uart),
+        (b"LOOP SPI", Spi),
+        (b"WDT", Smoke),
+        (b"WDT STALL", Prompt),
+        (b"WDT STALL CONFIRM", Stall),
+        (b"PM VOTE ", Legacy),
+        (b" LOOP PWM", Legacy),
+        (b"WDT STALL CONFIRM!", Legacy),
+        (b"RTC SET", Legacy),
+    ] {
+        for &b in line {
+            assert!(input.push(b).unwrap().is_none());
+            for _ in 0..10 {
+                assert!(input.idle_poll().is_none());
+            }
+        }
+        for _ in 0..32 {
+            assert!(input.idle_poll().is_none());
+        }
+        let (bytes, full) = input.push(b'\r').unwrap().unwrap();
+        assert_eq!(gate.select(bytes, full, 1), expected);
+        assert!(input.push(b'\n').unwrap().is_none());
+    }
+    for b in [b'x'; 64] {
+        assert!(input.push(b).unwrap().is_none());
+    }
+    assert!(input.push(b'!').is_err());
+    for &b in b"PM VOTE\r" {
+        assert!(input.push(b).unwrap().is_none());
+    }
+    for &b in b"PINGLOOP PWM\n" {
+        if let Some((line, complete)) = input.push(b).unwrap() {
+            assert_eq!(gate.select(line, complete, 1), Legacy);
+        }
+    }
+    for &b in b"PM" {
+        assert!(input.push(b).unwrap().is_none());
+    }
+    for _ in 0..29 {
+        assert!(input.idle_poll().is_none());
+    }
+    assert_eq!(input.idle_poll(), Some(b"PM" as &[u8]));
+}
+
+#[test]
+fn stall_confirm_is_single_use_expires_and_cannot_skip_a_command() {
+    use commands::{Action::*, Gate};
+    let mut gate = Gate::default();
+    let prompt = b"WDT STALL";
+    let confirm = b"WDT STALL CONFIRM";
+    assert_eq!(gate.select(confirm, true, 0), Legacy);
+    assert_eq!(gate.select(prompt, true, 1), Prompt);
+    assert_eq!(gate.select(confirm, true, 6001), Legacy);
+    assert_eq!(gate.select(prompt, true, 2), Prompt);
+    assert_eq!(gate.select(b"PING", false, 3), Legacy);
+    assert_eq!(gate.select(confirm, true, 4), Legacy);
+    assert_eq!(gate.select(prompt, true, u32::MAX), Prompt);
+    assert_eq!(gate.select(confirm, true, 0), Stall);
+    assert_eq!(gate.select(confirm, true, 1), Legacy);
+}
+
+mod vote_test {
+    use super::{Error, pm::PmSnapshot};
+    use std::cell::{Cell, RefCell};
+
+    mod command {
+        include!("../apps/periph_demo/src/vote.rs");
+    }
+    fn put_line(_: &[u8], _: &[u8]) {}
+    fn put_err(_: &[u8], _: i32) {}
+    fn print_pm(_: PmSnapshot) {}
+
+    // Model #96 changing the flag even if the notification fails.
+    struct Pm<'a> {
+        fail: &'a str,
+        log: RefCell<Vec<&'static str>>,
+        enabled: Cell<bool>,
+        locked: Cell<bool>,
+    }
+    impl Pm<'_> {
+        fn snapshot(&self) -> Result<PmSnapshot, ()> {
+            if self.fail == "fingerprint" {
+                return Err(());
+            }
+            let enabled = self.enabled.get();
+            let locked = self.locked.get();
+            let busy = self.fail != "idle";
+            Ok(PmSnapshot {
+                pm_enable_sleep: true,
+                autosleep: enabled,
+                sleep_lock_count: u32::from(locked),
+                usb_busy: busy,
+                blockers: u8::from(busy) << 6 | u8::from(!enabled || locked) << 3,
+                system_sleep: false,
+                shallow_returns: 0,
+                d2_returns: 0,
+            })
+        }
+        fn usb_connected(&self) -> bool {
+            self.fail != "disconnect" || !self.enabled.get()
+        }
+        fn sleep_lock(&self, _: u32) -> Result<&Self, Error> {
+            self.log.borrow_mut().push("lock");
+            self.locked.set(true);
+            Ok(self)
+        }
+        fn release(&self) -> Result<(), Error> {
+            self.log.borrow_mut().push("release");
+            self.locked.set(false);
+            if self.fail == "release" {
+                return Err(Error(-1));
+            }
+            Ok(())
+        }
+        fn autosleep_enable(&self, enabled: bool) -> Result<(), Error> {
+            self.log
+                .borrow_mut()
+                .push(if enabled { "on" } else { "off" });
+            self.enabled.set(enabled);
+            if enabled && self.fail == "enable" {
+                return Err(Error(-1));
+            }
+            Ok(())
+        }
+    }
+    #[test]
+    fn usb_gates_writes_and_failures_still_restore_policy() {
+        for fail in [
+            "fingerprint",
+            "idle",
+            "disconnect",
+            "enable",
+            "release",
+            "none",
+        ] {
+            let pm = Pm {
+                fail,
+                log: RefCell::default(),
+                enabled: Cell::new(false),
+                locked: Cell::new(false),
+            };
+            command::vote(&pm);
+            let expected: &[&str] = match fail {
+                "fingerprint" | "idle" => &[],
+                "disconnect" | "enable" => &["lock", "on", "off", "release"],
+                _ => &["lock", "on", "release", "off"],
+            };
+            assert_eq!(pm.log.into_inner(), expected);
+            assert!(!pm.enabled.get() && !pm.locked.get());
+        }
+    }
+}
+
 struct Notify(thread::Thread);
 impl Wake for Notify {
     fn wake(self: Arc<Self>) {
@@ -403,11 +568,29 @@ mod ffi {
     }
     pub static LEVEL: AtomicU32 = AtomicU32::new(0);
     pub static UNREGISTER: AtomicU32 = AtomicU32::new(0);
+    static EDGE: std::sync::Mutex<Option<extern "C" fn()>> = std::sync::Mutex::new(None);
+    pub fn emit_edges(n: u32) {
+        let cb = EDGE.lock().unwrap().expect("EXTI must be armed");
+        for _ in 0..n {
+            cb();
+        }
+    }
     pub unsafe fn ql_gpio_get_level(_: u32, b: *mut u8) -> i32 {
         unsafe { b.write(LEVEL.load(SeqCst) as u8) };
         0
     }
-    pub unsafe fn ql_eint_register(_: u32, _: u32, _: u32, _: *const (), _: *const ()) -> i32 {
+    pub unsafe fn ql_eint_register(
+        chip: u32,
+        _: u32,
+        _: u32,
+        irq: *const (),
+        wake: *const (),
+    ) -> i32 {
+        assert_eq!(chip, 120);
+        assert!(irq.is_null() && !wake.is_null());
+        // SAFETY: ExtiInput::arm passes its static extern "C" fn() for GPIO29.
+        let cb = unsafe { std::mem::transmute::<*const (), extern "C" fn()>(wake) };
+        assert!(EDGE.lock().unwrap().replace(cb).is_none());
         0
     }
     pub unsafe fn ql_eint_enable(_: u32, _: u32) -> i32 {
@@ -424,6 +607,7 @@ mod ffi {
         0
     }
     pub unsafe fn ql_eint_unregister(_: u32) -> i32 {
+        assert!(EDGE.lock().unwrap().take().is_some());
         UNREGISTER.fetch_add(1, SeqCst);
         0
     }
@@ -749,6 +933,73 @@ fn exti_rechecks_level_and_releases_cancelled_or_failed_registration() {
     assert_eq!(run(input.wait_for_falling_edge()), Err(Error(-1)));
     assert_eq!(ffi::UNREGISTER.load(SeqCst), 3);
     ffi::GPIO_RESULT.store(0, SeqCst);
+    {
+        let mut window = pin!(input.count_edges_for(gpio::Trigger::Both, 1000));
+        assert!(
+            window
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+    }
+    assert_eq!(ffi::UNREGISTER.load(SeqCst), 4);
+    let before = input.count();
+    {
+        let mut window = pin!(input.count_edges_for(gpio::Trigger::Both, 1000));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(window.as_mut().poll(&mut cx).is_pending());
+        ffi::emit_edges(32);
+        assert_eq!(window.as_mut().poll(&mut cx), Poll::Ready(Ok(32)));
+    }
+    assert_eq!(input.count().wrapping_sub(before), 32);
+    assert_eq!(ffi::UNREGISTER.load(SeqCst), 5);
+    assert_eq!(run(input.count_edges_for(gpio::Trigger::Both, 20)), Ok(0));
+    assert_eq!(ffi::UNREGISTER.load(SeqCst), 6);
+}
+
+#[test]
+fn bounded_uart_shares_deadline_across_versions_and_wrap() {
+    use peripherals::*;
+    let mut uart = uart::Uart::new_blocking(
+        Peri::new(Uart1),
+        Peri::new(Gpio44),
+        Peri::new(Gpio45),
+        115200,
+    )
+    .unwrap();
+    os::TICKS.store(u32::MAX, SeqCst);
+    let mut io = uart.with_timeout_ms(10);
+    ffi::READS.store(0, SeqCst);
+    let mut buf = [0; 2];
+    assert_eq!(embedded_io::Read::read(&mut io, &mut buf), Ok(1));
+    assert_eq!(
+        embedded_io_06::Read::read(&mut io, &mut buf),
+        Err(Error::TIMED_OUT)
+    );
+    assert_eq!(
+        embedded_io::Write::write(&mut io, &buf),
+        Err(Error::TIMED_OUT)
+    );
+    assert_eq!(embedded_io_06::Write::write(&mut io, &[]), Ok(0));
+    assert_eq!(
+        embedded_io_06::Error::kind(&Error::TIMED_OUT),
+        embedded_io_06::ErrorKind::TimedOut
+    );
+}
+
+#[test]
+fn timer1_wrap_fraction_and_full_delta() {
+    use rtc::Instant;
+    let sample = |ticks| {
+        ffi::RAW_TICKS.store(ticks, SeqCst);
+        Instant::now()
+    };
+    let t = sample(u32::MAX);
+    assert_eq!(t.ticks(), u32::MAX);
+    assert_eq!(sample(0).ticks_since(t), 1);
+    assert_eq!(sample(0).micros_since(t), 30);
+    assert_eq!(sample(32767).micros_since(t), 1_000_000);
+    assert_eq!(sample(u32::MAX - 1).micros_since(t), 131_071_999_969);
 }
 
 #[path = "../crates/ec200a-hal/src/rng.rs"]
@@ -981,25 +1232,25 @@ fn watchdog_rejects_stale_or_duplicate_heartbeats_and_latches_miss() {
     let progress = Progress::new();
     let mut worker = progress.register().unwrap();
     let mut reactor = progress.register().unwrap();
-    let mut main = progress.register().unwrap();
+    reactor.beat(); // Pre-start progress cannot carry into supervision.
     let mut supervisor = Wdt::start(Peri::new(peripherals::Wdt), 60)
         .unwrap()
         .supervise(&progress);
+    for _ in 0..2 {
+        worker.beat();
+        reactor.beat();
+        reactor.beat();
+        assert_eq!(supervisor.finish_window(), Ok(()));
+    }
     worker.beat();
-    reactor.beat();
-    main.beat();
-    reactor.beat();
-    assert_eq!(supervisor.finish_window(), Ok(()));
-    main.beat();
     worker.beat();
-    worker.beat();
+    assert_eq!(reactor.mask(), 2);
     assert_eq!(supervisor.finish_window(), Err(Missing(reactor.mask())));
-    main.beat();
     worker.beat();
     reactor.beat();
     assert_eq!(supervisor.finish_window(), Err(Missing(reactor.mask())));
     drop(supervisor);
-    assert_eq!(ffi::FEEDS.load(SeqCst), 1);
+    assert_eq!(ffi::FEEDS.load(SeqCst), 2);
     assert_eq!(ffi::STOPS.load(SeqCst), 0);
 }
 
@@ -1007,6 +1258,7 @@ fn watchdog_rejects_stale_or_duplicate_heartbeats_and_latches_miss() {
 fn adc_wrap_and_rtc_validation_keep_read_path_separate() {
     use adc::{Adc, Channel::*, Sample};
     os::TICKS.store(u32::MAX, SeqCst);
+    ffi::RAW_TICKS.store(u32::MAX, SeqCst);
     let mut adc = Adc::new(Peri::new(peripherals::Adc)).unwrap();
     assert_eq!(
         adc.read_timed(Adc0),
