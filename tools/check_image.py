@@ -505,6 +505,40 @@ class Image:
 # Generic checks (all apps)
 # ===========================================================================
 
+def outlined_prompt(img, body, start, reg, uart):
+    """External fat LTO may outline the checked &PROMPT[sent..] slice.
+
+    Match the complete prefix up to the UART call and the exact ARM success
+    path of the slice helper. Caller already checked the literal and UART stub.
+    """
+    if reg != 'r5' or uart != start + 15:
+        return False
+    ins = body[start:uart + 1]
+    if any(i.addr != ins[0].addr + k * 4 for k, i in enumerate(ins)):
+        return False
+    if ins[9].mnem != 'bl' or not ins[9].op.startswith('#'):
+        return False
+    # r4 = offset, r5 = prompt. r6 points to the bounds check location.
+    if (ins[2].mnem != 'ldr' or not ins[2].op.startswith('r6, [pc')
+            or ins[4].mnem != 'b' or ins[4].op != f'#{ins[0].addr + 80:#x}'):
+        return False
+    expected = {1: 'r4, #0', 3: 'r7, #0', 5: 'r0, r4', 6: 'r1, r5',
+                7: 'r2, #0x21', 8: 'r3, r6', 10: 'r2, r0', 11: 'r3, r1',
+                12: 'r1, r2', 13: 'r0, #3', 14: 'r2, r3'}
+    if any(ins[k].mnem != 'mov' or ins[k].op != op for k, op in expected.items()):
+        return False
+    # Positive progress, advance r4, limit offset to 32 and jump to MOV r0,r4.
+    if img.bytes_at(ins[0].addr + 64, 32) != bytes.fromhex(
+            '010050e3 040000ba 044080e0 017087e2 200054e3 40005793 edffff3a f088bde8'):
+        return False
+    # cmp len,off / addhs ptr,base,off / subhs len,len,off / movhs / bxhs lr
+    addr = int(ins[9].op[1:], 0)
+    return (any(a == addr and 'RangeFrom' in name and 'SliceIndex' in name
+                for name, (a, _, kind) in img.syms.items() if kind in 'tT')
+            and img.bytes_at(addr, 20) == bytes.fromhex(
+                '000052e1 00308120 00104220 0300a021 1eff2f21'))
+
+
 def generic_checks(img, ck, expect_bin, external=False):
     raw = img.raw
     # ---- layout -----------------------------------------------------------
@@ -745,6 +779,8 @@ def generic_checks(img, ck, expect_bin, external=False):
                 if (add.mnem == 'add' and add.op == f'r1, {reg}, {offset}'
                         and size.mnem == 'rsb' and size.op == f'r2, {offset}, #0x21'
                         and port.mnem == 'mov' and port.op == 'r0, #3'):
+                    prompt_addr, len_ok = ptr, True
+                elif external and outlined_prompt(img, wa_body, start, reg, k):
                     prompt_addr, len_ok = ptr, True
     ck.check(prompt_addr is not None and len_ok,
              'D3 提示串 "DL magic set, reset to download\\r\\n" (33 B) @%s，长度 0x21' % (('%#x' % prompt_addr) if prompt_addr else '?'),

@@ -19,6 +19,8 @@ embassy-time-driver = { version = "0.2.2", optional = true }
 default = []
 # Optional OSLO fatal-output black box (no effect unless explicitly enabled).
 crash = []
+# Explicit Rust panic recording within the same retained CRSH slot.
+panic-record = ["crash"]
 # ThreadX-backed embassy runtime:
 #   * embassy-executor raw::Executor with __pender -> ql_rtos_semaphore_release,
 #     main loop waits in ql_rtos_semaphore_wait for the next time-driver deadline

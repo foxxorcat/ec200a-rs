@@ -33,6 +33,7 @@ mod fs {
     pub mod nv;
 }
 mod nv_host;
+mod panic_host;
 #[path = "../crates/ec200a-hal/src/uart.rs"]
 mod uart;
 #[path = "../crates/ec200a-hal/src/worker.rs"]

@@ -6,7 +6,7 @@
 //! # Design
 //!
 //! * **Executor** — `embassy_executor::raw::Executor`.  Its pender
-//!   ([`__pender`]) releases a ThreadX counting semaphore through
+//!   (`__pender`) releases a ThreadX counting semaphore through
 //!   `ql_rtos_semaphore_release` (`ec200a_sys::ffi`, ISR-safe, non-blocking);
 //!   the main loop ([`run`]) polls the executor and then blocks in
 //!   `ql_rtos_semaphore_wait` (called outside any critical section) for the
@@ -37,8 +37,8 @@
 //! * **Cross-thread wake-up (`ARMED_WAIT`)** — a background ThreadX thread
 //!   (e.g. `ec200a_hal::os::block_on(Timer::...)`) can register a timer while the
 //!   executor loop is blocked.  Before `sem.wait()` the loop publishes the
-//!   deadline it is about to sleep until in [`ARMED_WAIT`] (`u64::MAX` when it
-//!   waits forever), then **re-checks** the queue; [`TimeDriver::schedule_wake`]
+//!   deadline it is about to sleep until in `ARMED_WAIT` (`u64::MAX` when it
+//!   waits forever), then **re-checks** the queue; `TimeDriver::schedule_wake`
 //!   compares the new `at` against `ARMED_WAIT` and releases the wake-up
 //!   semaphore (same effect as `__pender`) when the new timer is earlier.  See
 //!   `docs/abi/boot_abi.md` §6.5 for the ordering proof.
@@ -267,7 +267,7 @@ static PEND_SEM: AtomicU32 = AtomicU32::new(0);
 /// Deadline (extended millisecond ticks, same coordinate as [`Driver::now`])
 /// that the main loop has committed to sleep until, or `u64::MAX` when it is
 /// about to wait with no timer (forever).  The main loop stores it before
-/// `sem.wait()`; [`TimeDriver::schedule_wake`] (which may run on another
+/// `sem.wait()`; `TimeDriver::schedule_wake` (which may run on another
 /// ThreadX thread) loads it and releases the wake-up semaphore when a newly
 /// scheduled timer is earlier, so the loop recomputes its timeout instead of
 /// sleeping past the new deadline.  The sentinel `u64::MAX` ("armed to wait
@@ -310,9 +310,9 @@ fn executor() -> &'static Executor {
 ///
 /// Creates the wake-up semaphore (`initial_count = 0` → maximum count is
 /// effectively `0xFFFF_FFFF`-1, so repeated `__pender` releases never fail
-/// with "at max") and constructs the raw executor.  Call once from the
-/// application task before spawning tasks / calling [`run`].  Returns `0` on
-/// success or the `ql_rtos_semaphore_create` error code.
+/// with "at max"). Returns zero or the semaphore creation error.
+/// # Safety
+/// Call once from the application task before spawning or calling [`run`].
 pub unsafe fn init() -> i32 {
     let mut handle: *mut u8 = null_mut();
     let rc = unsafe { ql_rtos_semaphore_create(&mut handle, 0) };
@@ -341,8 +341,8 @@ pub fn spawner() -> Spawner {
     executor().spawner()
 }
 
-/// Main executor loop — never returns.
-///
+/// # Safety
+/// Run only on the owning application task after successful [`init`].
 /// ```text
 /// loop {
 ///     executor.poll();                  // run ready tasks (may schedule timers / wake pender)

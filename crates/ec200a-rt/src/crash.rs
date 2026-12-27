@@ -24,43 +24,13 @@ const TARGET: usize = 0x0683_DAFA;
 const EXCEPTION_TARGET: usize = 0x0694_97A4;
 const FRAME: *const u32 = 0x06C0_5124 as *const u32;
 const RECORD: *mut CrashRecord = 0x07C7_F200 as *mut CrashRecord;
-const MAGIC: u32 = 0x4853_5243; // "CRSH" little-endian
-const TEXT_CAP: usize = 256;
-const WORDS: usize = 19;
-const STACK_WORDS: usize = 16;
+include!("crash/record.rs");
 
-/// R0..R14, PC, SPSR, DFSR, DFAR. For a software ASSERT, PC identifies the
-/// hook and R12 (patch scratch), SPSR, DFSR and DFAR are unavailable (zero).
-#[repr(C)]
-pub struct CrashRecord {
-    pub magic: u32,
-    pub length: u32,
-    pub checksum: u32,
-    pub generation: u32,
-    pub frame: [u32; WORDS],
-    pub text_len: u32,
-    pub text: [u8; TEXT_CAP],
-    pub stack: [u32; STACK_WORDS],
-    pub stack_valid: u32,
-}
-
-const _: () = assert!(size_of::<CrashRecord>() == 420);
+#[cfg(feature = "panic-record")]
+pub mod panic_record;
 
 // Reset by entry0. A retained record from an earlier boot is never appended to.
 static mut ACTIVE: bool = false;
-
-fn checksum(record: &CrashRecord) -> u32 {
-    let mut c = 0u32;
-    let words = size_of::<CrashRecord>() / 4;
-    for i in 0..words {
-        if i == 2 {
-            continue; // checksum field itself
-        }
-        let word = unsafe { read_volatile((record as *const CrashRecord as *const u32).add(i)) };
-        c = c.rotate_left(1) ^ word;
-    }
-    c
-}
 
 fn flush_record() {
     // The retained region is non-cacheable in the normal MPU map, but perform
@@ -77,52 +47,26 @@ fn flush_record() {
     unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
 }
 
-fn finish_record(record: &mut CrashRecord) {
-    record.length = size_of::<CrashRecord>() as u32;
-    // Magic is part of the checksum.  Set it before calculating the digest,
-    // otherwise a first capture can never pass record() validation.
-    unsafe { write_volatile(&mut record.magic, MAGIC) };
-    let digest = checksum(record);
-    unsafe { write_volatile(&mut record.checksum, digest) };
-    flush_record();
-}
-
-fn valid(r: &CrashRecord) -> bool {
-    r.magic == MAGIC
-        && r.length as usize == size_of::<CrashRecord>()
-        && r.text_len as usize <= TEXT_CAP
-        && r.checksum == checksum(r)
-}
-
 /// Copy the record before printing. No reference into retained RAM survives
 /// across a UART write or another capture.
 pub fn record() -> Option<CrashRecord> {
     critical_section::with(|_| {
+        #[cfg(feature = "panic-record")]
+        let _access = panic_record::access()?;
         let snapshot = unsafe { read_volatile(RECORD) };
         valid(&snapshot).then_some(snapshot)
     })
 }
 
-/// Call only with exclusive access to the retained record. Validate the
-/// previous generation before zeroing any part of it, including the stack.
-unsafe fn begin_record() -> &'static mut CrashRecord {
-    unsafe {
-        let old = &*RECORD;
-        let next = if valid(old) {
-            old.generation.wrapping_add(1)
-        } else {
-            1
-        };
-        core::ptr::write_bytes(RECORD, 0, 1);
-        (*RECORD).generation = next;
-        &mut *RECORD
-    }
-}
-
 /// Invalidate the retained record and confirm the magic word after DSB.
 /// A new capture sees an invalid header and starts again at generation one.
+/// With panic-record, a pending panic or a busy capture refuses clearing.
 pub fn clear() -> bool {
     critical_section::with(|_| unsafe {
+        #[cfg(feature = "panic-record")]
+        let Some(_access) = panic_record::writer() else {
+            return false;
+        };
         ACTIVE = false;
         write_volatile(&raw mut (*RECORD).magic, 0);
         flush_record();
@@ -130,9 +74,13 @@ pub fn clear() -> bool {
     })
 }
 
-/// Write a known-good TEST record for a manual reset / retention check.
+/// Write a TEST record unless a pending Rust panic or busy capture prevents it.
 pub fn write_test() {
     critical_section::with(|_| unsafe {
+        #[cfg(feature = "panic-record")]
+        let Some(_access) = panic_record::writer() else {
+            return;
+        };
         let r = begin_record();
         r.copy_exception_frame();
         r.append(b"TEST");
@@ -197,33 +145,6 @@ impl CrashRecord {
         self.stack_valid = 1;
     }
 
-    fn push(&mut self, byte: u8) {
-        if let Some(dst) = self.text.get_mut(self.text_len as usize) {
-            *dst = byte;
-            self.text_len += 1;
-        }
-    }
-
-    fn append(&mut self, bytes: &[u8]) {
-        for &b in bytes {
-            self.push(b);
-        }
-    }
-
-    fn decimal(&mut self, mut value: u32) {
-        let mut digits = [0; 10];
-        let mut i = digits.len();
-        loop {
-            i -= 1;
-            digits[i] = b'0' + (value % 10) as u8;
-            value /= 10;
-            if value == 0 {
-                break;
-            }
-        }
-        self.append(&digits[i..]);
-    }
-
     fn argument(&mut self, p: usize) {
         // Even two truncated arguments, both suffixes, the five-digit line
         // and mode fit in 256 bytes (26 + 2 * (112 + 3)).
@@ -265,6 +186,10 @@ impl CrashRecord {
 /// Saved block on the private stack: R0..R11, saved CPSR, entry LR.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn crash_capture_assert(saved: &[u32; 14], sp: u32) {
+    #[cfg(feature = "panic-record")]
+    let Some(_access) = panic_record::writer() else {
+        return;
+    };
     let r = unsafe { begin_record() };
     r.frame[..12].copy_from_slice(&saved[..12]);
     r.frame[13] = sp;
@@ -280,6 +205,10 @@ unsafe extern "C" fn crash_capture_assert(saved: &[u32; 14], sp: u32) {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn crash_capture_exception() {
     critical_section::with(|_| unsafe {
+        #[cfg(feature = "panic-record")]
+        let Some(_access) = panic_record::writer() else {
+            return;
+        };
         let r = begin_record();
         r.copy_exception_frame();
         r.append(b"EXC");
@@ -290,12 +219,18 @@ unsafe extern "C" fn crash_capture_exception() {
 
 /// R4 at the OSLO post-formatter points to the completed fatal string. A plain
 /// ASSERT may reach this after the early hook. Never refresh its saved frame.
+/// # Safety
+/// The trampoline must supply a readable, NUL-terminated fatal string or null.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn crash_capture_str(s: *const u8) {
     if s.is_null() {
         return;
     }
     critical_section::with(|_| unsafe {
+        #[cfg(feature = "panic-record")]
+        let Some(_access) = panic_record::writer() else {
+            return;
+        };
         let r = if ACTIVE { &mut *RECORD } else { begin_record() };
         if !r.is_assert() {
             r.copy_exception_frame();
@@ -436,6 +371,9 @@ unsafe extern "C" {
 
 /// Install the three capture points on BETA0905. Reject an unexpected ASSERT
 /// prologue before modifying any code. The read-only fatal entry is untouched.
+/// # Safety
+/// Only install on verified BETA0905 with writable patch sites and exclusive
+/// access to instruction memory. No other hook may replace the same sites.
 pub unsafe fn install_crash_hook() -> i32 {
     // Keep an IRQ or task switch from observing a partially installed patch.
     critical_section::with(|_| unsafe {

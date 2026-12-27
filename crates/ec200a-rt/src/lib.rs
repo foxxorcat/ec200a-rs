@@ -133,6 +133,9 @@ pub static EC200A_RT_ANCHOR: u8 = 0;
 /// Only two things happen here: clear `.bss`, and stash `r0` in `.bss` for the
 /// base-version guard.  **No** OS calls, **no** retained-RAM writes (DDR/OS is
 /// not set up yet).  The ARM shim returns via `bx lr` (Thumb return address).
+///
+/// # Safety
+/// OSLO loader only, with exclusive access to uninitialized APP RAM.
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn entry0() -> u32 {
@@ -147,12 +150,15 @@ pub unsafe extern "C" fn entry0() -> u32 {
 
 /// `entry0` payload: clear `[__bss_start, __bss_end)` byte-wise (volatile so
 /// LLVM does not turn it into a `memset` call), then store `r0` in `OSLO_R0`.
+///
+/// # Safety
+/// Called once by entry0 with writable BSS and no other users.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn entry0_body(r0: u32) -> u32 {
     let saved = r0;
     unsafe {
         let mut p = core::ptr::addr_of!(__bss_start) as *mut u8;
-        let end = core::ptr::addr_of!(__bss_end) as *const u8;
+        let end = core::ptr::addr_of!(__bss_end);
         while (p as *const u8) < end {
             write_volatile(p, 0u8);
             p = p.add(1);
@@ -167,6 +173,9 @@ pub unsafe extern "C" fn entry0_body(r0: u32) -> u32 {
 // ===========================================================================
 
 /// `[app+4]` — called by OSLO `0x06854248`; returns 0.
+///
+/// # Safety
+/// Only from the OSLO hand-off with an aligned ARM stack.
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn entry4() -> u32 {
@@ -189,6 +198,9 @@ pub extern "C" fn entry4_body() -> u32 {
 // ===========================================================================
 
 /// `[app+8]` — called by the OSLO `quec_open` task (`blx r1`).
+///
+/// # Safety
+/// OSLO task hand-off only, after entry0 has initialized APP RAM.
 #[unsafe(naked)]
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn entry8() -> u32 {
@@ -251,16 +263,21 @@ fn task_entry() -> unsafe extern "C" fn(usize) {
 /// 2. On match it records the diagnostic block (`0x07C7F100`) and calls
 ///    `ql_rtos_task_create`.  The return code is recorded and returned; a
 ///    failure is **never** turned into a reset.
+///
+/// # Safety
+/// Called once by entry8 with the BETA resolver slot mapped and IRQ enabled.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn entry8_body() -> u32 {
     unsafe {
-        let r0 = read_volatile(addr_of!(OSLO_R0) as *const u32);
+        let r0 = read_volatile(addr_of!(OSLO_R0));
         let resolver = read_volatile(addr::RESOLVER_SLOT_ADDR as *const u32);
         let bits = guard_bits(r0, resolver);
         if bits != 3 {
             TASK_RC = -1;
             return 0;
         }
+        #[cfg(feature = "panic-record")]
+        CAPTURE_READY.store(true, core::sync::atomic::Ordering::Release);
         diag::write(diag::OFF_MAGIC, diag::DIAG_MAGIC);
         diag::write(diag::OFF_GUARD, bits);
         diag::write(diag::OFF_RESOLVER, resolver);
@@ -309,7 +326,7 @@ pub fn heap_region() -> (*mut u8, usize) {
 /// lookups (`docs/abi/oslo_exports.csv`).
 #[inline(always)]
 pub fn handoff_r0() -> u32 {
-    unsafe { read_volatile(addr_of!(OSLO_R0) as *const u32) }
+    unsafe { read_volatile(addr_of!(OSLO_R0)) }
 }
 
 /// Dynamic OSLO export lookup by name, using the hand-off `r0` saved by
@@ -378,8 +395,16 @@ unsafe fn _critical_section_1_0_release(restore_state: u32) {
 // 8. Panic handler: never calls OSLO; bkpt + spin
 // ===========================================================================
 
+// No retained RAM access during early entry or on an incompatible base.
+#[cfg(feature = "panic-record")]
+static CAPTURE_READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
+    #[cfg(feature = "panic-record")]
+    if CAPTURE_READY.load(core::sync::atomic::Ordering::Acquire) {
+        crash::panic_record::capture(_info.location());
+    }
     loop {
         unsafe {
             asm!("bkpt #0", options(nostack, preserves_flags));
@@ -388,6 +413,7 @@ fn panic(_info: &PanicInfo) -> ! {
 }
 
 #[unsafe(no_mangle)]
+#[allow(clippy::empty_loop)] // Unreachable abort-profile ABI stub. Never enter OSLO.
 pub extern "C" fn _Unwind_Resume() -> ! {
     loop {}
 }
