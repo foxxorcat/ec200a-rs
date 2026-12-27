@@ -1,6 +1,6 @@
 # BETA0905 蜂窝诊断 ABI
 
-本页补充 [驻网与拨号](net_abi.md) 和 [OSLO 能力基线](../abi/oslo_capabilities.md)。范围为 EC200A-CNHA、BETA0002 包内的 BETA0905。`ec200a_hal::net::cellular::Modem` 提供以下五项查询。它们没有 SIM 编号参数，`Modem::new(1)` 选择的数据呼叫槽不会切换被查询的卡。
+本页补充 [驻网与拨号](net_abi.md) 和 [OSLO 能力基线](../abi/oslo_capabilities.md)。范围为 EC200A-CNHA、BETA0002 包内的 BETA0905。`ec200a_hal::net::cellular::Modem` 提供第 1 节中的五项基础查询。它们没有 SIM 编号参数，`Modem::new(1)` 选择的数据呼叫槽不会切换被查询的卡。
 
 [核] 用 [ida_eval.py](../../tools/ida/ida_eval.py) 查询与归档内容相同的原版 APP 和 OSLO p4 数据库副本，结合 [ql_symbols.csv](../abi/ql_symbols.csv)、[导出表](../abi/oslo_exports.csv) 及 p2、p4、p5 原始字节复核。下表均用偶地址，传给 CPU 的导出函数指针另带 Thumb 位。静态分析能确定布局与控制流，实际读数精度、缓存更新间隔和硬件状态还需实测。
 
@@ -54,10 +54,30 @@
 
 ## 4. 运营商、小区和网络时间
 
-[核] [HAL 实现](../../crates/ec200a-hal/src/net/cellular/diagnostics.rs) 对应 [片内 ABI 第 4 节](../abi/qpy_onchip_abi.md#4-蜂窝查询校时与事件)。三项使用当前活动的调制解调器，底层无 PDP 或 SIM 参数。`net_bg` 串行处理，QCELL、NITZ 与 USBNET 新接口还共享非等待式原子占用标记。并发进入返回 `WouldBlock`，不跨阻塞 FFI 关 IRQ。
+[核] [HAL 实现](../../crates/ec200a-hal/src/net/cellular/diagnostics.rs) 对应 [片内 ABI 第 4 节](../abi/qpy_onchip_abi.md#4-蜂窝查询校时与事件)。三项使用当前活动的调制解调器，底层无 PDP 或 SIM 参数。`net_bg` 串行处理，QCELL、NITZ、默认 APN 读取与 USBNET 还共享非等待式原子占用标记。并发进入返回 `WouldBlock`，不跨阻塞 FFI 关 IRQ。
 
 | 命令 | 接口和输出 | 现场核对 |
 |---|---|---|
-| `CELL` | `operator_name()` 保留 74 B 的四个字段。`cell_info()` 使用 1024 B 原始布局，每制式最多 10 条，超限拒绝。LTE 按 flag=0 取服务小区 | 运营商缓存可能暂空。核对 ECI、TAC、PCI、EARFCN 和强度原值。`neighbors=` 后的数为邻区总数，随后显示能放入一行的 PCI/强度对。不推算 RSRQ |
+| `CELL` | `operator_name()` 保留 74 B 的四个字段。`cell_info()` 使用 1024 B 原始布局，每制式最多 10 条，超限拒绝。`LTE=` 为原始条数，展示首个 flag=0 服务项 | 运营商缓存可能暂空。核对 ECI、TAC、PCI、EARFCN 和强度原值。`neighbors=` 为去重后的已知邻区数，随后显示能放入一行的 PCI/强度对。不推算 RSRQ |
 | `NITZ` | `nitz_time()` 返回 40 B 的原始文本、时间字与闰秒字段，并独立读取 RTC 和星期 | 两项独立报错。已有 RTC 自动校时实机记录，仍需区分暂空、旧缓存与时区差异。命令不改开关也不写 RTC |
 | `PWR` | `Pm::new(p.pm)` 提供 `get_vbatt()`（mV）、`power_on_reason()`、`power_down_reason()` | 对照 [电源原因表](../abi/qpy_onchip_abi.md#51-电源状态和动作)。本轮只查询，不切电、不注册 PowerKey 回调 |
+
+### LTE 服务项与邻区的计数口径
+
+[核] #189 在 1024 B 对象的 `+0x2B8/+0x2BC/+0x2C0` 写 LTE 存在标志、条数和记录，每条 32 B。现有两份 [BETA0905 快照](../hal/roadmap_and_gaps.md#服务小区与邻区) 中分别有 6、3 条 flag 0，各份仅一个身份。按下表均得到一个服务项、零个已知邻区。原始条数减一会把重复的服务记录误报成邻区。
+
+| `CellInfo` 只读接口 | [核] HAL 语义 |
+|---|---|
+| `lte()` | 存在时按底座顺序保留所有原始项，包括重复、哨兵和未知 flag。任一制式 count 超过 10 时整次 `cell_info()` 拒绝返回 |
+| `serving_lte()`、`serving_cells_lte()` | 前者返回首条 flag 0，后者遍历去重后的全部 flag 0 身份。没有服务项时分别为空值、空迭代器 |
+| `neighbors_lte()` | 只选 flag 1、2、3，排除与任一服务项同身份的记录，即使服务项排在后面。未知 flag 只能从原始切片观察 |
+
+[核] 两个视图按 `(ECI, MCC, MNC, TAC, PCI, EARFCN)` 六字段逐字相等判重，每组取底座首条，强度变化不产生新身份。只借用原对象，最多扫描十条，不另建表。`net_demo CELL` 的 PCI/强度摘要按剩余行宽截取，不影响计数。
+
+[推] 位置字段和网络身份分享前需脱敏。MNC 前导零以 `operator_name()` 的文本为准。[未] 同一组哨兵值可能对应不同的物理小区，视图只表示可观察到的身份。非零 flag 在实网的覆盖、测量时间和缓存新鲜度仍待验证。
+
+## 5. 默认 APN 读取与持久写边界
+
+[核] #201 在 `0x06AB39BA` 按 `strlen` 复制字段 1，不收容量，不带终止符。`Modem::read_apn(0 或 1, buf)` 内部使用 100 B 清零暂存，`read_default_apn` 选择 0。成功拷贝至多 `APN_CAPACITY`（99 B）并清零剩余空间。短缓冲返回 `Error::BufferTooSmall`，不修改目标。只消费返回的有效前缀。`Ok(0)` 表示成功读到空字段。查询或解码失败时 `net_demo` 不启动新拨号。
+
+[核] #200 会请求持久更新 `0x2D10`，不提供普通写入口。#123、#124 涉及连接状态和配置副作用，见[网络 ABI](net_abi.md#13-apn-从哪来)与[底座控制路径](../hal/roadmap_and_gaps.md#cellular)。

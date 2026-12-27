@@ -269,7 +269,7 @@ APP 中未使用。
 | `lwip_shutdown` | `0x065FE622` | `int lwip_shutdown(int s, int how)` | **[核]** #239，`how=1` 只关写。0 成功，负值读 errno，非 TCP/未连接还可能直接返回 95/107，见 §4.5 |
 | `lwip_getsockname` | `0x065FE984` | `int lwip_getsockname(int s, struct sockaddr *addr, u32 *len)` | **[核]** #242，取本地端点。IPv4 传容量 16，0 成功，负值读 errno。见 §4.5 |
 | `lwip_select` | `0x065FDF5C` | `int lwip_select(int maxfdp1, fd_set *readset, fd_set *writeset, fd_set *exceptset, struct timeval *timeout)` | 返回就绪位数 / 0 超时 / -1 错误（errno 9）；`fd_set`=32 B 位图（**位下标=fd**）、`timeval`={u32 sec,u32 usec}；`maxfdp1`=循环上界（传 `fd+1`）；写就绪=`sendevent!=0`、读就绪=`lastdata!=0\|\|rcvevent>0`、异常=`errevent!=0`；详见 §3.5 **[核]** |
-| `lwip_ioctl` | `0x065FF7E2` | `int lwip_ioctl(int s, u32 cmd, void *argp)` | `cmd==0x8004667E`（FIONBIO）：`*(int*)argp!=0`→置 `conn+50` bit1（非阻塞），否则清；返回 0。`cmd==0x4004667F`（**FIONREAD**）：写 `*(u32*)argp`=可读字节数，返回 0。其它 cmd→`-1`+errno `38`；`argp==NULL` 或无效 fd→`-1`（22/9）**[核]** |
+| `lwip_ioctl` | `0x065FF7E2` | `int lwip_ioctl(int s, u32 cmd, void *argp)` | `cmd==0x8004667E`（FIONBIO）：`*(int*)argp!=0`→置 `conn+50` bit1（非阻塞），否则清；返回 0。`cmd==0x4004667F`（**FIONREAD**）：输出使用清零的 u32，UDP 按首包总长解释，见第 4.3 节。返回 0。其它 cmd→`-1`+errno `38`；`argp==NULL` 或无效 fd→`-1`（22/9）**[核]** |
 | `lwip_fcntl` | `0x06600892` | `int lwip_fcntl(int s, int cmd, int arg)` | `cmd=3`(F_GETFL) 返回 `(conn+50)>>1 & 1`（0/1）；`cmd=4`(F_SETFL) 仅接受 `arg∈{0,1}`：1=置非阻塞（`conn+50` 的 bit1=0x2）、0=清，返回 0；`arg>>1!=0`→-1；其它 cmd→-1；无效 fd→-1。**`O_NONBLOCK=1`**；fcntl 不写 errno（反汇编 `0x6600914..0x66009AC` **[核]**）；详见 §3.5 |
 | `lwip_setsockopt` | `0x06600344` | `int lwip_setsockopt(int s, int level, int optname, const void *optval, socklen_t optlen)` | `level=0xFFF`(SOL_SOCKET)：`SO_REUSEADDR=4`(len 4)、`SO_KEEPALIVE=8`(len 4)、`SO_SNDTIMEO=0x1005`/`SO_RCVTIMEO=0x1006`(len 4 或 8，`timeval`)、`0x1007` 等；`level=6`(IPPROTO_TCP)：`TCP_KEEPIDLE/INTVL/CNT=3/4/5`(len 4)。APP 实测：`setsockopt(fd,0xFFF,4,&int,4)`、`(fd,0xFFF,8,&1,4)`、`(fd,0xFFF,0x1005/0x1006,&{0,100000},8)`、`(fd,6,3/4/5,&int,4)` **[核]** |
 | `lwip_getsockopt` | `0x065FF2E6` | `int lwip_getsockopt(int s, int level, int optname, void *optval, socklen_t *optlen)` | `level=0xFFF` 接受 optname `2(SO_ACCEPTCONN),4,8,0x20,0x100,0x200,0x400,0x800,0x1000,0x1002,0x1007,0x1008,0x100E,0x2000`（均要求 `*optlen>=4`）、`0x80`（len≥8）、`0x1005/0x1006`（len 4 或 8）、`0x100A`（len≥4）；`level=6` 走 TCP 选项；`level=41` 走 IPv6。APP 只用 `(fd,0xFFF,2)`（SO_ACCEPTCONN）和 `(fd,6,11)` **[核]**。`SO_ERROR=0x1007` 取值和清除见 §4.2 **[核]** |
@@ -467,7 +467,7 @@ a4[1]=tv_usec`，`0x65FDF5C` 反编译 `v8=a4[1]; v7=*a4`）。**[核]**
 **`lwip_ioctl`（`0x065FF7E2`，`[核]`）**：
 * `cmd==0x8004667E`（**FIONBIO**）：`argp` 为 `int*`；`*argp != 0` → 置 `sock+50` bit1（非阻塞），否则清；
   返回 0。APP 连接前 `int one=1; lwip_ioctl(fd, 0x8004667E, &one)`，连接后 `int zero=0; ... &zero`。
-* `FIONREAD=0x4004667F` 见 第 4.3 节。其它 cmd → −1，errno 38。
+* `FIONREAD=0x4004667F` 见第 4.3 节。其它 cmd → −1，errno 38。
 * 与 `fcntl(F_SETFL,1)` 写同一内部位；两者等效。
 
 **常量汇总**：
@@ -642,6 +642,23 @@ lwip_close(fd);
 
 [推] 初始载荷取 1,200 B，接收切片可由调用方长期持有。协议上限不保证网络可达。[未] 实网 MTU、分片重组、满载清理耗时和多来源空包链路需单独上板。主机模型覆盖连续两包、恰满、空包、超长、清理异常和异步取消恢复。
 
+[推] 下面的示例在任务启动时已完成 `net::init()` 和绑定。缓冲由调用方提供。返回 `None` 只表示这一包已丢弃，空包仍返回 `Some`。其他错误交给上层按超时、失步等情况处理。
+
+```rust
+use core::net::SocketAddrV4;
+use ec200a_hal::net::{Error, sync::UdpSocket};
+
+fn receive<'a>(udp: &mut UdpSocket, buf: &'a mut [u8])
+    -> Result<Option<(SocketAddrV4, &'a [u8])>, Error>
+{
+    match udp.recv_from(buf) {
+        Ok((n, src)) => Ok(Some((src, &buf[..n]))),
+        Err(Error::DatagramTooLarge(_)) => Ok(None),
+        Err(e) => Err(e),
+    }
+}
+```
+
 ### 4.4 DNS 与 netif
 
 * 解析：`lwip_getaddrinfo` / `lwip_getaddrinfo_with_pcid`（§2.3/§3.4）。lwIP DNS 服务器来自 PDP 配置
@@ -789,7 +806,7 @@ lwip_close(fd);
    `sendevent` 由谁清零；事件回调对 6/7/8 的处理（`errevent=1`、`sock+16`=103/104/107）已核，触发路径未追。**[未]**
 8. [未] 运营商名称字段的实际字符集，以及多来源事件通知的并发顺序。
 9. `mbedtls_net_connect` 内部流程及其与默认网卡的关系。**[未]**
-10. [未] #200 写请求的介质提交时刻及同值抑制，#123 改写 profile 的冷启动保持性。查询字段与写请求见 第 1.3 节。
+10. [未] #200 写请求的介质提交时刻及同值抑制，#123 改写 profile 的冷启动保持性。查询字段与写请求见第 1.3 节。
 11. `lwip_getTcpState` 的 5..10 状态名按 lwIP 标准（`4`=ESTABLISHED、`2`=SYN_SENT、`0`=CLOSED 已核）。**[推]**
 
 ### 5.5 缓冲/所有权

@@ -8,7 +8,7 @@
 
 | feature | 可用模块 | 从 `ec200a_hal` 导入的 Trait crate |
 |---|---|---|
-| 默认 | `os`、`port3` 的启动接口、`download` | 无 |
+| 默认 | `os`、只读 `sys`、`port3` 的启动接口、`download` | 无 |
 | `periph` | `Peripherals`、GPIO、Delay、SPI、I²C、UART、`Port3`、ADC、RTC、WDT、PM、FS、NV | `embedded_hal` 1.0.0、`embedded_io` 0.7.1 |
 | `pwm` | 自动启用 `periph`，开放 PWM0 和 PWM1，独占引脚并共享时钟门控 | 不新增依赖 |
 | `net` | 蜂窝、事件、短信、网络管理、同步 TCP/UDP 和 DNS | `embedded_io` 0.7.1，保留 `net::embedded_io` |
@@ -149,6 +149,22 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 }
 ```
 
+### APN、LTE 和 UDP 数据报
+
+[核] `net` 下的 `Modem::read_default_apn` 使用 100 B 清零暂存。调用方可用 `[0; APN_CAPACITY]` 接收最多 99 B 内容，成功返回长度并清零余部。短缓冲返回 `BufferTooSmall`，错误不修改目标。#200 会请求持久写 NVRAM，HAL 不提供普通写入口。`CellInfo::serving_cells_lte()` 和 `neighbors_lte()` 借用 1024 B 快照，按六字段身份去重并优先保留服务项。`lte()` 保留全部原始记录和未知 flag。见[蜂窝诊断](../net/cellular_abi.md)。
+
+[核] `UdpSocket` 与 `AsyncUdpSocket` 共用[整包收发](../net/net_abi.md#43-udp-收发)。发送上限 65,507 B，建议先按 1,200 B 做应用预算。只在接收成功后使用 `buf[..n]`，`n=0` 是一份真实空包。`DatagramTooLarge(n)` 在接收时表示已分块丢弃整个 n 字节包，可以继续接收。出现 `DatagramDesync` 应关闭并重新绑定，避免把残包当新包。接收使用独占句柄，不要混用裸 fd。异步就绪等待可取消，实际消费和清理之间没有挂起点。超长包仅在清理函数中使用 128 B 暂存，正常路径直接写用户切片。
+
+### 只读系统诊断
+
+[核] [`ec200a_hal::sys`](../../crates/ec200a-hal/src/sys.rs) 无需 feature、外设令牌或网络初始化。在 OS 交接后、IRQ 开启的任务上下文调用。没有复位、关机或写 NV 的入口。
+
+| 接口 | [核] 返回值和限制 |
+|---|---|
+| `power_on_reason()`、`power_down_reason()` | `PowerOnReason`、`PowerDownReason` 分开解释 [#93 和 #94](roadmap_and_gaps.md#sys)。0 为 `Unknown(0)`，超出 1…6 的原值也保留。`raw()` 供 `periph_demo STATUS` 和既有 `Pm` 的 i32 接口使用 |
+| `heap_free()` | #23 的 OSLO 共享池估算剩余字节数。0 也可能代表池不可用。无法推断最大连续块、任务栈或 Rust APP 余量。`net::tls::oslo_free_heap()` 兼容转调 |
+| `firmware_version()`、`model()`、`serial_number()` | #135…137 返回 `Result<DeviceText, sys::Error>`。内部预清零 64 B，仅 `as_bytes()` 暴露有效前缀。底座失败保留 `Os(rc)`，成功但空或无尾零则拒绝。SN 属敏感标识，按需查询，类型不派生 `Debug` 或 `Display`。#140 硬件版本是空桩，不提供接口 |
+
 ## 文件、配置与其他边界
 
 | 入口 | 返回值与注意事项 |
@@ -224,19 +240,21 @@ cargo doc -p ec200a-hal --all-features --no-deps --offline --locked
 python -B tools/test_hal.py
 ```
 
-[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/hal_contracts.rs)，再要求 15 个反例分别触发指定的错误。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。主机用[外设模拟](../../tools/hal_host.rs) 执行 26 个测试，覆盖四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [TCP 与代理模拟](../../tools/proxy_host.rs)，覆盖两版同步和异步字节流以及 11 轮代理场景。
+[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/hal_contracts.rs)，再要求 17 个反例分别触发指定的错误。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。另用编译反例拒绝 #140 硬件版本查询和 SN 直接 Debug 输出。主机用[外设模拟](../../tools/hal_host.rs) 执行 30 个测试，覆盖 APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
 
 [核] 本机 Rust 1.97.1，按 feature 依赖闭包去重后的 **300 组配置** 均通过 HAL Clippy 与 Rustdoc 的 `-D warnings`。组合是 5 种外设状态（关、periph、eh02、pwm、eh02+pwm）× 3 种网络状态（关、net、tls）× 2 种 embassy × 2 种 eio06 × 5 种随机数状态（关、rng、两个旧版本各自单开、两者同时开）。全开配置另通过 ARM release 构建。整个工作区常规 Clippy 仍报告运行时、应用和主机链接器的既有警告。
 
-[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。以 `16c8915` 为基线，`b8a3e58` 仅 `periph_demo` 增加双窗口诊断，其他四个 `app.bin` 的 SHA-256 均未变化。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。
+[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。以 `488a4bb` 为基线，P0 的 APN 与 UDP 改动使 `net_demo` 增加 15 B，P1 引入去重视图和只读诊断后又增加 255 B。其余四个 `app.bin` 的 SHA-256 均未变化。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。
 
-| 应用 | `16c8915` (B) | `b8a3e58` (B) | 增量 (B) | 镜像检查通过数 |
+| 应用 | `488a4bb` (B) | P0 + P1 (B) | 增量 (B) | 镜像检查通过数 |
 |---|---:|---:|---:|---:|
 | bringup | 1,507 | 1,507 | 0 | 33 |
 | embassy_demo | 6,847 | 6,847 | 0 | 42 |
 | os_demo | 3,830 | 3,830 | 0 | 36 |
-| net_demo | 54,267 | 54,267 | 0 | 45 |
-| periph_demo | 29,183 | 29,773 | +590 | 41 |
+| net_demo | 54,267 | 54,537 | +270 | 45 |
+| periph_demo | 29,773 | 29,773 | 0 | 41 |
+
+[核] 五应用不会保留所有可选导出。另用 Rust 1.97.1 的 `armv7r-none-eabi` 全 feature release 库，以 `opt-level=z`、fat LTO、单 codegen unit 生成可重定位目标文件，引用三个标识查询和初始化后的同步 UDP 接收。反汇编确认三个 Thumb 跳板分别跳往 `0x06AC9EEB`、`0x06AC9F0D` 和 `0x06AC9F35`。该探针中 `discard` 压栈 8 个寄存器并另留 136 B，共 168 B，含 128 B 清理暂存。[未] 这是该函数自身栈帧，任务栈峰值还取决于调用链、OSLO 和优化配置。
 
 [核] [镜像检查](../../tools/check_image.py) 的 P8 从启动、心跳、同伴任务及命令接收路径检查直接调用和尾跳，分别跟踪显式投票、PWM、WDT 入口及取消清理，拒绝链接 RTC 写入入口。P13 核对 ADC 时钟调用顺序、日历和 #111、两次任务登记及命令标志。串口命令的实际分行和确认有效期由主机测试校验，静态调用图不能覆盖任意间接调用。
 
