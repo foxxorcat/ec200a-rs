@@ -1,4 +1,4 @@
-//! Windows inventory checks. No device or process enumeration on offline paths.
+//! Windows inventory checks. Dry runs skip device and process enumeration.
 use anyhow::{Context, Result, ensure};
 use serialport::{COMPort, SerialPort};
 use std::{
@@ -12,7 +12,9 @@ use std::{
 };
 use windows_sys::Win32::{
     Devices::DeviceAndDriverInstallation::*,
-    Foundation::{ERROR_INVALID_DATA, ERROR_NO_MORE_ITEMS, INVALID_HANDLE_VALUE},
+    Foundation::{
+        ERROR_INVALID_DATA, ERROR_NO_MORE_FILES, ERROR_NO_MORE_ITEMS, INVALID_HANDLE_VALUE,
+    },
     System::Diagnostics::ToolHelp::*,
 };
 
@@ -39,9 +41,9 @@ fn ok(rc: i32) -> io::Result<()> {
         Ok(())
     }
 }
-fn end_of_list() -> io::Result<()> {
-    let e = io::Error::last_os_error();
-    if e.raw_os_error() == Some(ERROR_NO_MORE_ITEMS as i32) {
+// Only the documented terminator for the API that just returned FALSE is benign.
+fn end_of_list(e: io::Error, expected: u32) -> io::Result<()> {
+    if e.raw_os_error() == Some(expected as i32) {
         Ok(())
     } else {
         Err(e)
@@ -71,7 +73,8 @@ pub fn devices() -> Result<Vec<Device>> {
     unsafe {
         let raw = SetupDiGetClassDevsW(null(), null(), 0, DIGCF_PRESENT | DIGCF_ALLCLASSES);
         if raw == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error().into());
+            return Err(io::Error::last_os_error())
+                .context("SetupDiGetClassDevsW (present devices)");
         }
         let list = List(raw);
         let mut result = Vec::new();
@@ -79,7 +82,8 @@ pub fn devices() -> Result<Vec<Device>> {
             let mut info: SP_DEVINFO_DATA = std::mem::zeroed();
             info.cbSize = size_of::<SP_DEVINFO_DATA>() as u32;
             if SetupDiEnumDeviceInfo(list.0, i, &mut info) == 0 {
-                end_of_list()?;
+                end_of_list(io::Error::last_os_error(), ERROR_NO_MORE_ITEMS)
+                    .with_context(|| format!("SetupDiEnumDeviceInfo at index {i}"))?;
                 break;
             }
             let mut buf = [0u16; 2048];
@@ -90,7 +94,8 @@ pub fn devices() -> Result<Vec<Device>> {
                 buf.as_mut_ptr(),
                 buf.len() as u32,
                 &mut need,
-            ))?;
+            ))
+            .with_context(|| format!("SetupDiGetDeviceInstanceIdW at index {i}"))?;
             let id = from_wide(&buf).to_ascii_uppercase();
             let mut name = String::new();
             for prop in [SPDRP_FRIENDLYNAME, SPDRP_DEVICEDESC] {
@@ -107,13 +112,18 @@ pub fn devices() -> Result<Vec<Device>> {
                     &mut need,
                 ) != 0
                 {
-                    ensure!(kind == 1, "invalid device property");
+                    ensure!(
+                        kind == 1,
+                        "invalid type {kind} for device property {prop} at index {i}"
+                    );
                     name = from_wide(&buf);
                     break;
                 }
                 let e = io::Error::last_os_error();
                 if e.raw_os_error() != Some(ERROR_INVALID_DATA as i32) {
-                    return Err(e.into());
+                    return Err(e).with_context(|| {
+                        format!("SetupDiGetDeviceRegistryPropertyW property {prop} at index {i}")
+                    });
                 }
             }
             result.push(Device { id, name });
@@ -122,30 +132,41 @@ pub fn devices() -> Result<Vec<Device>> {
     }
 }
 
-pub fn check_download_tools() -> Result<()> {
+fn for_each_process(mut visit: impl FnMut(&PROCESSENTRY32W) -> Result<()>) -> Result<()> {
     // SAFETY: snapshot is a CloseHandle-owned kernel object. POD struct uses SDK layout.
     unsafe {
         let h = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if h == INVALID_HANDLE_VALUE {
-            return Err(io::Error::last_os_error().into());
+            return Err(io::Error::last_os_error()).context("CreateToolhelp32Snapshot (processes)");
         }
         let _owner = OwnedHandle::from_raw_handle(h as _);
         let mut p: PROCESSENTRY32W = std::mem::zeroed();
         p.dwSize = size_of::<PROCESSENTRY32W>() as u32;
-        ok(Process32FirstW(h, &mut p))?;
+        if Process32FirstW(h, &mut p) == 0 {
+            return end_of_list(io::Error::last_os_error(), ERROR_NO_MORE_FILES)
+                .context("Process32FirstW");
+        }
         loop {
-            let exe = from_wide(&p.szExeFile).to_ascii_lowercase();
-            ensure!(
-                !matches!(&*exe, "swdconsole.exe" | "qflash.exe" | "qpycom.exe"),
-                "close {exe} before downloading"
-            );
+            visit(&p)?;
             if Process32NextW(h, &mut p) == 0 {
-                end_of_list()?;
+                end_of_list(io::Error::last_os_error(), ERROR_NO_MORE_FILES)
+                    .context("Process32NextW")?;
                 break;
             }
         }
     }
     Ok(())
+}
+
+pub fn check_download_tools() -> Result<()> {
+    for_each_process(|p| {
+        let exe = from_wide(&p.szExeFile).to_ascii_lowercase();
+        ensure!(
+            !matches!(&*exe, "swdconsole.exe" | "qflash.exe" | "qpycom.exe"),
+            "close {exe} before downloading"
+        );
+        Ok(())
+    })
 }
 
 pub fn parse_port(name: &str) -> Result<String> {
@@ -161,8 +182,10 @@ pub fn serial(port: &str, ms: u32, dump: bool) -> Result<COMPort> {
         .timeout(Duration::from_millis(ms.into()))
         .open_native()
         .with_context(|| format!("opening {port}"))?;
-    com.write_data_terminal_ready(dump)?;
-    com.write_request_to_send(dump)?;
+    com.write_data_terminal_ready(dump)
+        .with_context(|| format!("setting DTR={dump} on {port}"))?;
+    com.write_request_to_send(dump)
+        .with_context(|| format!("setting RTS={dump} on {port}"))?;
     Ok(com)
 }
 
@@ -171,5 +194,35 @@ pub fn read_serial(port: &mut impl io::Read, buf: &mut [u8]) -> io::Result<usize
     match port.read(buf) {
         Err(e) if e.kind() == io::ErrorKind::TimedOut => Ok(0),
         other => other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enumeration_terminators_are_api_specific() {
+        for (api, end) in [(ERROR_NO_MORE_FILES, 18), (ERROR_NO_MORE_ITEMS, 259)] {
+            for code in [18, 259, 5, 6] {
+                let result = end_of_list(io::Error::from_raw_os_error(code), api);
+                if code == end {
+                    result.unwrap();
+                } else {
+                    assert_eq!(result.unwrap_err().raw_os_error(), Some(code));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn toolhelp_walk_reaches_end_and_finds_current_process() -> Result<()> {
+        let mut found = false;
+        for_each_process(|p| {
+            found |= p.th32ProcessID == std::process::id();
+            Ok(())
+        })?;
+        assert!(found);
+        Ok(())
     }
 }

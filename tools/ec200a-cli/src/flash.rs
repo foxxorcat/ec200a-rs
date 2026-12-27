@@ -149,7 +149,8 @@ pub fn run(a: Options) -> Result<()> {
         a.repl_port.as_deref(),
     )?;
     cleanup(stage)?;
-    wait_repl(a.ping)
+    println!("Flash staging directory removed");
+    wait_repl(a.ping).context("checking REPL after download")
 }
 
 #[derive(Default)]
@@ -294,14 +295,21 @@ fn download(
     skip: bool,
     port: Option<&str>,
 ) -> Result<()> {
-    windows::check_download_tools()?;
-    let before = Inventory::from(windows::devices()?);
-    let target = before.target(skip, port)?;
+    windows::check_download_tools().context("checking for conflicting download tools")?;
+    println!("Download tool process check passed");
+    let before =
+        Inventory::from(windows::devices().context("enumerating USB devices before download")?);
+    let target = before
+        .target(skip, port)
+        .context("selecting a unique download target")?;
     println!("Single target: {target}");
     let mut serial = if skip {
         None
     } else {
-        Some(windows::serial(target, 1500, false)?)
+        Some(
+            windows::serial(target, 1500, false)
+                .context("opening REPL before SWDConsole launch")?,
+        )
     };
     let mut child = Command::new(exe)
         .creation_flags(0x08000000) // CREATE_NO_WINDOW, keep both redirected streams
@@ -312,7 +320,8 @@ fn download(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .with_context(|| format!("starting SWDConsole at {}", exe.display()))?;
     let start = Instant::now();
     let limit = Duration::from_secs(timeout.min(15).into());
     let (tx, rx) = mpsc::channel();
@@ -335,31 +344,43 @@ fn download(
                 if progress.line(&line, skip) {
                     let mut send = || -> Result<()> {
                         let mut file = serial.take().context("no REPL")?;
-                        let now = Inventory::from(windows::devices()?);
-                        now.target(false, Some(target))?;
+                        let now = Inventory::from(
+                            windows::devices().context("enumerating USB devices before BOOT")?,
+                        );
+                        now.target(false, Some(target))
+                            .context("rechecking the REPL target before BOOT")?;
                         ensure!(
                             now.parents == before.parents
-                                && child.try_wait()?.is_none()
+                                && child
+                                    .try_wait()
+                                    .context("checking SWDConsole before BOOT")?
+                                    .is_none()
                                 && start.elapsed() < limit,
                             "target changed or engine no longer ready"
                         );
-                        ensure!(file.write(b"BOOT\r\n")? == 6, "short BOOT write");
-                        file.flush()?;
+                        ensure!(
+                            file.write(b"BOOT\r\n").context("writing BOOT to REPL")? == 6,
+                            "short BOOT write"
+                        );
+                        file.flush().context("flushing BOOT to REPL")?;
                         Ok(())
                     };
                     if let Err(e) = send() {
-                        progress.fail(e.to_string())
+                        progress.fail(format!("{e:#}"))
                     } else {
                         let _ = writeln!(io::stdout(), "Sent one BOOT to {target}");
                     }
                 }
             }
-            Ok(Err(e)) => progress.fail(e.to_string()),
+            Ok(Err(e)) => progress.fail(format!("reading SWDConsole output: {e}")),
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
     }
-    let code = child.wait()?.code();
+    let code = child
+        .wait()
+        .context("waiting for SWDConsole to exit")?
+        .code();
     println!("SWDConsole exit={code:?}, completed={}", progress.completed);
     ensure!(
         progress.confirmed(skip, code),
@@ -375,7 +396,8 @@ fn wait_repl(ping: bool) -> Result<()> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(60) {
         thread::sleep(Duration::from_millis(750));
-        let inv = Inventory::from(windows::devices()?);
+        let inv =
+            Inventory::from(windows::devices().context("enumerating USB devices after download")?);
         ensure!(
             inv.parents.len() <= 1
                 && inv.ports.len() <= 1
@@ -388,14 +410,18 @@ fn wait_repl(ping: bool) -> Result<()> {
             if !ping {
                 return Ok(());
             }
-            let mut f = windows::serial(port, 100, false)?;
-            f.clear(ClearBuffer::Input)?;
-            ensure!(f.write(b"PING\r\n")? == 6, "short PING write");
+            let mut f = windows::serial(port, 100, false).context("opening REPL for PING")?;
+            f.clear(ClearBuffer::Input)
+                .context("clearing REPL input before PING")?;
+            ensure!(
+                f.write(b"PING\r\n").context("writing PING to REPL")? == 6,
+                "short PING write"
+            );
             let start = Instant::now();
             let mut reply = Vec::new();
             let mut buf = [0; 512];
             while start.elapsed() < Duration::from_secs(5) {
-                let n = windows::read_serial(&mut f, &mut buf)?;
+                let n = windows::read_serial(&mut f, &mut buf).context("reading PONG from REPL")?;
                 reply.extend_from_slice(&buf[..n]);
                 if reply
                     .split(|b| !b.is_ascii_alphanumeric() && *b != b'_')
