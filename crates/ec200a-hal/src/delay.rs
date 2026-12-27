@@ -40,3 +40,15 @@ impl embedded_hal::delay::DelayNs for Delay {
             .expect("Delay requires a running OSLO task");
     }
 }
+
+/// Cooperative delay for asynchronous transactions. Round positive requests
+/// up to whole 5 ms ticks, allowing one additional tick for phase.
+#[cfg(feature = "embassy")]
+impl embedded_hal_async::delay::DelayNs for Delay {
+    async fn delay_ns(&mut self, ns: u32) {
+        if ns != 0 {
+            let ticks = ns.div_ceil(5_000_000) + 1;
+            embassy_time::Timer::after_millis(u64::from(ticks) * 5).await;
+        }
+    }
+}

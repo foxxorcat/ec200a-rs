@@ -198,3 +198,7 @@ impl<'d> embedded_hal_async::spi::SpiBus<u8> for Spi<'d, Async> {
         Ok(())
     }
 }
+
+#[path = "spi/device.rs"]
+mod device;
+pub use device::{DeviceError, ExclusiveDevice};

@@ -26,6 +26,7 @@ mod peripherals;
 mod port3;
 #[path = "../crates/ec200a-hal/src/spi.rs"]
 mod spi;
+mod spi_device_host;
 #[path = "../crates/ec200a-hal/src/uart.rs"]
 mod uart;
 #[path = "../crates/ec200a-hal/src/worker.rs"]

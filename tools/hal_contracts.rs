@@ -68,6 +68,12 @@ pub fn contracts() {
     output::<Flex>();
     bus::<Spi<Blocking>, I2c0<Blocking>, Delay>();
     async_bus::<Spi<Async>, I2c0<Async>>();
+    fn device<B: hal::spi::SpiDevice<u8>, A: ah::spi::SpiDevice<u8>>() {}
+    use ec200a_hal::spi::ExclusiveDevice;
+    device::<
+        ExclusiveDevice<Spi<Blocking>, Output, Delay>,
+        ExclusiveDevice<Spi<Async>, Output, Delay>,
+    >();
     serial::<Uart<Blocking>, Uart<Blocking>>();
     serial::<ec200a_hal::uart::TimedUart, ec200a_hal::uart::TimedUart>();
     serial::<UartRx<Blocking>, UartTx<Blocking>>();
