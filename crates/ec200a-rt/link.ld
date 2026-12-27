@@ -1,7 +1,7 @@
 /* EC200A (ASR1803S, ARMv7-R / PMSAv7 MPU) application link script.
  *
  * Owned by `ec200a-rt`; the application binary crate passes it to the linker
- * from its `build.rs` (`cargo:rustc-link-arg=-T<crates/ec200a-rt/link.ld>`).
+ * as -Tec200a.ld via the search path exported by this crate.
  *
  * Image load base is fixed at 0x07330000 (original QuecPython APP RAM budget
  * region).  Loader hard limit is 0x0747FFFC, but the *safe* APP RAM limit is

@@ -15,10 +15,11 @@
    `tools/`（如 `pack_zip.py`、`verify_zip.py`、`check_image.py`、`lzma_alone.py`）；
    一次性试验放 `tools/scratch/`（已 gitignore），用完即弃。
 
-3. **构建产物只进 `dist/`。**
-   `cargo build` 产物在 `target/`（gitignore）；`build.ps1` 的 ELF 副本、`*.raw.bin`、`app.bin`、
+3. **构建产物放在专用输出目录。**
+   `cargo build` 产物在 `target/`（gitignore）。仓库示例由 `build.ps1` 把 ELF 副本、`*.raw.bin`、`app.bin`、
    `*_fbf.bin`、`*.zip`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`
-   全部只写 `dist/<App>/`。不要提交构建产物或把它们写到仓库外。
+   全部写入 `dist/<App>/`。外部独立项目在自身的 `dist/<binary>/` 或指定的独占输出目录构建。
+   不得清空外部路径。独立项目集成测试仅用仓库外自建的临时项目，退出时清理。不要提交构建产物。
    [vendor/README.md](vendor/README.md) 列出的两个原厂 ZIP 是只读构建输入，按原始字节入库。不得用生成的刷机包替换。
    厂商主机工具仅例外保留 `tools/swdconsole/SWDConsole.exe`（4.9.1.3，7,515,648 B，摘要见开发与调试工具链 §1.1）。
 
@@ -109,13 +110,13 @@ apps/periph_demo/           零分配强类型/异步外设验证（Peripherals:
                             环回各串 1 kΩ，GPIO28/PWM0(脚1)→GPIO29(脚2)、UART1 63/66、SPI0 38/39。
                             I2C 41/42 需外部 1.8 V 上拉
 tools/build.ps1             唯一构建入口（cargo → llvm-objcopy → LZMA → check → pack → verify；
-                            -App bringup|embassy_demo|os_demo|net_demo|periph_demo）
+                            -App bringup|embassy_demo|os_demo|net_demo|periph_demo，外部项目用 -ManifestPath 和可选 -OutDir）
 tools/lzma_alone.py         raw → LZMA-alone app.bin
 tools/test_hal.py           ARM Trait 约束与借用反例、主机外设测试、TCP 与代理模拟（含 test_proxy.py）
 tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI/防呆/heap/LZMA + 按 --app 专属断言）
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
-tools/ec200a-cli/           Windows 独立主机包，flash / monitor / ramdump / gdb，独立依赖和锁文件
+tools/ec200a-cli/           Windows 独立主机包，new / build / flash / monitor / ramdump / gdb，独立锁文件
 tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/tooling/dev_debug_toolchain.md
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       README.md 总索引，hal/ 接口与选脚、abi/ 底座与导出、net/ 网络、tooling/ 主机工具链
@@ -146,7 +147,9 @@ dist/<App>/                 构建产物（gitignore）
   依赖变动一起提交主机锁文件。`windows-sys` 仅用于设备、进程检查、监控 Ctrl+C 和 ConPTY 子进程，串口使用 `serialport`。
   在该目录中，若缺少缓存，先在联网环境执行 `cargo fetch --target host-tuple --locked`。从仓库根运行
   主机 Cargo 构建和测试时显式传 `--manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple`。
-  先准备五套 dist 和 GNU ARM GDB/readelf。在主机包目录运行 `cargo fmt --check`、
+  先按[独立项目指南](docs/tooling/quickstart.md)准备固件构建工具和离线缓存，再构建五套 dist，备好 GNU ARM GDB/readelf。
+  使用外部项目时由 `ec200a-rt` 导出 `ec200a.ld`，外部检查保留通用 ABI、IRQ1、软下载和零分配断言。不要并行重建 GDB 在用的 ELF。
+  在主机包目录运行 `cargo fmt --check`、
   `cargo clippy --all-targets --offline --locked -- -D warnings` 和 `cargo test --offline --locked`。
   私有样本测试加 `-- --include-ignored`，`EC200A_TEST_RAMDUMP` 和 `EC200A_TEST_ELF` 可指定配对样本和 ELF 的绝对路径。
   重建前将配对 ELF 另存至 `dist/` 其他子目录。历史样本默认先找 `dist/net_demo-4721b65/net_demo.elf`。

@@ -27,7 +27,7 @@
 //!   recorded — it must **never** reset the module).
 //!
 //! The link script `link.ld` (base `0x07330000`) is passed to the linker by the
-//! application's `build.rs`.
+//! application's `build.rs` as `-Tec200a.ld` via this crate's link search path.
 
 #![no_std]
 

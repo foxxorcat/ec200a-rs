@@ -155,10 +155,10 @@ fn member(zip: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
     Ok(data)
 }
 
-pub(super) fn stage(root: &Path, app: &str, out: &Path) -> Result<PathBuf> {
+pub(super) fn stage(root: &Path, dist: &Path, app: &str, out: &Path) -> Result<PathBuf> {
     ensure!(fs::read_dir(out)?.next().is_none(), "stage must be empty");
     let [package, fbf, app_bin] =
-        images(&root.join("dist").join(app), app).with_context(|| format!("dist/{app}"))?;
+        images(dist, app).with_context(|| format!("checking {}", dist.display()))?;
     let vendor = fs::read(root.join(format!("vendor/{TOP}.zip")))?;
     ensure!(sha256(&vendor) == REFERENCE, "wrong BETA0002 vendor ZIP");
     let excluded = format!("{TOP}/{TOP}.bin");

@@ -700,7 +700,12 @@ def generic_checks(img, ck, expect_bin):
     dmbs = [k for k, i in enumerate(ins) if i.mnem == 'dmb']
     isbs = [k for k, i in enumerate(ins) if i.mnem == 'isb']
     cache_calls = [k for (k, i, t) in calls if t == img.addr('cache_clean_invalidate')]
-    _wa_name = img.find_code('port3', 'write_all')
+    # Port3 also implements embedded_io::Write::write_all. Verify the
+    # actual direct callee of enter_download, never the first substring hit.
+    _wa_name = next((name for name, (addr, _, kind) in img.syms.items()
+                     if kind in 'tT' and addr in call_targets and 'port3' in name
+                     and 'write_all' in name and 'embedded_io' not in name), None)
+    wa_body = img.disasm(_wa_name) if _wa_name else []
     wa_addr = img.addr(_wa_name) if _wa_name else None
     wa_calls = [k for (k, i, t) in calls if wa_addr and t == wa_addr]
     reset_calls = [k for (k, i, t) in calls if t == reset_addr]
@@ -719,6 +724,22 @@ def generic_checks(img, ck, expect_bin):
     ck.check(order_ok, 'D2 顺序: store → dsb → dmb → cache_clean_invalidate → dsb → isb → write_all(prompt) → ql_power_reset → sleep 循环',
              'store@%s dsb@%s dmb@%s cache@%s wa@%s reset@%s sleep@%s' % (store_idx, dsbs, dmbs, cache_calls, wa_calls, reset_calls, sleep_calls))
     len_ok = any(i.mnem == 'mov' and i.op == 'r1, #0x21' for i in ins)
+    if prompt_addr is None and wa_calls:
+        # With one user of the raw writer, fat LTO specializes the slice.
+        # Require the exact prompt literal, pointer + offset, 33 - offset,
+        # port 3 and the actual UART stub, in that order in the callee.
+        for start, _, reg, _, ptr in img.ldr_literals(wa_body):
+            if not (BASE <= ptr < SAFE_RAM_LIMIT and img.bytes_at(ptr, len(PROMPT)) == PROMPT):
+                continue
+            for k, _, target in img.calls(wa_body):
+                if target != img.addr('ql_uart_write') or k < start + 4:
+                    continue
+                add, size, port = wa_body[k - 3:k]
+                offset = add.op.split(', ')[-1]
+                if (add.mnem == 'add' and add.op == f'r1, {reg}, {offset}'
+                        and size.mnem == 'rsb' and size.op == f'r2, {offset}, #0x21'
+                        and port.mnem == 'mov' and port.op == 'r0, #3'):
+                    prompt_addr, len_ok = ptr, True
     ck.check(prompt_addr is not None and len_ok,
              'D3 提示串 "DL magic set, reset to download\\r\\n" (33 B) @%s，长度 0x21' % (('%#x' % prompt_addr) if prompt_addr else '?'),
              'prompt=%s len_ok=%s' % (prompt_addr is not None, len_ok))
@@ -733,7 +754,7 @@ def generic_checks(img, ck, expect_bin):
     # bounds-check `index` for `&buf[written..]`); what matters is that the only
     # OSLO export it reaches is `ql_uart_write`.  `Image.disasm` handles inline
     # literal pools via skipdata, so the full body is covered.
-    ins = img.disasm(img.find_code('port3', 'write_all'))
+    ins = wa_body
     ffi_at = {img.syms[n][0]: n for n in FFI if n in img.syms}
     ct = sorted(set(ffi_at[t] for (_, _, t) in img.calls(ins) if t in ffi_at))
     ck.check(ct == ['ql_uart_write'], 'W1 write_all 只调用 ql_uart_write stub (%#x)' % img.addr('ql_uart_write'),
@@ -1251,6 +1272,18 @@ def checks_embassy_demo(img, ck):
 
 
 
+def check_no_alloc_or_idle(img, ck, label):
+    bad_syms = [n for n in img.syms if any(k in n for k in (
+        '__rust_alloc', '__rust_dealloc', '__rust_realloc', 'GlobalAlloc', 'LlffHeap',
+        'alloc3fmt', '5alloc', 'raw_vec', '__rdl_', 'handle_alloc_error'))]
+    wfe = 0
+    for _n, ins2 in img.text_disasm():
+        wfe += sum(1 for i in ins2 if i.mnem in ('wfe', 'wfi'))
+    ck.check(not bad_syms and wfe == 0,
+             label + ' 零分配：无 alloc/GlobalAlloc/LlffHeap 符号；全镜像无 WFE/WFI',
+             'alloc_syms=%s wfe=%d' % (bad_syms[:6], wfe))
+
+
 def checks_os_demo(img, ck):
     ck.emit('')
     ck.emit('--- O. os_demo: zero-alloc / Mutex+Queue contention / background ThreadX task / cross-thread block_on / stats shell ---')
@@ -1282,16 +1315,7 @@ def checks_os_demo(img, ck):
         ts = set(ct) | set(bt)
         return ts, [dest_name(t) for t in ct] + [dest_name(t) for t in bt]
 
-    # O1: zero-alloc + no bare WFE/WFI
-    bad_syms = [n for n in syms if any(k in n for k in (
-        '__rust_alloc', '__rust_dealloc', '__rust_realloc', 'GlobalAlloc', 'LlffHeap',
-        'alloc3fmt', '5alloc', 'raw_vec', '__rdl_', 'handle_alloc_error'))]
-    wfe = 0
-    for _n, ins2 in img.text_disasm():
-        wfe += sum(1 for i in ins2 if i.mnem in ('wfe', 'wfi'))
-    ck.check(not bad_syms and wfe == 0,
-             'O1 os_demo 零分配：无 alloc/GlobalAlloc/LlffHeap 符号；全镜像无 WFE/WFI',
-             'alloc_syms=%s wfe=%d' % (bad_syms[:6], wfe))
+    check_no_alloc_or_idle(img, ck, 'O1 os_demo')
 
     # O2 rust_main: uart gate/open + mutex/queue create + ThreadX bg task + embassy::run
     rm = img.disasm('rust_main')
@@ -2399,13 +2423,15 @@ def checks_net_demo(img, ck):
 
 def main():
     ap = argparse.ArgumentParser(description='Assembly / ABI / image checks for EC200A apps')
-    ap.add_argument('--app', default='bringup', choices=['bringup', 'embassy_demo', 'os_demo', 'net_demo', 'periph_demo'])
+    ap.add_argument('--app', default='bringup', choices=['bringup', 'embassy_demo', 'os_demo', 'net_demo', 'periph_demo', 'external'])
     ap.add_argument('--elf', default=None)
     ap.add_argument('--raw', default=None)
     ap.add_argument('--expect-bin', default=None, help='LZMA-alone app.bin to validate against --raw')
     ap.add_argument('--report', default=None)
     args = ap.parse_args()
 
+    if args.app == 'external' and not (args.elf and args.raw and args.expect_bin):
+        ap.error('external checks require --elf, --raw and --expect-bin')
     ck = Checker(args.report)
     nm = find_tool('EC200A_NM', ['arm-none-eabi-nm', 'llvm-nm'])
     if not nm:
@@ -2418,6 +2444,11 @@ def main():
         raise SystemExit('ERROR: raw image not found: %s' % raw_path)
     raw = raw_path.read_bytes()
     syms = load_symbols(nm, elf)
+    if args.app == 'external':
+        required = {'rust_main', 'enter_download', 'ql_power_reset', 'ql_uart_write'}
+        missing = sorted(required.difference(syms))
+        if missing:
+            ap.error('external firmware requires the SDK entry and soft download path, missing: ' + ', '.join(missing))
     img = Image(raw, syms)
 
     ck.emit('=' * 96)
@@ -2430,7 +2461,9 @@ def main():
 
     generic_checks(img, ck, args.expect_bin)
     check_irq_calls(img, ck)
-    if args.app == 'bringup':
+    if args.app == 'external':
+        check_no_alloc_or_idle(img, ck, 'SDK1 external')
+    elif args.app == 'bringup':
         checks_bringup(img, ck)
     elif args.app == 'embassy_demo':
         checks_embassy_demo(img, ck)

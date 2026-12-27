@@ -76,6 +76,7 @@ pub mod peripherals;
 #[cfg(feature = "periph")]
 pub mod pm;
 pub mod port3;
+pub mod prelude;
 #[cfg(feature = "pwm")]
 pub mod pwm;
 #[cfg(feature = "rng")]

@@ -21,6 +21,7 @@
 
 ## 主机工具链
 
+- [5 分钟新建独立项目](tooling/quickstart.md)从脚手架开始，完成离线构建、打包和刷机预检。
 - [下载、调试与故障回放](tooling/dev_debug_toolchain.md)涵盖全包擦写范围、CLI 验收、JTAG、原厂 Dump 和 GDB。
 - [原厂输入](../vendor/README.md)记录包的用途与摘要。[IDA 工具](../tools/ida/README.md)说明如何只读复核 ABI。
 

@@ -17,6 +17,14 @@ use ec200a_hal::{
     uart::{Uart, UartRx, UartTx},
 };
 
+pub fn prelude_contract() {
+    use ec200a_hal::prelude::*;
+    fn driver<S: SpiBus<u8>, I: I2c, P: StatefulOutputPin, D: DelayNs, R: Read + Write>() {}
+    driver::<Spi<Blocking>, I2c0<Blocking>, Output, Delay, Port3>();
+    let _ = Peripherals::take;
+    let _ = Task::sleep_ms;
+}
+
 pub fn contracts() {
     fn input<P: hal::digital::InputPin + d02::InputPin>() {}
     fn output<

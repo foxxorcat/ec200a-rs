@@ -1,0 +1,26 @@
+[package]
+name = "@NAME@"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+# Stay independent even when nested under another workspace.
+[workspace]
+resolver = "3"
+
+[[bin]]
+name = "@NAME@"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+ec200a-rt = { path = @RT@ }
+ec200a-hal = { path = @HAL@, features = ["periph"] }
+
+[profile.release]
+opt-level = "z"
+lto = true
+panic = "abort"
+codegen-units = 1
+debug = 2

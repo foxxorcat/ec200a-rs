@@ -4,7 +4,7 @@
 
 **适用底座为 BETA0002 发布包中的 BETA0905。** 地址、结构体和调用约定均按该版本核对。两份[原厂 ZIP 与 SHA-256](vendor/README.md) 已随仓库保存。BETA0001 只提供打包布局，禁止使用其中的 BETA0606 镜像。
 
-[首次构建](#首次构建) · [选择示例](#选择示例) · [主机工具](#主机工具) · [串口命令](#串口命令) · [开发与验证](#开发与验证) · [文档索引](#文档索引)
+[首次构建](#首次构建) · [5 分钟新建独立项目](docs/tooling/quickstart.md) · [选择示例](#选择示例) · [主机工具](#主机工具) · [串口命令](#串口命令) · [开发与验证](#开发与验证) · [文档索引](#文档索引)
 
 ## 首次构建
 
@@ -39,6 +39,8 @@ pwsh -NoProfile -File tools/build.ps1 -App bringup
 | `<App>.elf` | 保留调试符号，须与运行固件配对。**重新构建同名应用会清空该输出目录**，调试前请另存 ELF |
 | `<App>.raw.bin`、`app.bin`、`*_<App>_fbf.bin` | 平坦镜像、LZMA 压缩后的 APP、更新 APP 窗口及校验字段的 FBF |
 | `SHA256SUMS.txt` | raw、APP、ZIP、FBF 和回环包的摘要。ELF 需单独用 `Get-FileHash` 核对 |
+
+要在自己的仓库开发，按[5 分钟新建独立项目](docs/tooling/quickstart.md)用 `ec200a-cli new` 生成带独立锁文件的零分配工程。用 `ec200a-cli flash --project . --build --dry-run` 完成离线构建、打包和预检。SDK 提供链接脚本和原厂 ZIP。
 
 ## 选择示例
 
@@ -122,7 +124,7 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 | [ec200a-rt](crates/ec200a-rt/) | 启动、链接布局、版本检查、临界区和堆边界。`embassy` 提供 ThreadX 上的执行器与时间驱动，`crash` 启用轻量崩溃记录 |
 | [ec200a-hal](crates/ec200a-hal/) | 默认提供 port 3、下载和 OS 原语。`periph` 启用外设、文件和电源管理，`net` 启用蜂窝与 lwIP，`tls` 启用 TLS 客户端，叠加 `embassy` 可用异步接口 |
 
-[HAL 接口与迁移说明](docs/hal/hal_api.md) 列出各类型的 Trait、错误和生命周期。`periph` 可直接接入 `embedded-hal` 1.0 的 GPIO、`DelayNs`、`SpiBus<u8>` 和 7 位 `I2c` 驱动。UART、USB `Port3` 与 TCP 使用 `embedded-io` 0.7，叠加 `embassy` 可用异步接口。应用可直接导入 `ec200a_hal` 重导出的 Trait，示例见 [泛型驱动约束](tools/hal_contracts.rs)。
+[HAL 接口与迁移说明](docs/hal/hal_api.md) 列出各类型的 Trait、错误和生命周期。`periph` 可直接接入 `embedded-hal` 1.0 的 GPIO、`DelayNs`、`SpiBus<u8>` 和 7 位 `I2c` 驱动。UART、USB `Port3` 与 TCP 使用 `embedded-io` 0.7，叠加 `embassy` 可用异步接口。应用可用 [`ec200a_hal::prelude::*`](crates/ec200a-hal/src/prelude.rs) 导入常用类型和同步 Trait，示例见 [泛型驱动约束](tools/hal_contracts.rs)。
 
 - [电源与片上外设](docs/hal/hal_api.md#电源与片上外设)中，`periph` 提供只读 `PmSnapshot`、串行化 `SleepLockGuard`、双时基 ADC、32,768 Hz `rtc::Instant` 和 16 槽软件狗监督器。`pwm` 限脚 1 和 4，脚 6 留给网络灯。仅 `periph_demo` 启用此 feature，仅 `LOOP PWM` 驱动 PWM0。
 - [兼容旧版驱动](docs/hal/hal_api.md#同一实例接入两版驱动)时，`eh02` 增加 0.2 GPIO、延时和阻塞 SPI / I²C，`eio06` 给已启用的串口和 TCP 增加同步或异步 0.6 接口。新旧版本可使用同一实例。不提供 `nb` 串口读写或 SPI `FullDuplex`。
@@ -132,7 +134,7 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 
 三个底层 crate 均不依赖 Rust `alloc`，只有 `embassy_demo` 安装应用层分配器。OSLO 自行管理 lwIP 和 mbedTLS 的内存。APP 装载地址为 `0x07330000`，RAM 上限为 `0x07470000`。修改底层实现前阅读 [AGENTS.md](AGENTS.md)，特别注意 IRQ1 检查和临界区外唤醒规则。
 
-裸机目标没有 `libtest`。`tools/test_hal.py` 编译 ARM 多版本泛型约束和误用反例，并在主机运行 RNG、外设、TCP 和代理测试。固件还需检查五个应用的构建报告。主机 CLI 集成测试需要五套 `dist/` 产物以及 PATH 中的 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。常规测试不需要连接硬件。
+裸机目标没有 `libtest`。`tools/test_hal.py` 编译 ARM 多版本泛型约束和误用反例，并在主机运行 RNG、外设、TCP 和代理测试。固件还需检查五个应用的构建报告。主机 CLI 集成测试需要五套 `dist/` 产物以及 PATH 中的 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。常规测试不需要连接硬件。独立项目集成测试还需要首次构建所列工具，会在仓库外建临时工程并自动清理。构建示例与 GDB 回放请分开运行，避免同时改写已打开的 ELF。
 
 ```powershell
 cargo check --workspace --offline --locked

@@ -15,6 +15,7 @@ mod dump;
 mod flash;
 mod gdb;
 mod monitor;
+mod project;
 mod rsp;
 #[cfg(test)]
 mod tests;
@@ -24,6 +25,10 @@ mod ymodem;
 #[derive(Parser)]
 #[command(version, about = "EC200A BETA0905 Windows host tools")]
 enum Cli {
+    /// Create an independent no_std project with local SDK dependencies.
+    New(project::New),
+    /// Build, check, package and verify a firmware image without device access.
+    Build(project::Source),
     /// FULL vendor flash (boot, FS and calibration at risk). Use --dry-run for offline checks.
     Flash(flash::Options),
     /// Interactive serial terminal. Auto-select the unique 2C7C:6005 MI_20 REPL.
@@ -52,6 +57,11 @@ fn normalize(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
 }
 fn main() -> Result<()> {
     match Cli::parse_from(normalize(env::args_os().collect())) {
+        Cli::New(a) => project::new(a).context("new"),
+        Cli::Build(a) => {
+            let sdk = root()?;
+            a.resolve(&sdk)?.build(&sdk).context("build")
+        }
         Cli::Flash(a) => flash::run(a).context("flash"),
         Cli::Monitor(a) => monitor::run(a).context("monitor"),
         Cli::Ramdump(a) => ymodem::run(a).context("ramdump"),
@@ -62,7 +72,7 @@ fn sha256(data: &[u8]) -> String {
     hex(&Sha256::digest(data))
 }
 fn root() -> Result<PathBuf> {
-    for start in [env::current_dir()?, env::current_exe()?] {
+    for start in [env::current_exe()?, env::current_dir()?] {
         for p in start.ancestors() {
             if p.join("tools/ec200a-cli/Cargo.toml").is_file()
                 && p.join("tools/build.ps1").is_file()

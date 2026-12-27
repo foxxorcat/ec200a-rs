@@ -11,7 +11,6 @@ use anyhow::{Context, Result, bail, ensure};
 use serialport::{ClearBuffer, SerialPort};
 use std::{
     io::Write,
-    process::Command,
     thread,
     time::{Duration, Instant},
 };
@@ -45,8 +44,8 @@ fn stage_engine(blf: &Path, stage: &Path, engine: &Path, bundled: bool) -> Resul
 }
 #[derive(clap::Args)]
 pub struct Options {
-    #[arg(long, value_parser=["bringup", "embassy_demo", "os_demo", "net_demo", "periph_demo"])]
-    app: String,
+    #[command(flatten)]
+    source: crate::project::Source,
     /// Run tools/build.ps1 before checking the package.
     #[arg(long)]
     build: bool,
@@ -85,24 +84,22 @@ fn cleanup(stage: tempfile::TempDir) -> Result<()> {
 }
 
 pub fn run(a: Options) -> Result<()> {
-    let app = a.app.as_str();
+    let root = root()?;
+    let project = a.source.resolve(&root)?;
+    let app = project.name.as_str();
     let timeout = a.timeout;
     ensure!(
         !a.probe_console || timeout == 3,
         "--probe-console requires --timeout 3"
     );
-    ensure!(!a.ping || app != "bringup", "bringup does not support PING");
-    let root = root()?;
+    ensure!(
+        !a.ping || !project.builtin_bringup(),
+        "bringup does not support PING"
+    );
     if a.build {
-        ensure!(
-            Command::new("pwsh")
-                .current_dir(&root)
-                .args(["-NoProfile", "-File", "tools/build.ps1", "-App", app])
-                .status()?
-                .success(),
-            "build failed"
-        );
+        project.build(&root)?;
     }
+    project.check_output()?;
     let bundled = root.join("tools").join("swdconsole").join("SWDConsole.exe");
     let engine = if let Some(path) = &a.swd_console {
         std::path::absolute(path)?
@@ -142,7 +139,8 @@ pub fn run(a: Options) -> Result<()> {
             eprintln!("TEMP unavailable ({e}), staging in tools/scratch");
             scratch(&root, "fw-")
         })?;
-    let blf = plan::stage(&root, app, stage.path()).context("checking package and erase plan")?;
+    let blf = plan::stage(&root, &project.dist, app, stage.path())
+        .context("checking package and erase plan")?;
     let exe = stage_engine(&blf, stage.path(), &engine, builtin).context("preparing SWDConsole")?;
     println!(
         "Command: \"{}\" -f \"{}\" -n 1 -t {timeout}",
