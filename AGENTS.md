@@ -103,10 +103,10 @@ apps/net_demo/              零分配 4G/lwIP 验证（ec200a_hal::net）：SIM 
                             PROXY 仅在本板 USB IPv4 上接收指定 PC 的一次连接，目标由本地串口指定。
                             HTTPS 和 HTTPS_ASYNC 均校验证书，HTTPS_INSECURE 仅供手动诊断。启动不自动重拨、发送短信、改 NV 或 USB 共享状态
 apps/periph_demo/           零分配强类型/异步外设验证（Peripherals::take + reborrow；ec200a_hal 的
-                            periph feature），port 3 shell（PING/GPIO/UART1/SPI0/I2C[ addr]/ADC/RTC/WDT/
-                            FS/FS_KEEP/FS_READ/PM/BOOT/CRASH[ CLR|TEST]/DBG_MAIN）+ 3 s 心跳，上电只开 REPL，不驱动任何外部引脚，
-                            GPIO/EXTI、UART1、SPI0、I2C 用异步接口并套超时；FS/PM 同步服务；
-                            环回需 1 kΩ：GPIO28(脚1)→GPIO29(脚2)、UART1 63/66、SPI0 38/39；
+                            periph/embassy/rng/pwm/eio06），port 3 shell + 3 s 心跳。上电不接管外部脚，不写 PM、RTC、PWM。
+                            RTC 只读并记录 #111。LOOP GPIO/PWM/UART/SPI 及 PM VOTE 仅接收完整命令行。
+                            WDT 与监督复位每次启动二选一。WDT STALL 必须在 30 s 内另发确认行，复位试验最后做。
+                            环回各串 1 kΩ，GPIO28/PWM0(脚1)→GPIO29(脚2)、UART1 63/66、SPI0 38/39。
                             I2C 41/42 需外部 1.8 V 上拉
 tools/build.ps1             唯一构建入口（cargo → llvm-objcopy → LZMA → check → pack → verify；
                             -App bringup|embassy_demo|os_demo|net_demo|periph_demo）

@@ -594,13 +594,21 @@ Pin 42 (I2C_SDA) ──[4.7 kΩ]── VDD_EXT (Pin 7, 1.8 V)
 
 | 项目 | 输出/主 | 串联 | 输入/从 | 物理脚 | 底层端口 | 备注 |
 |---|---|---|---|---|---|---|
-| GPIO + ExtInt | GPIO28（脚1，chip117） | 1 kΩ | GPIO29（脚2，chip120） | 1 → 2 | `ql_gpio_init` 117/120 | ExtInt 用 GPIO29；1.8 V |
-| UART 环回 | UART1 TX（脚63） | 1 kΩ | UART1 RX（脚66） | 63 → 66 | `ql_uart` port1 | 115200 8N1 flow0；避开 UART0/UART2 |
-| SPI 环回 | SPI0 MOSI（脚38） | 1 kΩ | SPI0 MISO（脚39） | 38 → 39 | `ql_spi` port0 | CS 37、CLK 40；mode0；硬件 SSP |
+| GPIO / EXTI 与 PWM0 共用一根 | GPIO28 / PWM0（脚 1，chip117，WAKEUP_IN） | 1 kΩ | GPIO29 / EXTI（脚 2，chip120，AP_READY） | **1 → 2** | `gpio28` / `gpio29` | 先 `LOOP GPIO`，再 `LOOP PWM` |
+| UART1 | TX（脚 63，GPIO44，chip54，MAIN_DCD） | 1 kΩ | RX（脚 66，GPIO45，chip53，MAIN_DTR） | **63 → 66** | `ql_uart` port1 | `LOOP UART`，115200 8N1，无流控 |
+| SPI0 | MOSI/DOUT（脚 38，GPIO12，chip36） | 1 kΩ | MISO/DIN（脚 39，GPIO13，chip35） | **38 → 39** | `ql_spi` port0 | `LOOP SPI`，mode 0，812.5 kHz，CS 37、CLK 40 悬空 |
 | I2C | SCL 脚41 / SDA 脚42 | 4.7 kΩ×2 到 1.8 V | — | 41 / 42 | `ql_i2c` port0 | OD；必须外部上拉；勿 3.3 V |
 
-**建议自测顺序**：① GPIO 输出/读回/ExtInt（确认 1.8 V 电平与中断计数）→ ② UART1 环回 → ③ SPI0 环回 →
-④ I2C 上拉空闲电平/外接从机。每步先量电平（1.8 V 域）、确认无外部驱动、共地良好。
+**本轮只接前三行，共三根。** 断电接线，选模组侧 1.8 V 测试点，同一块板已共地。每根各串 1 kΩ 限流，电阻不能转换电平。表中数字是 EC200A-CNHA 模组脚号。`EC200UA_C4-P01` 的 40 针排针编号另计，`*_3V3` 在转换器另一侧，禁止直连到这些脚或接入 5 V。先排除电平转换器、DTR/DCD、GNSS、外接主机及 SPI 从机等其他驱动。无法核实测点或隔离板载输出时停在接线前。I²C 另测。
+
+**下一轮操作顺序 [未]**　保留 USB 连接并逐行发送，每行用 CR 或 LF 结束，等当前命令完成。先 `PING`、`STATUS`、`PM`、`RTC`。依表执行四条 `LOOP`，每条末尾必须有自己的 `PASS`。距上次 `RTC` 至少 10 秒再查 `RTC`。然后 `PM VOTE`、`PM`、`PING`，核对已恢复禁睡。最后才单独发 `WDT STALL`，确认愿意复位并看见提示后，在 30 秒内以 `WDT STALL CONFIRM` 作下一条命令。不要先发裸 `WDT`。复位后再查 `PING`、`STATUS`、`PM`。任一步出现拒绝、错误或超时，保存串口时间戳和心跳，停止后续有源测试。详见[时基、投票和复位判据](power_and_onchip_periph.md#73-单独安排的有副作用试验)。
+
+**[核] [环回代码](../../apps/periph_demo/src/loops.rs)的判据**
+
+- `LOOP GPIO` 对照两种驱动电平与输入。在稳定低电平上让 40 ms 上升沿等待超时，再翻转并确认计数不变。重新武装后先注册 waker，再用 `StatefulOutputPin::toggle` 分别触发上升和下降。每次限 300 ms，要求电平相符且计数恰增 1。结束释放两脚。
+- `LOOP PWM` 在 0% 和 100% 各检查 80 ms 内无边沿且两端电平符合预期。随后选 Slow、div 4、period 512、high 256，连续武装双边沿 1 s。停 PWM 并释放两脚后报告回调数和 #111 间隔。按名义约 16 Hz 取 28…36 沿作为粗筛。[未] HISR 可合并事件，该判据不测占空比精度或深睡唤醒。
+- `LOOP UART` 同步 0.7 和 0.6 各限 400 ms，异步两帧合计限 800 ms。每帧以 `write_all` 和 `read_exact` 对照不同的 8 字节内容。异步 `split` 后在最后一帧写完先释放 TX，用 RX 读完，最后重新打开并关闭。同步预算无法打断正在执行的 OSLO 调用。
+- `LOOP SPI` 同步和异步各测读写长度 8/8、3/8、8/3 及原位交换。只比较有定义的共同前缀。额外异步提交一帧，只轮询一次，保持 Pending 至 5 ms 超时，取消后 `flush().await`，核对接收哨兵不变并再次收发。若首轮已完成，明确报告未覆盖取消。异步总预算 1 s，超时后仍等待 worker 排空才交还令牌。[未] OSLO 无 `ql_spi_release`，无法承诺还原先前的 MFPR 或证明传输途中底层硬件已中止。
 
 ---
 
@@ -611,9 +619,9 @@ Pin 42 (I2C_SDA) ──[4.7 kΩ]── VDD_EXT (Pin 7, 1.8 V)
 | 命令 | 操作与观察 |
 |---|---|
 | `ADC`、`ADC 0`、`ADC 1` | 每路独立单次和后续 10 次统计。ADC0 脚 45、ADC1 脚 44，输入不超过 VBAT_BB。`ADC 2` 应仅打印用法 |
-| `RTC` | 只读日历及星期，间隔几秒再次查询，比较前次日期和经过的 5 ms tick。串口不接受校时 |
+| `RTC` | 只读日历及星期，再次查询显示前次日期、5 ms tick 差、#111 原始起止值与差值。串口不接受校时 |
 | `STATUS`、`PM`、`RNG` | 系统 tick、只读阻睡快照、固定种子软件序列。见[验收步骤](power_and_onchip_periph.md#7-现有-evb-验收) |
-| `WDT` | 配置 60 秒余量，立即 feed 并 stop，期间不等待定时器或 USB 输出。再次输入应提示 `once per boot`。持续观察心跳超过 60 秒，验证无误复位 |
+| `WDT` | 独立维护试验，需行尾。配置 60 秒余量，立即 feed 并 stop。与监督复位共享每次启动唯一一次有效初始化机会。再次输入应提示 `once per boot`。持续观察心跳超过 60 秒，验证无误复位 |
 
 ## 6. 未决项
 

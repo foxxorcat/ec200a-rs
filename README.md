@@ -103,10 +103,12 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 
 | 用途 | 命令 | 注意事项 |
 |---|---|---|
-| 只读状态 | `PING`、`STATUS`、`PM` | `STATUS` 打印系统 tick。`PM` 先核对 BETA0905 指纹，再显示总开关、节点数、USB busy、阻睡位、系统许可和浅睡/D2 返回计数。不会改变休眠策略 |
-| 电压 | `ADC`、`ADC 0`、`ADC 1` | 默认两路。每路单次及另 10 次的均值、最大耗时。ADC0 脚 45、ADC1 脚 44，输入 0…VBAT_BB。未供电时禁止外部输入 |
-| 日历与随机序列 | `RTC`、`RNG` | 首次 `RTC` 建基线，再次查询显示上次日历和间隔，拒绝设置时间。`RNG` 用固定种子输出四个 PCG32 样本，仅用于对照 |
-| 软件看门狗 | `WDT` | 显式初始化、喂狗并请求停止，每次上电限一次有效初始化。此命令有副作用，不属于只读验收 |
+| 只读状态 | `PING`、`STATUS`、`PM` | `STATUS` 显示系统 tick 及开关机原因码。`PM` 核对 BETA0905 指纹后显示总开关、节点数、USB busy、阻睡位、系统许可和浅睡/D2 返回计数 |
+| 电压 | `ADC`、`ADC 0`、`ADC 1` | 默认两路。每路单次及另 10 次的平均、最小和最大耗时。ADC0 脚 45、ADC1 脚 44，输入 0…VBAT_BB。未供电时禁止外部输入 |
+| 日历与随机序列 | `RTC`、`RNG` | 首次 `RTC` 建基线，至少 10 秒后再查，读取 #111 起止计数、差值和 5 ms 系统 tick 差。拒绝校时。`RNG` 用固定种子输出四个 PCG32 样本 |
+| 三线环回 | `LOOP GPIO`、`LOOP PWM`、`LOOP UART`、`LOOP SPI` | 断电按[模组侧接线表](docs/hal/pinout_periph.md#55-汇总接线表)各串 1 kΩ。前两项共用脚 1 → 2，另两项用 63 → 66、38 → 39。每条完整行执行一次 |
+| 睡眠投票 | `PM VOTE` | 保持 USB 连接。仅在 USB_BUSY 有效、禁睡且无票时测试，恢复禁睡后核对五帧快照 |
+| 软件看门狗 | `WDT` 或 `WDT STALL` | 二选一，每次启动限一次。前者立即喂并停。后者需收到提示后 30 秒内用下一行 `WDT STALL CONFIRM` 确认，**会故意停止喂狗并等待复位**。见[验收判据](docs/hal/power_and_onchip_periph.md#73-单独安排的有副作用试验) |
 | 外设 | `GPIO`、`UART1`、`SPI0`、`I2C [addr]` | 先核对 [1.8 V 引脚、回环接线和上拉](docs/hal/pinout_periph.md)。同步对照使用 `SPI0_BLK`、`I2C_BLK [addr]` |
 | 文件 | `FS`、`FS_KEEP`、`FS_READ` | `FS` 写入、替换并清理测试文件。用 `FS_KEEP` 留存，重启后用 `FS_READ` 核对 |
 | 崩溃记录 | `CRASH`、`CRASH CLR`、`CRASH TEST`、`DBG_MAIN` | 分别回放、清除、写测试记录和切换诊断输出。详见 [port 3 与黑匣子](docs/abi/usb_port3.md) |
@@ -121,7 +123,7 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 
 [HAL 接口与迁移说明](docs/hal/hal_api.md) 列出各类型的 Trait、错误和生命周期。`periph` 可直接接入 `embedded-hal` 1.0 的 GPIO、`DelayNs`、`SpiBus<u8>` 和 7 位 `I2c` 驱动。UART、USB `Port3` 与 TCP 使用 `embedded-io` 0.7，叠加 `embassy` 可用异步接口。应用可直接导入 `ec200a_hal` 重导出的 Trait，示例见 [泛型驱动约束](tools/hal_contracts.rs)。
 
-- [电源与片上外设](docs/hal/hal_api.md#电源与片上外设)中，`periph` 提供只读 `PmSnapshot`、串行化 `SleepLockGuard`、双时基 ADC 和 16 槽软件狗监督器。`pwm` 另行启用，限脚 1 和 4，脚 6 留给网络灯。五个示例均不主动配置 PWM。
+- [电源与片上外设](docs/hal/hal_api.md#电源与片上外设)中，`periph` 提供只读 `PmSnapshot`、串行化 `SleepLockGuard`、双时基 ADC、32,768 Hz `rtc::Instant` 和 16 槽软件狗监督器。`pwm` 限脚 1 和 4，脚 6 留给网络灯。仅 `periph_demo` 启用此 feature，仅 `LOOP PWM` 驱动 PWM0。
 - [兼容旧版驱动](docs/hal/hal_api.md#同一实例接入两版驱动)时，`eh02` 增加 0.2 GPIO、延时和阻塞 SPI / I²C，`eio06` 给已启用的串口和 TCP 增加同步或异步 0.6 接口。新旧版本可使用同一实例。不提供 `nb` 串口读写或 SPI `FullDuplex`。
 - [`rng`](docs/hal/hal_api.md#rng-与熵源) 提供显式播种的 PCG32 和 `rand_core` 0.10。`rand-core-06` 和 `rand-core-09` 可同时启用。**仅用于退避、抖动和测试**。未证实硬件熵源，不实现 `CryptoRng`。
 
