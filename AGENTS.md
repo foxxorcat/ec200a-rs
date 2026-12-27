@@ -112,12 +112,7 @@ tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
 tools/ec200a-cli/           Windows 独立主机包，flash / ramdump / gdb，独立依赖和锁文件
-tools/flash.ps1             保留的全包下载对照入口，-DryRun 仅预检（flash_plan.py），测试用 test_flash.ps1
 tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/dev_debug_toolchain.md
-tools/crash_gdb.py          主机离线 CRASH / 原厂 Dump 回放（回环 TCP / stdio），--ramdump 配合 --elf 一键启动 ARM GDB
-tools/oslo_cfi.py           核对 APP ELF 与 BETA0905 七处机器码指纹，仅为匹配位置生成临时 DWARF 展开信息
-tools/ramdump.py            BETA0905 DDR、DTCM、EE 和 ThreadX 帧，test_ramdump.py 用真实 ARM GDB 验证
-tools/pull_ramdump.py       仅接收 2C7C:6000 原厂 USB Dump，test_pull_ramdump.py 只用内存模拟串口
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md /
                             cellular_abi.md / tls_abi.md / pinout_periph.md / oslo_capabilities.md /
@@ -147,14 +142,15 @@ dist/<App>/                 构建产物（gitignore）
 
 * **主机 CLI** 在 `tools/ec200a-cli/` 内使用独立的 `Cargo.toml`、`Cargo.lock` 和 `.cargo/config.toml`。
   保持根 `workspace.exclude`，固件依赖图和目标与主机工具隔离。主机通用能力使用成熟 crate，
-  依赖变动一起提交主机锁文件。只为设备实例和进程检查启用所需 `windows-sys` 功能，串口使用 `serialport`。
+  依赖变动一起提交主机锁文件。`windows-sys` 仅用于设备、进程检查和 ConPTY 子进程，串口使用 `serialport`。
   在该目录中，若缺少缓存，先在联网环境执行 `cargo fetch --target host-tuple --locked`。从仓库根运行
   主机 Cargo 构建和测试时显式传 `--manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple`。
   先准备五套 dist 和 GNU ARM GDB/readelf。在主机包目录运行 `cargo fmt --check`、
   `cargo clippy --all-targets --offline --locked -- -D warnings` 和 `cargo test --offline --locked`。
-  有配对的 20261227 样本时加 `-- --include-ignored`。主机测试只运行模拟串口、离线回放与
-  `flash --dry-run`，不枚举或打开设备。临时文件放独占目录，构建缓存 `tools/ec200a-cli/target/` 忽略。
-  Rust CLI 完成真机实刷验收前保留 PowerShell / Python 对照实现及其测试。操作边界见[工具链 §1](docs/dev_debug_toolchain.md)。
+  私有样本测试加 `-- --include-ignored`，`EC200A_TEST_RAMDUMP` 可指定配对样本的绝对路径。
+  测试使用模拟串口、主机进程、离线回放与 `flash --dry-run`，不操作模组。构建缓存 `tools/ec200a-cli/target/` 已忽略。
+  主机下载与调试统一使用 `ec200a-cli`。`--probe-console` 会启动真实引擎，只能在确认无下载目标时显式使用。
+  仅 `PING` 可周期探测，禁止自动重试 BOOT、下载或强杀正在擦写的进程。设备操作边界见[工具链 §1](docs/dev_debug_toolchain.md)。
 * **固件工具链 / edition** 使用 Rust **edition 2024**（workspace `resolver = "3"`，需 rustc ≥ 1.85，本机 1.97.1）。
   裸机 target `armv7r-none-eabi` 没有 `libtest`/`std`，所以每个 crate 的 `[lib]`/`[[bin]]` 都显式
   `test = false`（lib 另有 `doctest = false`、`bench = false`）——**不要删掉这些字段**，否则

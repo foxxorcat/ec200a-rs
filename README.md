@@ -108,7 +108,7 @@ pwsh -File tools/build.ps1 -App bringup        # 或 embassy_demo / os_demo / ne
 
 ## 主机预检与离线调试
 
-Windows 10/11 上使用独立的 [ec200a-cli](tools/ec200a-cli/)。主机依赖由 [CLI 的 Cargo.lock](tools/ec200a-cli/Cargo.lock) 单独锁定。`clap` 生成命令帮助，`zip`、`crc32fast`、`sha2` 校验刷机包，`serde` 和 `serde_json` 写 Dump 清单，`serialport`、`windows-sys`、`tempfile` 和 `anyhow` 负责串口、Windows 检查、临时目录和错误上下文。根工作区通过 `workspace.exclude` 隔离主机包，固件继续使用 `armv7r-none-eabi`。
+Windows 主机的刷机、原厂 Dump 接收与离线 GDB 回放统一使用 [ec200a-cli](tools/ec200a-cli/)。主机依赖由 [CLI 锁文件](tools/ec200a-cli/Cargo.lock) 单独锁定，实际下载需要支持 ConPTY 的 Windows 10（1809 起）或 Windows 11。根工作区通过 `workspace.exclude` 隔离主机包，固件继续使用 `armv7r-none-eabi`。
 
 首次在缺少缓存的 Windows 主机上构建时，可先在联网环境运行 `cargo fetch --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --locked`。缓存齐备后，从仓库根执行以下离线命令。进入 `tools/ec200a-cli/` 后，该目录的 Cargo 配置会选择主机目标，可直接运行 `cargo build --release --offline --locked`。
 
@@ -119,12 +119,12 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 & $cli flash --app net_demo --dry-run
 ```
 
-**保留 `--dry-run` 才是离线预检。** 它检查三项摘要、构建报告、原厂 ZIP、BLF/FBF、目录探针和引擎副本，清理临时目录后退出。加 `--build` 会先调用 `tools/build.ps1` 和原有固件构建工具。去掉 `--dry-run` 会进入真实全包下载流程。`--app` 仅选择固件包，引导区、FS_U、FS_B、WIFI 和 CALW 都有被改写的风险。Rust 实刷与重枚举仍待验收。
+**保留 `--dry-run` 才是离线预检。** 它检查三项摘要、构建报告、原厂 ZIP、BLF/FBF、目录探针和引擎副本，清理临时目录后退出。加 `--build` 会先调用 `tools/build.ps1` 和原有固件构建工具。去掉 `--dry-run` 会进入真实全包下载流程。`--app` 仅选择固件包，引导区、FS_U、FS_B、WIFI 和 CALW 都有被改写的风险。本板 `net_demo` 全包下载后恢复了联网、RNDIS 和 APP 测试槽。`--ping` 在重枚举后最多探测 30 秒，存活检查失败时不要自动重刷。
 
 已有原厂 Dump 和配对 ELF 时，可在同一 PowerShell 会话中一键启动 `arm-none-eabi-gdb`。下例使用本机留存样本，其他采集请替换目录和 ELF。`info threads` 列出线程，`thread 184` 和 `bt` 可在本样本回到 `rust_main`。
 
 ```powershell
-& $cli gdb --ramdump tools/scratch/real_ramdump_20261227 --elf dist/net_demo/net_demo.elf
+& $cli gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf dist/net_demo/net_demo.elf
 ```
 
 `gdb --crash <日志文件>` 可读黑匣子文本。省略 `--elf` 可单独提供只读 RSP。`ramdump` 是实际接收命令，会访问已进入 `2C7C:6000` 的设备。模拟串口测试无需连接硬件。
@@ -135,7 +135,7 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 cargo test --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --offline --locked
 ```
 
-[工具链说明](docs/dev_debug_toolchain.md) 给出离线验收与私有样本测试（§1 开头）、实刷风险（§1.3–1.4）、CFI 展开范围（§3.5）和原厂接收参数（§4.3.4）。保留 [flash.ps1](tools/flash.ps1)、[crash_gdb.py](tools/crash_gdb.py)、[pull_ramdump.py](tools/pull_ramdump.py) 及其依赖和测试作对照，待 Rust CLI 实刷验收后再评估清理。
+[工具链说明](docs/dev_debug_toolchain.md) 列出离线回归与私有样本设置（§1）、实刷风险和刷前刷后对照（§1.3–1.4）、187 线程回放（§3.5）及原厂 21 文件接收与自动复位（§4.3.4）。Dump 和原始日志仅保存在已忽略的 `tools/scratch/`。
 
 ## 结构
 
@@ -185,10 +185,7 @@ apps/net_demo/        零分配 4G/lwIP 验证（蜂窝诊断、PWR、USBNET、E
 apps/periph_demo/     强类型外设、ADC/RTC/WDT、文件与低功耗验证，支持 CRASH 回放与清除
 tools/ec200a-cli/     独立 Windows 主机包，flash / ramdump / gdb
 tools/                build.ps1 / lzma_alone.py / check_image.py（通用 + 按 --app 专属断言）/
-                      pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）/
-                      flash.ps1 / flash_plan.py / swdconsole/ / test_flash.ps1
-                      crash_gdb.py / oslo_cfi.py / ramdump.py / pull_ramdump.py
-                      test_crash_gdb.py / test_ramdump.py / test_pull_ramdump.py
+                      pack_zip.py / verify_zip.py / ida/（含 export_oslo_exports.py）/ swdconsole/
 docs/                 memory_map.md / boot_abi.md / usb_port3.md / net_abi.md / eth_pm_abi.md / pinout_periph.md /
                       cellular_abi.md / tls_abi.md / oslo_capabilities.md / qpy_onchip_abi.md / net_firewall_abi.md /
                       dev_debug_toolchain.md / oslo_exports.md / oslo_exports.csv / ql_symbols.csv
