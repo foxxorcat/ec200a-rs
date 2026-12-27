@@ -88,14 +88,26 @@ mod waker {
 }
 mod os {
     use super::*;
-    use std::sync::{Mutex, mpsc};
+    use std::sync::mpsc;
+    pub type MutexGuard<'a, T> = std::sync::MutexGuard<'a, T>;
+    pub const WAIT_FOREVER_MS: u32 = u32::MAX;
+    pub struct Mutex<T>(std::sync::Mutex<T>);
+    impl<T> Mutex<T> {
+        pub fn new(v: T) -> Result<Self, Error> {
+            Ok(Self(std::sync::Mutex::new(v)))
+        }
+        pub fn lock_timeout(&self, ms: u32) -> Result<MutexGuard<'_, T>, Error> {
+            assert_eq!(ms, WAIT_FOREVER_MS);
+            Ok(self.0.lock().unwrap())
+        }
+    }
     pub type Error = periph::Error;
-    pub struct Semaphore(mpsc::Sender<()>, Mutex<mpsc::Receiver<()>>);
+    pub struct Semaphore(mpsc::Sender<()>, std::sync::Mutex<mpsc::Receiver<()>>);
     impl Semaphore {
         pub fn new(count: u32) -> Result<Self, Error> {
             assert_eq!(count, 0);
             let (tx, rx) = mpsc::channel();
-            Ok(Self(tx, Mutex::new(rx)))
+            Ok(Self(tx, std::sync::Mutex::new(rx)))
         }
         pub fn wait_forever(&self) -> Result<(), Error> {
             self.1.lock().unwrap().recv().unwrap();

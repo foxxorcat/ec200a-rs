@@ -61,6 +61,83 @@ pub const HANDOFF_R0_EXPECT: u32 = 0x06B5_1BBC;
 pub const RESOLVER_SLOT_ADDR: usize = 0x06BF_2F84;
 pub const RESOLVER_EXPECT: u32 = 0x06AC_B071;
 
+/// Fixed BETA0905 PM instruction words and their PC-relative literals.
+/// Compare ALL code first, then the resolver, before any diagnostic load.
+pub mod pm {
+    pub const ENABLE: usize = 0x06B3_056C;
+    pub const AUTOSLEEP: usize = 0x06BD_F3A4;
+    pub const NODES: usize = AUTOSLEEP + 8;
+    pub const USB_BUSY: usize = 0x06B3_2D9C;
+    pub const BLOCKERS: usize = 0x06B3_7EBA;
+    pub const SYSTEM_SLEEP: usize = 0x06B3_2CC5;
+    pub const SHALLOW: usize = 0x06B3_0568;
+    pub const D2: usize = 0x06B3_0564;
+    pub const PROBES: [(usize, u32); 56] = [
+        // Master switch, ring count and base
+        (0x06AB_6440, 0xB910_4962),
+        (0x06AB_6444, 0x7008_2000),
+        (0x06AB_6448, 0x2001_E001),
+        (0x06AB_644C, 0xE71D_7008),
+        (0x06AB_628C, 0x2200_B430),
+        (0x06AB_6290, 0x7818_4BCE),
+        (0x06AB_6294, 0xBC30_B910),
+        (0x06AB_6298, 0xE7E0_2000),
+        (0x06AB_629C, 0xB181_68D9),
+        (0x06AB_62A0, 0x689B_2000),
+        (0x06AB_62A4, 0x690C_E004),
+        (0x06AB_65CC, 0x06BD_F3A4),
+        // USB busy word
+        (0x067D_18BC, 0x4804_BD10),
+        (0x067D_18C0, 0x4770_68C0),
+        (0x067D_18D0, 0x06B3_2D90),
+        // PM enable
+        (0x069F_75FC, 0x43FE_E92D),
+        (0x069F_7600, 0x37FF_F04F),
+        (0x069F_7604, 0x2500_2400),
+        (0x069F_7608, 0x8380_F8DF),
+        (0x069F_760C, 0x0000_F8D8),
+        (0x069F_798C, 0x06B3_056C),
+        // Seven-bit blocker loop
+        (0x069F_7A50, 0x2000_FCCE),
+        (0x069F_7A54, 0x93AC_F8DF),
+        (0x069F_7A58, 0xF1A9_2601),
+        (0x069F_7A5C, 0xF8B9_0906),
+        (0x069F_7A60, 0xFA06_2006),
+        (0x069F_7A64, 0x4011_F100),
+        (0x069F_7A68, 0x2101_D000),
+        (0x069F_7A6C, 0x1C6D_B109),
+        (0x069F_7A70, 0x1C40_B2ED),
+        (0x069F_7A74, 0x2807_B2C0),
+        (0x069F_7A78, 0x2D00_D3F3),
+        (0x069F_7E04, 0x06B3_7EBA),
+        // System permission
+        (0x069F_89A0, 0xFE2C_F7FE),
+        (0x069F_89A4, 0x4CF9_4605),
+        (0x069F_89A8, 0xF7FF_7820),
+        (0x069F_89DC, 0xF04F_FB9F),
+        (0x069F_89E0, 0xF884_0A01),
+        (0x069F_89E4, 0xF001_A000),
+        (0x069F_8D8C, 0x06B3_2CC5),
+        // D2 and shallow return counters
+        (0x067B_A57C, 0x41F0_E92D),
+        (0x067B_A580, 0x4920_4F1F),
+        (0x067B_A5EC, 0xF013_7078),
+        (0x067B_A5F0, 0x6B78_FBCB),
+        (0x067B_A5F4, 0x6378_1C40),
+        (0x067B_A5F8, 0x8000_F8C5),
+        (0x067B_A5FC, 0x81F0_E8BD),
+        (0x067B_A600, 0x06B3_0530),
+        (0x067B_A620, 0x47F0_E92D),
+        (0x067B_A624, 0x90C4_F8DF),
+        (0x067B_A6DC, 0x0038_F8D9),
+        (0x067B_A6E0, 0xF8C9_1C40),
+        (0x067B_A6E4, 0xE8BD_0038),
+        (0x067B_A6E8, 0x0000_87F0),
+        (0x067B_A6EC, 0x06B3_0530),
+        (super::RESOLVER_SLOT_ADDR, super::RESOLVER_EXPECT),
+    ];
+}
+
 /// BETA0905 internal data only. See docs/net_firewall_abi.md for the corresponding
 /// p2 literals, p5 driver statistics pointers and the limits of these counters.
 pub mod netmgr {
@@ -608,6 +685,28 @@ pub const QUECTEL_NV_FAT_WRITE_FILE: usize = 0x06A6_208B;
 pub const QUECTEL_NV_FAT_DELETE_FILE: usize = 0x06A6_28CF;
 pub const LWIP_ACCEPT: usize = 0x065F_B663;
 pub const LWIP_LISTEN: usize = 0x065F_C4C7;
+/// BETA0905, OSLO exports #111 (raw tick), #301..303 (chip GPIO in R0).
+pub const QL_RTC_GET_TICKS: usize = 0x06AB_6799;
+pub const QL_PWM_ENABLE: usize = 0x06AD_A041;
+pub const QL_PWM_DISABLE: usize = 0x06AD_A0B1;
+pub const QL_PWM_CONFIG_PLUS_EX: usize = 0x06AD_A1DF;
+
+/// The two functional gates share bit 0 of CLOCKS[0]. Check the exact
+/// ql_pwm_disable RMW and its table before touching either register.
+pub mod pwm {
+    pub const CLOCKS: [usize; 2] = [0xD401_500C, 0xD401_5010];
+    pub const PROBES: [(usize, u32); 8] = [
+        (0x06AD_A110, 0xF850_485C),
+        (0x06AD_A114, 0x6801_0024),
+        (0x06AD_A118, 0x0102_F021),
+        (0x06AD_A11C, 0x485A_6001),
+        (0x06AD_A284, 0x06BF_417C),
+        (super::RESOLVER_SLOT_ADDR, super::RESOLVER_EXPECT),
+        (0x06BF_417C, CLOCKS[0] as u32),
+        (0x06BF_4180, CLOCKS[1] as u32),
+    ];
+}
+
 pub const QL_ADC_INIT: usize = 0x06AD_9D21;
 pub const QL_ADC_READ: usize = 0x06AD_9DCB;
 pub const QL_ADC_DEINIT: usize = 0x06AD_9D3B;

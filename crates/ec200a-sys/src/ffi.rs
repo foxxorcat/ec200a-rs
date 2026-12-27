@@ -72,6 +72,10 @@ oslo_binding!(lwip_accept, LWIP_ACCEPT);
 oslo_binding!(lwip_listen, LWIP_LISTEN);
 oslo_binding!(lwip_getsockname, LWIP_GETSOCKNAME);
 oslo_binding!(lwip_shutdown, LWIP_SHUTDOWN);
+oslo_binding!(ql_rtc_get_ticks, QL_RTC_GET_TICKS);
+oslo_binding!(ql_pwm_enable, QL_PWM_ENABLE);
+oslo_binding!(ql_pwm_disable, QL_PWM_DISABLE);
+oslo_binding!(ql_pwm_config_plus_ex, QL_PWM_CONFIG_PLUS_EX);
 oslo_binding!(ql_adc_init, QL_ADC_INIT);
 oslo_binding!(ql_adc_read, QL_ADC_READ);
 oslo_binding!(ql_adc_deinit, QL_ADC_DEINIT);
@@ -137,6 +141,13 @@ unsafe extern "C" {
 // for success. WDT init requires a live three-word config, not an enable bit.
 unsafe extern "C" {
     pub fn ql_rtos_get_free_heap_size() -> u32;
+    /// Short, wrapping ROM timebase. Frequency depends on the clock source.
+    pub fn ql_rtc_get_ticks() -> u32;
+    /// Divisor, paired little-endian u16 high and period, clock byte + padding.
+    pub fn ql_pwm_config_plus_ex(chip: u32, config: *const [u32; 3]) -> i32;
+    pub fn ql_pwm_enable(chip: u32) -> i32;
+    /// Also drops the shared group clock for BOTH 117 and 118.
+    pub fn ql_pwm_disable(chip: u32) -> i32;
     pub fn ql_rtc_set_time(time: *const [i32; 7]) -> i32;
     pub fn ql_rtc_get_time(time: *mut [i32; 7]) -> i32;
     pub fn ql_machine_wdt_init(config: *const [i32; 3]) -> i32;

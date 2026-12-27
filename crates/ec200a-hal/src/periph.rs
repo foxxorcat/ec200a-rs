@@ -75,3 +75,53 @@ impl embedded_io::Error for Error {
         }
     }
 }
+
+// A task mutex is created on first mutation, never by a diagnostic read.
+// This keeps shared OSLO operations serialized without masking interrupts.
+use crate::os::{Mutex, MutexGuard, Task, WAIT_FOREVER_MS};
+use core::{
+    cell::UnsafeCell,
+    mem::MaybeUninit,
+    sync::atomic::{AtomicU8, Ordering},
+};
+
+pub(crate) struct ServiceMutex<T> {
+    state: AtomicU8,
+    slot: UnsafeCell<MaybeUninit<Mutex<T>>>,
+}
+
+// SAFETY: only the 0 -> 1 winner constructs the mutex. After publishing
+// state 2 the slot is immutable and only Mutex guards access T.
+unsafe impl<T: Send> Sync for ServiceMutex<T> {}
+
+impl<T: Send + Default> ServiceMutex<T> {
+    pub(crate) const fn new() -> Self {
+        Self {
+            state: AtomicU8::new(0),
+            slot: UnsafeCell::new(MaybeUninit::uninit()),
+        }
+    }
+
+    pub(crate) fn lock(&'static self) -> Result<MutexGuard<'static, T>, Error> {
+        while self.state.load(Ordering::Acquire) != 2 {
+            if self
+                .state
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+            {
+                let m = Mutex::new(T::default()).map_err(|e| {
+                    self.state.store(0, Ordering::Release);
+                    Error(e.code())
+                })?;
+                unsafe { (*self.slot.get()).write(m) };
+                self.state.store(2, Ordering::Release);
+            } else {
+                // Yield during first use, including to a lower priority initializer.
+                Task::sleep_ms(5).map_err(|e| Error(e.code()))?;
+            }
+        }
+        unsafe { (*self.slot.get()).assume_init_ref() }
+            .lock_timeout(WAIT_FOREVER_MS)
+            .map_err(|e| Error(e.code()))
+    }
+}

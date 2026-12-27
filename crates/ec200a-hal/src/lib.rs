@@ -11,6 +11,7 @@
 //!   (30 typed pins, UART/SPI/I2C pin-consumption constraints).
 //! * `adc`, `rtc`, `wdt` (feature `periph`) — voltage sampling, calendar
 //!   time and the OSLO software task watchdog.
+//! * `pwm` (optional) — pin-exclusive PWM0/1 with shared gate management.
 //! * `delay` — task-context `DelayNs` with a 5 ms ThreadX clock.
 //! * `gpio`, `uart`, `spi`, `i2c`, `fs`, `pm` (feature `periph`) —
 //!   typed blocking drivers; with feature `embassy`, async
@@ -75,6 +76,8 @@ pub mod peripherals;
 #[cfg(feature = "periph")]
 pub mod pm;
 pub mod port3;
+#[cfg(feature = "pwm")]
+pub mod pwm;
 #[cfg(feature = "rng")]
 pub use rand_core;
 #[cfg(feature = "rand-core-06")]
