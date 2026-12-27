@@ -69,7 +69,7 @@ pub struct Options {
     /// Require a single target already in download mode.
     #[arg(long)]
     skip_boot: bool,
-    /// Check REPL after re-enumeration (except bringup).
+    /// Probe REPL once per second for up to 30 s after re-enumeration (except bringup).
     #[arg(long)]
     ping: bool,
 }
@@ -423,26 +423,61 @@ fn wait_repl(ping: bool) -> Result<()> {
             let mut f = windows::serial(port, 100, false).context("opening REPL for PING")?;
             f.clear(ClearBuffer::Input)
                 .context("clearing REPL input before PING")?;
-            ensure!(
-                f.write(b"PING\r\n").context("writing PING to REPL")? == 6,
-                "short PING write"
-            );
             let start = Instant::now();
-            let mut reply = Vec::new();
-            let mut buf = [0; 512];
-            while start.elapsed() < Duration::from_secs(5) {
-                let n = windows::read_serial(&mut f, &mut buf).context("reading PONG from REPL")?;
-                reply.extend_from_slice(&buf[..n]);
-                if reply
-                    .split(|b| !b.is_ascii_alphanumeric() && *b != b'_')
-                    .any(|w| w == b"PONG")
-                {
-                    println!("PING PASS");
-                    return Ok(());
-                }
-            }
-            bail!("no PONG in 5 s");
+            let attempts = ping_repl(&mut f, || start.elapsed())?;
+            println!(
+                "PING PASS attempts={attempts} elapsed={} ms",
+                start.elapsed().as_millis()
+            );
+            return Ok(());
         }
     }
     bail!("no REPL in 60 s, do not automatically reflash")
+}
+
+// The USB interface can enumerate before the app starts consuming commands.
+// Retry only PING, on the same open handle. Never re-enter the download path.
+fn ping_repl(
+    port: &mut (impl io::Read + Write),
+    mut elapsed: impl FnMut() -> Duration,
+) -> Result<u32> {
+    const LIMIT: Duration = Duration::from_secs(30);
+    const TAIL: usize = 512;
+    let mut next = Duration::ZERO;
+    let mut attempts = 0;
+    let mut tail = Vec::with_capacity(TAIL * 2);
+    let mut buf = [0; TAIL];
+    let mut line = Vec::new();
+    loop {
+        let now = elapsed();
+        if now >= LIMIT {
+            bail!(
+                "no PONG in 30 s ({attempts} PINGs), REPL RX tail: {:?}",
+                String::from_utf8_lossy(&tail)
+            );
+        }
+        if now >= next {
+            ensure!(
+                port.write(b"PING\r\n").context("writing PING to REPL")? == 6,
+                "short PING write"
+            );
+            attempts += 1;
+            next = now + Duration::from_secs(1);
+        }
+        let n = windows::read_serial(port, &mut buf).context("reading PONG from REPL")?;
+        for &byte in &buf[..n] {
+            if matches!(byte, b'\r' | b'\n') {
+                // All four REPL apps terminate their replies. periph_demo prefixes the tag.
+                if matches!(line.as_slice(), b"PONG" | b"PING: PONG") {
+                    return Ok(attempts);
+                }
+                line.clear();
+            } else if line.len() <= b"PING: PONG".len() {
+                // Keep one extra byte so an overlong line cannot match a prefix.
+                line.push(byte);
+            }
+        }
+        tail.extend_from_slice(&buf[..n]);
+        tail.drain(..tail.len().saturating_sub(TAIL));
+    }
 }

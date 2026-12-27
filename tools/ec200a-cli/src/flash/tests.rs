@@ -147,3 +147,73 @@ fn probe_is_separate_from_download_and_dry_run() {
     }
     assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--repl-port", "COM19"])).is_err());
 }
+
+#[derive(Default)]
+struct Repl {
+    rx: std::collections::VecDeque<io::Result<&'static [u8]>>,
+    tx: Vec<u8>,
+}
+impl io::Read for Repl {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let chunk = self
+            .rx
+            .pop_front()
+            .unwrap_or(Err(io::ErrorKind::TimedOut.into()))?;
+        buf[..chunk.len()].copy_from_slice(chunk);
+        Ok(chunk.len())
+    }
+}
+impl Write for Repl {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.tx.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+fn probe(repl: &mut Repl) -> Result<u32> {
+    let mut ticks = (0..=300).map(|t| Duration::from_millis(t * 100));
+    ping_repl(repl, || ticks.next().expect("exceeded 30 s"))
+}
+#[test]
+fn ping_waits_for_app_and_stops_on_complete_reply() {
+    let mut repl = Repl::default();
+    repl.rx.push_back(Ok(b"PONG"));
+    repl.rx
+        .push_back(Ok(b"_INVALID\r\nno PONG\nPING: PONG!\r\n"));
+    repl.rx
+        .extend((0..60).map(|_| Err(io::ErrorKind::TimedOut.into())));
+    repl.rx.push_back(Ok(b"net alive #1\r\nPO"));
+    repl.rx.push_back(Ok(b"NG\r\n"));
+    assert_eq!(probe(&mut repl).unwrap(), 7);
+    assert_eq!(repl.tx, b"PING\r\n".repeat(7));
+    let mut periph = Repl::default();
+    periph.rx.push_back(Ok(b"PING: PONG\r\n"));
+    assert_eq!(probe(&mut periph).unwrap(), 1);
+    assert_eq!(periph.tx, b"PING\r\n");
+}
+#[test]
+fn ping_timeout_keeps_only_escaped_rx_tail() {
+    let mut repl = Repl::default();
+    repl.rx.push_back(Ok(b"old prefix"));
+    repl.rx.push_back(Ok(&[b'x'; 512]));
+    repl.rx.push_back(Ok(b"\r\nnet alive #27\x1b[0m\r\n"));
+    let reason = probe(&mut repl).unwrap_err().to_string();
+    assert_eq!(repl.tx, b"PING\r\n".repeat(30));
+    assert!(reason.contains("no PONG in 30 s (30 PINGs)"));
+    assert!(reason.contains("net alive #27"));
+    assert!(!reason.contains("old prefix") && !reason.contains(['\n', '\x1b']));
+}
+#[test]
+fn ping_does_not_retry_disconnect() {
+    let mut repl = Repl::default();
+    repl.rx.push_back(Err(io::ErrorKind::BrokenPipe.into()));
+    assert!(
+        probe(&mut repl)
+            .unwrap_err()
+            .to_string()
+            .contains("reading PONG")
+    );
+    assert_eq!(repl.tx, b"PING\r\n");
+}
