@@ -23,10 +23,13 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use crate::os::{Mutex, MutexGuard, WAIT_FOREVER_MS};
 use ec200a_sys::ffi::{
     lwip_accept, lwip_bind, lwip_close, lwip_connect, lwip_fcntl, lwip_freeaddrinfo,
-    lwip_getTcpState, lwip_getaddrinfo, lwip_getaddrinfo_with_pcid, lwip_getsockname,
-    lwip_getsockopt, lwip_listen, lwip_recv, lwip_recvfrom, lwip_select, lwip_send, lwip_sendto,
-    lwip_shutdown, lwip_socket, netif_get_default_nw, ql_get_soc_errno,
+    lwip_getTcpState, lwip_getaddrinfo, lwip_getaddrinfo_with_pcid, lwip_getsockopt, lwip_listen,
+    lwip_recv, lwip_recvfrom, lwip_select, lwip_send, lwip_sendto, lwip_socket,
+    netif_get_default_nw, ql_get_soc_errno,
 };
+
+#[cfg(feature = "embassy")]
+use ec200a_sys::ffi::{lwip_getsockname, lwip_shutdown};
 
 use super::error::Error;
 
@@ -34,41 +37,41 @@ use super::error::Error;
 // Constants (verified in docs/net_abi.md §3.5 + §2; [推] items marked below)
 // ---------------------------------------------------------------------------
 
-pub(crate) const AF_INET: i32 = 2;
-pub(crate) const SOCK_STREAM: i32 = 1;
-pub(crate) const SOCK_DGRAM: i32 = 2;
-pub(crate) const SOL_SOCKET: i32 = 0xFFF;
+const AF_INET: i32 = 2;
+pub(super) const SOCK_STREAM: i32 = 1;
+pub(super) const SOCK_DGRAM: i32 = 2;
+const SOL_SOCKET: i32 = 0xFFF;
 /// Read-and-clear socket error (BETA0905, docs/net_abi.md §4.2).
-pub(crate) const SO_ERROR: i32 = 0x1007;
-pub(crate) const F_SETFL: i32 = 4;
-pub(crate) const O_NONBLOCK: i32 = 1;
+const SO_ERROR: i32 = 0x1007;
+const F_SETFL: i32 = 4;
+const O_NONBLOCK: i32 = 1;
 
-pub(crate) const EINTR: i32 = 4;
-pub(crate) const EBADF: i32 = 9;
-pub(crate) const EAGAIN: i32 = 11;
-pub(crate) const ENOTCONN: i32 = 107;
-pub(crate) const EINPROGRESS: i32 = 115;
+const EINTR: i32 = 4;
+const EBADF: i32 = 9;
+const EAGAIN: i32 = 11;
+const ENOTCONN: i32 = 107;
+const EINPROGRESS: i32 = 115;
 
 /// lwIP `getTcpState()` value for ESTABLISHED (`docs/net_abi.md` §3.5/§5).
-pub(crate) const TCP_STATE_SYN_SENT: i32 = 2;
-pub(crate) const TCP_STATE_SYN_RECEIVED: i32 = 3;
-pub(crate) const TCP_STATE_ESTABLISHED: i32 = 4;
+const TCP_STATE_SYN_SENT: i32 = 2;
+const TCP_STATE_SYN_RECEIVED: i32 = 3;
+const TCP_STATE_ESTABLISHED: i32 = 4;
 
 /// `fd_set` size in bytes (32 B = 256 bits; `docs/net_abi.md` §3.5).
-pub(crate) const FD_SET_BYTES: usize = 32;
+const FD_SET_BYTES: usize = 32;
 /// Read direction bit of a reactor request/ready mask (async reactor only).
 #[cfg(feature = "embassy")]
-pub(crate) const MASK_READ: u8 = 0b01;
+pub(super) const MASK_READ: u8 = 0b01;
 /// Write direction bit of a reactor request/ready mask (async reactor only).
 #[cfg(feature = "embassy")]
-pub(crate) const MASK_WRITE: u8 = 0b10;
+pub(super) const MASK_WRITE: u8 = 0b10;
 /// `lwip_socket()` fd base (0 unless the OSLO lwIP adds `LWIP_SOCKET_OFFSET`;
 /// verified value in `docs/net_abi.md` §5 / §2).
-pub(crate) const LWIP_SOCKET_OFFSET: i32 = 0;
+const LWIP_SOCKET_OFFSET: i32 = 0;
 /// `lwip_select` polling slice: bounds how long the global lwIP lock is held
 /// by any blocking operation and bounds async wake latency when the reactor
 /// is already inside `select`.
-pub(crate) const SELECT_SLICE_MS: u32 = 20;
+const SELECT_SLICE_MS: u32 = 20;
 
 // ---------------------------------------------------------------------------
 // Global lwIP lock
@@ -128,7 +131,7 @@ pub fn is_initialized() -> bool {
 /// Acquire the global lwIP lock.  Never hold across an `.await` or a blocking
 /// wait (waits use `select` slices that release it between slices).
 #[inline]
-pub(crate) fn guard() -> Result<MutexGuard<'static, ()>, Error> {
+fn guard() -> Result<MutexGuard<'static, ()>, Error> {
     if !LWIP_LOCK_READY.load(Ordering::Acquire) {
         return Err(Error::NotInitialized);
     }
@@ -141,7 +144,7 @@ pub(crate) fn guard() -> Result<MutexGuard<'static, ()>, Error> {
 /// Global socket errno.  Must be called while holding [`guard`], immediately
 /// after the failing lwIP call.
 #[inline]
-pub(crate) fn errno() -> i32 {
+fn errno() -> i32 {
     unsafe { ql_get_soc_errno() }
 }
 
@@ -161,18 +164,18 @@ pub(crate) fn is_eintr(e: &Error) -> bool {
 
 /// `fd_set` bit index for a socket fd: `fd` (or `fd - LWIP_SOCKET_OFFSET`).
 #[inline]
-pub(crate) fn fdset_index(fd: i32) -> i32 {
+fn fdset_index(fd: i32) -> i32 {
     fd - LWIP_SOCKET_OFFSET
 }
 
 /// `maxfdp1` argument for `lwip_select`: one past the highest fd-set index.
 #[inline]
-pub(crate) fn maxfdp1(fd: i32) -> i32 {
+fn maxfdp1(fd: i32) -> i32 {
     fdset_index(fd) + 1
 }
 
 #[inline]
-pub(crate) fn fdset_set(set: &mut [u8; FD_SET_BYTES], fd: i32) {
+fn fdset_set(set: &mut [u8; FD_SET_BYTES], fd: i32) {
     let idx = fdset_index(fd);
     if idx >= 0 && (idx as usize) < FD_SET_BYTES * 8 {
         set[(idx as usize) >> 3] |= 1u8 << ((idx as u8) & 7);
@@ -181,7 +184,7 @@ pub(crate) fn fdset_set(set: &mut [u8; FD_SET_BYTES], fd: i32) {
 
 #[inline]
 #[cfg(feature = "embassy")]
-pub(crate) fn fdset_isset(set: &[u8; FD_SET_BYTES], fd: i32) -> bool {
+fn fdset_isset(set: &[u8; FD_SET_BYTES], fd: i32) -> bool {
     let idx = fdset_index(fd);
     if idx >= 0 && (idx as usize) < FD_SET_BYTES * 8 {
         set[(idx as usize) >> 3] & (1u8 << ((idx as u8) & 7)) != 0
@@ -193,13 +196,13 @@ pub(crate) fn fdset_isset(set: &[u8; FD_SET_BYTES], fd: i32) -> bool {
 /// `struct timeval` as passed to `lwip_select` (two 32-bit words on ARM).
 #[repr(C)]
 #[derive(Copy, Clone)]
-pub(crate) struct Timeval {
-    pub sec: i32,
-    pub usec: i32,
+struct Timeval {
+    sec: i32,
+    usec: i32,
 }
 
 impl Timeval {
-    pub(crate) fn from_ms(ms: u32) -> Self {
+    fn from_ms(ms: u32) -> Self {
         Self {
             sec: (ms / 1000) as i32,
             usec: ((ms % 1000) * 1000) as i32,
@@ -228,7 +231,7 @@ pub(crate) fn encode_sockaddr(addr: SocketAddrV4) -> [u8; 16] {
 }
 
 /// Decode a 16-byte `sockaddr_in`; `None` when it is not AF_INET.
-pub(crate) fn decode_sockaddr(sa: &[u8; 16]) -> Option<SocketAddrV4> {
+fn decode_sockaddr(sa: &[u8; 16]) -> Option<SocketAddrV4> {
     if sa[1] != AF_INET as u8 {
         return None;
     }
@@ -267,11 +270,12 @@ pub(crate) fn set_nonblocking(fd: i32) -> Result<(), Error> {
 
 /// Close a socket (`lwip_close`), ignoring errors (used by `Drop`/cleanup).
 pub(crate) fn close_fd(fd: i32) {
-    if fd >= 0 {
-        if let Ok(_g) = guard() {
-            unsafe {
-                let _ = lwip_close(fd);
-            }
+    if fd < 0 {
+        return;
+    }
+    if let Ok(_g) = guard() {
+        unsafe {
+            let _ = lwip_close(fd);
         }
     }
 }
@@ -442,11 +446,10 @@ pub(crate) fn send_nonblock(fd: i32, buf: &[u8]) -> Result<usize, Error> {
     }
     let _g = guard()?;
     let n = unsafe { lwip_send(fd, buf.as_ptr(), buf.len() as u32, 0) };
-    if n >= 0 {
-        Ok(n as usize)
-    } else {
-        let e = errno();
-        Err(Error::Socket(e))
+    match n {
+        1.. => Ok(n as usize),
+        0 => Err(Error::WriteZero), // embedded-io write_all would otherwise panic
+        _ => Err(Error::Socket(errno())),
     }
 }
 
@@ -548,10 +551,8 @@ pub(crate) fn wait_ready_since(
             return Ok(());
         }
         if n == 0 {
-            if let Some(total) = timeout_ms {
-                if elapsed_ms_since(start) >= total {
-                    return Err(Error::Timeout);
-                }
+            if timeout_ms.is_some_and(|total| elapsed_ms_since(start) >= total) {
+                return Err(Error::Timeout);
             }
             continue;
         }
@@ -734,11 +735,9 @@ pub(crate) fn resolve_v4_raw(host: &str) -> Result<Ipv4Addr, Error> {
             node = core::ptr::read(node.add(AI_NEXT).cast::<*mut u8>());
         }
     }
-    if !res.is_null() {
-        if let Ok(_g) = guard() {
-            unsafe {
-                lwip_freeaddrinfo(res);
-            }
+    if let Some(_g) = (!res.is_null()).then(guard).and_then(Result::ok) {
+        unsafe {
+            lwip_freeaddrinfo(res);
         }
     }
     match found {

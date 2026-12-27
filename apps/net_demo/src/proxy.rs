@@ -108,8 +108,7 @@ impl Route {
             .await
             .map_err(|_| ("accept timeout", Error::Timeout))?
             .map_err(|e| ("accept_err", e))?;
-        // OSLO clears the local port of *live* children on listener close.
-        // Keep this unarmed listener until the child and its FIN are done.
+        // The accepted stream holds the listener borrow even on early returns.
         if *peer.ip() != PC {
             return Err(("peer rejected", Error::InvalidArg));
         }
@@ -171,9 +170,9 @@ impl Report {
 
 // One read waiter per fd. Drop the losing wait (and invalidate its select
 // snapshot) before using that fd for a write or SHUT_WR.
-async fn relay(
-    client: &mut AsyncTcpStream,
-    server: &mut AsyncTcpStream,
+async fn relay<'listener>(
+    client: &mut AsyncTcpStream<'listener>,
+    server: &mut AsyncTcpStream<'listener>,
     report: &mut Report,
 ) -> Outcome {
     let mut up = [0; 1024];

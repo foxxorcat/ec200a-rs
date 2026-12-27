@@ -12,10 +12,10 @@
 //!   the registered waker(s) outside the slot lock.  If no slot is armed, it
 //!   sleeps 10 ms in the OS instead of polling.
 //! * A socket operation first tries the non-blocking lwIP call; only on
-//!   `EAGAIN` does it await [`ReadyFuture`] (then retries).  This "try then
+//!   `EAGAIN` does it await `ReadyFuture` (then retries).  This "try then
 //!   wait" loop cannot lose a readiness event.
 //! * `AsyncTcpStream::connect` uses a non-blocking connect (`EINPROGRESS`)
-//!   + write-readiness; [`ReadyFuture`] carries an optional `embassy_time::
+//!   + write-readiness; `ReadyFuture` carries an optional `embassy_time::
 //!   Timer` deadline for the connect timeout.
 //! * Cancellation disarms the slot. The reactor checks the registration
 //!   generation so it can discard snapshots taken before cancellation,
@@ -32,12 +32,13 @@
 //! its registration. An executor may see one spurious wake if the reactor
 //! has already collected its Waker. All waker vtable calls run unlocked.
 //! Use an executor supporting delayed wakes, such as Embassy. The stack
-//! waker of [`crate::os::block_on`] cannot outlive that call.
+//! waker of [`crate::os::block_on()`] cannot outlive that call.
 //! Persistent workers may also use [`crate::os::block_on::block_on_static`]
 //! with a dedicated static semaphore for delayed wakes.
 
 use core::cell::UnsafeCell;
 use core::future::Future;
+use core::marker::PhantomData;
 use core::mem::MaybeUninit;
 use core::net::SocketAddrV4;
 use core::pin::Pin;
@@ -257,13 +258,14 @@ impl ReadyFuture {
     }
 
     fn unregister(&mut self) {
-        if self.registered {
-            if let Ok(mut t) = lock_slots() {
-                let old = t.slots[self.slot].disarm();
-                self.registered = false;
-                drop(t);
-                drop(old);
-            }
+        if !self.registered {
+            return;
+        }
+        if let Ok(mut t) = lock_slots() {
+            let old = t.slots[self.slot].disarm();
+            self.registered = false;
+            drop(t);
+            drop(old);
         }
     }
 }
@@ -310,15 +312,13 @@ impl Future for ReadyFuture {
 
         // 3) Lazily create + poll the timeout timer so the time driver wakes
         //    this task when the deadline expires.
-        if this.timer.is_none() {
-            if let Some(ms) = this.timeout_ms {
-                let mut timer = Timer::after_millis(ms as u64);
-                if Pin::new(&mut timer).poll(cx).is_ready() {
-                    this.unregister();
-                    return Poll::Ready(Err(Error::Timeout));
-                }
-                this.timer = Some(timer);
+        if let (None, Some(ms)) = (&this.timer, this.timeout_ms) {
+            let mut timer = Timer::after_millis(ms as u64);
+            if Pin::new(&mut timer).poll(cx).is_ready() {
+                this.unregister();
+                return Poll::Ready(Err(Error::Timeout));
             }
+            this.timer = Some(timer);
         }
         Poll::Pending
     }
@@ -356,7 +356,7 @@ impl Snap {
 /// `sendevent != 0` (`docs/net_abi.md` §5.4); waiting on all three means a
 /// failed or completed connect always wakes the async connect loop.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn net_reactor_entry(_arg: usize) {
+unsafe extern "C" fn net_reactor_entry(_arg: usize) {
     let mut fds = [-1i32; MAX_SLOTS * 2];
     let mut masks = [0u8; MAX_SLOTS];
     let mut snaps = [Snap::NONE; MAX_SLOTS];
@@ -472,12 +472,11 @@ impl AsyncTcpListener {
         self.listener.fd()
     }
 
-    /// Keep the listener alive through the accepted stream's final I/O and
-    /// close. BETA0905 clears child local ports on listener close (§4.5).
-    /// Cancelling this wait leaves the
-    /// listener open. If all slots are occupied, the new fd is closed before
-    /// returning [`Error::NoSlot`].
-    pub async fn accept(&mut self) -> Result<(AsyncTcpStream, SocketAddrV4), Error> {
+    /// The child exclusively borrows this listener through its final close.
+    /// BETA0905 clears child local ports on listener close (`0x0663AC54`).
+    /// Drop the child before accepting again. Cancelling a pending accept
+    /// leaves the listener open. Slot exhaustion closes the new fd.
+    pub async fn accept(&mut self) -> Result<(AsyncTcpStream<'_>, SocketAddrV4), Error> {
         loop {
             match self.listener.try_accept_fd() {
                 Ok((fd, peer)) => return Ok((AsyncTcpStream::from_fd(fd)?, peer)),
@@ -508,12 +507,13 @@ impl Drop for AsyncTcpListener {
 ///   read/write only suspends this task — the executor keeps polling other
 ///   tasks (heartbeats, timers) while the feed waits.
 /// * `Drop` clears the slot and closes the fd (`lwip_close`).
-pub struct AsyncTcpStream {
+pub struct AsyncTcpStream<'listener> {
+    _parent: PhantomData<&'listener mut AsyncTcpListener>,
     fd: i32,
     slot: usize,
 }
 
-impl AsyncTcpStream {
+impl AsyncTcpStream<'_> {
     /// Connect to `addr:port` (non-blocking) with a timeout in milliseconds.
     pub async fn connect(addr: SocketAddrV4, timeout_ms: u32) -> Result<Self, Error> {
         let timeout = if timeout_ms == 0 {
@@ -530,7 +530,11 @@ impl AsyncTcpStream {
 
     fn from_fd(fd: i32) -> Result<Self, Error> {
         match alloc_slot(fd) {
-            Ok(slot) => Ok(Self { fd, slot }),
+            Ok(slot) => Ok(Self {
+                fd,
+                slot,
+                _parent: PhantomData,
+            }),
             Err(e) => {
                 lwip::close_fd(fd);
                 Err(e)
@@ -633,24 +637,24 @@ impl AsyncTcpStream {
     }
 }
 
-impl Drop for AsyncTcpStream {
+impl Drop for AsyncTcpStream<'_> {
     fn drop(&mut self) {
         release_slot(self.slot, self.fd);
         lwip::close_fd(self.fd);
     }
 }
 
-impl embedded_io::ErrorType for AsyncTcpStream {
+impl embedded_io::ErrorType for AsyncTcpStream<'_> {
     type Error = Error;
 }
 
-impl embedded_io_async::Read for AsyncTcpStream {
+impl embedded_io_async::Read for AsyncTcpStream<'_> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         AsyncTcpStream::read(self, buf).await
     }
 }
 
-impl embedded_io_async::Write for AsyncTcpStream {
+impl embedded_io_async::Write for AsyncTcpStream<'_> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         AsyncTcpStream::write(self, buf).await
     }

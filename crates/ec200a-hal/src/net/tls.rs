@@ -310,13 +310,13 @@ impl Drop for Session<'_> {
 /// retires the connection. Drop it before reusing its workspace.
 pub struct TlsStream<'a> {
     session: Session<'a>,
-    socket: TcpStream,
+    socket: TcpStream<'a>,
 }
 
 impl<'a> TlsStream<'a> {
     /// Perform the handshake, with a nonzero budget per operation in ms.
     pub fn connect(
-        socket: TcpStream,
+        socket: TcpStream<'a>,
         workspace: &'a mut TlsWorkspace,
         host: &str,
         verify: Verification<'_>,
@@ -384,13 +384,13 @@ impl embedded_io::Write for TlsStream<'_> {
 #[cfg(feature = "embassy")]
 pub struct AsyncTlsStream<'a> {
     session: Session<'a>,
-    socket: AsyncTcpStream,
+    socket: AsyncTcpStream<'a>,
 }
 
 #[cfg(feature = "embassy")]
 impl<'a> AsyncTlsStream<'a> {
     pub async fn connect(
-        socket: AsyncTcpStream,
+        socket: AsyncTcpStream<'a>,
         workspace: &'a mut TlsWorkspace,
         host: &str,
         verify: Verification<'_>,

@@ -1,7 +1,10 @@
 //! Single-use bench service. Wildcard bind can include WAN interfaces.
 use super::{Error, Line};
 use core::net::{Ipv4Addr, SocketAddrV4};
-use ec200a_hal::net::{async_io::AsyncTcpListener, embedded_io_async::Write as _};
+use ec200a_hal::net::{
+    async_io::AsyncTcpListener,
+    embedded_io_async::{Read, Write as _},
+};
 use embassy_time::{Duration, Timer, with_timeout};
 
 fn port(arg: &[u8]) -> Option<u16> {
@@ -19,6 +22,25 @@ fn port(arg: &[u8]) -> Option<u16> {
         .filter(|v| *v != 0)
 }
 
+// Only the embedded-io-async contract is needed to read the request.
+async fn drain_headers(client: &mut impl Read<Error = Error>) -> Result<bool, Error> {
+    // Drain ordinary curl headers so close won't reset an unread request.
+    // A silent nc peer also gets the banner. Never reflect untrusted bytes.
+    let mut buf = [0u8; 768];
+    let mut n = 0;
+    while n < buf.len() {
+        let got = client.read(&mut buf[n..]).await?;
+        if got == 0 {
+            return Ok(true);
+        }
+        n += got;
+        if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
+            break;
+        }
+    }
+    Ok(false)
+}
+
 async fn serve_once(port: u16) -> Result<SocketAddrV4, Error> {
     let mut listener = AsyncTcpListener::bind(SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, port))?;
     listener.listen(1)?;
@@ -28,25 +50,8 @@ async fn serve_once(port: u16) -> Result<SocketAddrV4, Error> {
         .s(" all interfaces, one connection, 30s\r\n")
         .send();
     let (mut client, peer) = listener.accept().await?;
-    // BETA0905 zeroes the child's local port if the listener closes first.
-    // Drain ordinary curl headers so close won't reset an unread request.
-    // A silent nc peer also gets the banner. Never reflect untrusted bytes.
-    let drain = async {
-        let mut buf = [0u8; 768];
-        let mut n = 0;
-        while n < buf.len() {
-            let got = client.read(&mut buf[n..]).await?;
-            if got == 0 {
-                return Ok(true);
-            }
-            n += got;
-            if buf[..n].windows(4).any(|w| w == b"\r\n\r\n") {
-                break;
-            }
-        }
-        Ok::<bool, Error>(false)
-    };
-    let eof = with_timeout(Duration::from_millis(500), drain)
+    // The accepted stream borrows the listener until its final close.
+    let eof = with_timeout(Duration::from_millis(500), drain_headers(&mut client))
         .await
         .unwrap_or(Ok(false))?;
     let body = Line::new()

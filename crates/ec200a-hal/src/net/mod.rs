@@ -10,7 +10,7 @@
 //! |---|---|
 //! | [`cellular`] | [`cellular::Modem`] / [`cellular::DataCall`]: SIM card status, network registration status, explicit PDP activation (`ql_start_data_call`), IPv4 / primary+secondary DNS as `Ipv4Addr` |
 //! | [`sync`] | [`sync::TcpStream`] (connect, timeouts, `embedded-io::{Read, Write}`), [`sync::TcpListener`] (bind/listen/accept), [`sync::UdpSocket`], [`sync::resolve_v4`] |
-//! | `async_io` (`feature = "embassy"`) | One ThreadX `net_reactor` with 8 slots shared by [`async_io::AsyncTcpStream`], [`async_io::AsyncTcpListener`] and [`async_io::AsyncUdpSocket`] |
+//! | `async_io` (`feature = "embassy"`) | One ThreadX `net_reactor` with 8 slots shared by `async_io::AsyncTcpStream`, `async_io::AsyncTcpListener` and `async_io::AsyncUdpSocket` |
 //!
 //! ## Threading and coexistence
 //! * Call [`init`] once (after the OS hand-off) before any network/socket API;
@@ -20,7 +20,7 @@
 //!   ThreadX thread using [`sync::TcpStream`]) and **async sockets** (embassy
 //!   tasks driven by the reactor) work concurrently without blocking each
 //!   other for long.
-//! * Async setup: call [`async_io::init`] before using async sockets (it
+//! * Async setup: call `async_io::init` before using async sockets (it
 //!   initializes the slot table and spawns the `net_reactor` ThreadX thread).
 //! * The original APP's dial/activation facts (attach is automatic; PDP is
 //!   NOT auto-activated unless `ql_set_auto_connect` was called, which the

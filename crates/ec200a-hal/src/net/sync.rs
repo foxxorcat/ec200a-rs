@@ -1,10 +1,11 @@
 //! Synchronous (select-with-timeout) sockets over lwIP + IPv4 DNS resolution.
 //!
 //! All sockets are non-blocking at the lwIP layer; blocking waits are
-//! `lwip_select` 20 ms slices (see [`super::lwip`]).  Safe to call from a
+//! `lwip_select` 20 ms slices (see `super::lwip`).  Safe to call from a
 //! background ThreadX thread while the async reactor runs on another thread:
 //! the global lwIP lock is only held per lwIP call / per 20 ms select slice.
 
+use core::marker::PhantomData;
 use core::net::{Ipv4Addr, SocketAddrV4};
 
 use super::error::Error;
@@ -62,10 +63,10 @@ impl TcpListener {
         lwip::accept_nonblock(self.fd)
     }
 
-    /// Accept one connection. Keep this listener alive through the stream's
-    /// final I/O and close. BETA0905 clears child local ports on listener
-    /// close (docs/net_abi.md §4.5). The stream starts without timeouts.
-    pub fn accept(&mut self) -> Result<(TcpStream, SocketAddrV4), Error> {
+    /// The child exclusively borrows this listener through its final close.
+    /// BETA0905 clears child local ports on listener close (`0x0663AC54`).
+    /// Drop the child before accepting again. New streams have no timeout.
+    pub fn accept(&mut self) -> Result<(TcpStream<'_>, SocketAddrV4), Error> {
         let start = crate::os::systicks();
         loop {
             match self.try_accept_fd() {
@@ -96,16 +97,18 @@ impl Drop for TcpListener {
 ///   `None` = wait forever, `Some(0)` = single try (`Error::WouldBlock`),
 ///   `Some(ms)` = bounded wait (`Error::Timeout`).
 /// * `Drop` closes the socket (`lwip_close`).
-pub struct TcpStream {
+pub struct TcpStream<'listener> {
+    _parent: PhantomData<&'listener mut TcpListener>,
     fd: i32,
     read_timeout: Option<u32>,
     write_timeout: Option<u32>,
 }
 
-impl TcpStream {
+impl TcpStream<'_> {
     fn from_connected(fd: i32) -> Self {
         Self {
             fd,
+            _parent: PhantomData,
             read_timeout: None,
             write_timeout: None,
         }
@@ -233,23 +236,23 @@ impl TcpStream {
     }
 }
 
-impl Drop for TcpStream {
+impl Drop for TcpStream<'_> {
     fn drop(&mut self) {
         lwip::close_fd(self.fd);
     }
 }
 
-impl embedded_io::ErrorType for TcpStream {
+impl embedded_io::ErrorType for TcpStream<'_> {
     type Error = Error;
 }
 
-impl embedded_io::Read for TcpStream {
+impl embedded_io::Read for TcpStream<'_> {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         TcpStream::read(self, buf)
     }
 }
 
-impl embedded_io::Write for TcpStream {
+impl embedded_io::Write for TcpStream<'_> {
     fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         TcpStream::write(self, buf)
     }

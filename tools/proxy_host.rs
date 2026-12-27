@@ -355,6 +355,9 @@ mod ffi {
         ) {
             return m.fail(104);
         }
+        if m.case == "zero write" {
+            return 0;
+        }
         let n = len.min(17) as usize;
         let src = if fd == CLIENT { UP } else { CLIENT };
         assert!(
@@ -390,8 +393,44 @@ mod ffi {
     }
 }
 
+async fn trait_io() {
+    use embedded_io_async::{Read, Write};
+    *model() = Model {
+        case: "trait IO",
+        dual: true,
+        ..Default::default()
+    };
+    let mut listener =
+        async_io::AsyncTcpListener::bind(SocketAddrV4::new([192, 168, 43, 1].into(), 18103))
+            .unwrap();
+    listener.listen(1).unwrap();
+    let (mut child, _) = listener.accept().await.unwrap();
+    let mut bytes = [0; 128];
+    assert_eq!(Read::read(&mut child, &mut []).await, Ok(0));
+    assert_eq!(Write::write(&mut child, &[]).await, Ok(0));
+    assert_eq!(model().would_block, 0);
+    assert_eq!(Read::read(&mut child, &mut bytes).await, Ok(37));
+    assert_eq!(Read::read(&mut child, &mut bytes).await, Ok(0)); // FIN
+    // First attempt gets EAGAIN. After a reactor wake, only 17 bytes fit.
+    assert_eq!(Write::write(&mut child, &[UP as u8; 32]).await, Ok(17));
+    Write::flush(&mut child).await.unwrap();
+    assert_eq!(model().written[CLIENT as usize], 17);
+    assert_eq!(model().fin, 0);
+    model().case = "zero write";
+    let error = Write::write_all(&mut child, &[1]).await.unwrap_err();
+    assert_eq!(
+        embedded_io::Error::kind(&error),
+        embedded_io::ErrorKind::WriteZero
+    );
+    drop(child);
+    drop(listener);
+    assert_eq!(model().open, 0);
+    println!("PASS: TCP async traits, short read, EOF, EAGAIN, short write, flush and WriteZero");
+}
+
 fn main() {
     async_io::init().unwrap();
+    run(trait_io());
     for case in [
         "up_eof",
         "client_eof",

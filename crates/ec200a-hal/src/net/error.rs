@@ -26,6 +26,8 @@ pub enum Error {
     WouldBlock,
     /// All async reactor slots are in use (fixed table of 8).
     NoSlot,
+    /// TCP accepted no bytes from a nonempty write. No errno was reported.
+    WriteZero,
 }
 
 impl Error {
@@ -42,6 +44,7 @@ impl Error {
             Error::Timeout => -110,
             Error::WouldBlock => 11,
             Error::NoSlot => -105,
+            Error::WriteZero => -5, // HAL I/O error, not a sampled lwIP errno
         }
     }
 
@@ -64,6 +67,7 @@ impl core::fmt::Display for Error {
             Error::InvalidArg => f.write_str("invalid argument"),
             Error::NotInitialized => f.write_str("ec200a_hal::net not initialized"),
             Error::NoSlot => f.write_str("no free async socket slot"),
+            Error::WriteZero => f.write_str("TCP write made no progress"),
             Error::Os(rc) => write!(f, "os error {}", rc),
             Error::TlsVerify(flags) => write!(
                 f,
@@ -84,6 +88,7 @@ impl core::error::Error for Error {}
 impl embedded_io::Error for Error {
     fn kind(&self) -> embedded_io::ErrorKind {
         match self {
+            Error::WriteZero => embedded_io::ErrorKind::WriteZero,
             Error::Timeout => embedded_io::ErrorKind::TimedOut,
             Error::Socket(111) => embedded_io::ErrorKind::ConnectionRefused,
             Error::Socket(104) => embedded_io::ErrorKind::ConnectionReset,
