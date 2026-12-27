@@ -16,7 +16,7 @@ Generic (any app):
     call = `ql_rtos_task_create`, never touches `ql_power_reset`, returns
   * `enter_download`: magic store 0x07C7F048=0x444B4E4F -> dsb -> dmb -> cache
     flush -> dsb -> isb -> prompt -> ql_power_reset -> sleep loop (in order)
-  * `ql_power_reset`: called ONLY from `enter_download` (no reset-on-failure
+  * `ql_power_reset`: built-ins call ONLY from `enter_download` (no reset-on-failure
     anywhere else in the image)
   * `write_all`: calls only `ql_uart_write`
   * panic handler: `bkpt #0` + self-loop present in a panic routine, no OSLO calls
@@ -100,6 +100,9 @@ FFI = {
     'ql_rtos_flag_delete': 0x06A53F43,
     'ql_rtos_get_systicks': 0x06A53F15,
     'ql_power_reset': 0x06AB64A3,
+    'ql_power_down': 0x06AB6451,
+    'ql_dev_get_modem_fun': 0x06AC9F81,
+    'ql_dev_set_modem_fun': 0x06AC9FE1,
     'ql_uart_open': 0x06A54BE5,
     'ql_uart_write': 0x06A55293,
     'ql_uart_read': 0x06A5552B,
@@ -502,7 +505,7 @@ class Image:
 # Generic checks (all apps)
 # ===========================================================================
 
-def generic_checks(img, ck, expect_bin):
+def generic_checks(img, ck, expect_bin, external=False):
     raw = img.raw
     # ---- layout -----------------------------------------------------------
     ck.emit('--- 0. image layout + heap region ---')
@@ -762,13 +765,17 @@ def generic_checks(img, ck, expect_bin):
     ct = sorted(set(ffi_at[t] for (_, _, t) in img.calls(ins) if t in ffi_at))
     ck.check(ct == ['ql_uart_write'], 'W1 write_all 只调用 ql_uart_write stub (%#x)' % img.addr('ql_uart_write'),
              'ffi_calls=%s' % ct)
-    # ql_power_reset may only be called from enter_download
+    # Built-ins keep the strict download-only reset policy. Only external
+    # projects may also link the explicit, non-inlined power-control wrapper.
     reset_callers = []
     for n, ins2 in img.text_disasm():
         for (_, _, t) in img.calls(ins2):
             if t == reset_addr:
                 reset_callers.append(n)
-    ck.check(reset_callers == ['enter_download'], 'X1 ql_power_reset 全镜像仅 enter_download 调用（无失败复位路径）',
+    expected = ['enter_download']
+    if external and 'ec200a_sys_reboot' in img.syms:
+        expected.append('ec200a_sys_reboot')
+    ck.check(sorted(reset_callers) == sorted(expected), 'X1 ql_power_reset 仅限已授权入口 ' + str(expected),
              'callers=%s' % [n[:50] for n in reset_callers])
 
     # ---- panic handler --------------------------------------------------------
@@ -2462,7 +2469,7 @@ def main():
     ck.emit('nm  : %s' % nm)
     ck.emit('')
 
-    generic_checks(img, ck, args.expect_bin)
+    generic_checks(img, ck, args.expect_bin, external=args.app == 'external')
     check_irq_calls(img, ck)
     if args.app == 'external':
         check_no_alloc_or_idle(img, ck, 'SDK1 external')

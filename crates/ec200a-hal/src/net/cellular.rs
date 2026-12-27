@@ -624,3 +624,8 @@ fn copy_cstr(s: &str, buf: &mut [u8]) -> Result<(), Error> {
     buf[b.len()] = 0;
     Ok(())
 }
+
+#[cfg(feature = "power-control")]
+mod recovery;
+#[cfg(feature = "power-control")]
+pub use recovery::{RadioMode, RecoveryError, RecoveryPolicy};

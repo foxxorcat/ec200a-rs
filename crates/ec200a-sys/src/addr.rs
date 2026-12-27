@@ -270,6 +270,10 @@ pub const QL_RTOS_FLAG_DELETE: usize = 0x06A5_3F43;
 /// `void ql_power_reset(void)` — resets the module about 1 s later.
 /// Only used by the verified soft-download path (`docs/abi/boot_abi.md`).
 pub const QL_POWER_RESET: usize = 0x06AB_64A3;
+/// BETA0905 #91, mode 1 is the normal shutdown path.
+pub const QL_POWER_DOWN: usize = 0x06AB_6451;
+pub const QL_DEV_GET_MODEM_FUN: usize = 0x06AC_9F81;
+pub const QL_DEV_SET_MODEM_FUN: usize = 0x06AC_9FE1;
 
 /// `int ql_uart_open(u32 port, u32 baud, u32 cfg_b)`.
 /// Port 3 (USB REPL) short-circuits the argument parsing; baud is ignored,

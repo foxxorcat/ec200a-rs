@@ -10,6 +10,26 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'target' / 'hal_host'
 
 
+def power_disabled():
+    lines = subprocess.check_output(
+        ['cargo', 'check', '--offline', '--locked', '-p', 'ec200a-hal',
+         '--no-default-features', '--message-format=json'], cwd=ROOT).splitlines()
+    lib, = [Path(p) for item in map(json.loads, lines)
+            if item['reason'] == 'compiler-artifact' and item['target']['name'] == 'ec200a_hal'
+            for p in item['filenames'] if p.endswith('.rmeta')]
+    for name in ['reboot', 'power_down']:
+        src = f'#![no_std]\npub fn check() {{ let _ = ec200a_hal::sys::{name}; }}'
+        proc = subprocess.run(['rustc', '--edition=2024', '--target=armv7r-none-eabi',
+            '--crate-type=lib', '--emit=metadata', '--out-dir', OUT, '-L', f'dependency={lib.parent}',
+            '--extern', f'ec200a_hal={lib}', '--error-format=json', '-'], input=src.encode(),
+            stderr=subprocess.PIPE, cwd=ROOT)
+        codes = [d['code']['code'] for d in map(json.loads, proc.stderr.splitlines())
+                 if d.get('code') and d['level'] == 'error']
+        if not proc.returncode or codes != ['E0425']:
+            raise RuntimeError(f'{name} not gated: {proc.stderr!r}')
+        print(f'PASS: {name} disabled by default (E0425)')
+
+
 def contracts():
     # Use cargo's actual ARM metadata, including feature selection and re-exports.
     lines = subprocess.check_output(
@@ -42,6 +62,7 @@ def contracts():
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
+    power_disabled()
     contracts()
     deps = test_proxy.trait_deps('embedded_io', 'embedded_io_async',
                                 'embedded_io_06', 'embedded_io_async_06', 'embedded_hal_02',
@@ -49,6 +70,7 @@ def main():
                                 'rand_core', 'rand_core_06', 'rand_core_09')
     exe = OUT / ('hal_host.exe' if sys.platform == 'win32' else 'hal_host')
     subprocess.run(['rustc', '--edition=2024', '--test', '--cfg', 'feature="periph"',
+                    '--cfg', 'feature="power-control"',
                     '--cfg', 'feature="embassy"', '--cfg', 'feature="rng"', '--cfg', 'feature="pwm"',
                     '--cfg', 'feature="eh02"', '--cfg', 'feature="eio06"',
                     '--cfg', 'feature="rand-core-06"', '--cfg', 'feature="rand-core-09"',

@@ -40,6 +40,9 @@ oslo_binding!(ql_dev_get_imei, QL_DEV_GET_IMEI);
 oslo_binding!(ql_dev_get_firmware_version, QL_DEV_GET_FIRMWARE_VERSION);
 oslo_binding!(ql_dev_get_model, QL_DEV_GET_MODEL);
 oslo_binding!(ql_dev_get_sn, QL_DEV_GET_SN);
+oslo_binding!(ql_power_down, QL_POWER_DOWN);
+oslo_binding!(ql_dev_get_modem_fun, QL_DEV_GET_MODEM_FUN);
+oslo_binding!(ql_dev_set_modem_fun, QL_DEV_SET_MODEM_FUN);
 oslo_binding!(ql_sim_get_imsi, QL_SIM_GET_IMSI);
 oslo_binding!(ql_sim_get_iccid, QL_SIM_GET_ICCID);
 oslo_binding!(ql_nw_get_signal_strength, QL_NW_GET_SIGNAL_STRENGTH);
@@ -601,6 +604,11 @@ unsafe extern "C" {
 
     /// `void ql_power_reset(void)` — resets the module ~1 s later.
     pub fn ql_power_reset();
+    /// #91. No status result. May schedule and disconnect all interfaces.
+    pub fn ql_power_down(mode: u32);
+    /// #141 and #143 return 0 on success, 1 on error, in task context only.
+    pub fn ql_dev_get_modem_fun(out: *mut u32) -> i32;
+    pub fn ql_dev_set_modem_fun(fun: u32, rst: u32) -> i32;
 
     /// `int ql_uart_open(u32 port, u32 baud, u32 cfg_b)`
     pub fn ql_uart_open(port: u32, baud: u32, cfg_b: u32) -> i32;

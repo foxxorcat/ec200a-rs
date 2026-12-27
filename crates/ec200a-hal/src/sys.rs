@@ -1,4 +1,4 @@
-//! Read-only BETA0905 diagnostics. Call in task context with IRQs enabled.
+//! BETA0905 diagnostics and opt-in power control. Call in task context with IRQs enabled.
 //! #140 (hardware version) returns success without writing any output. There
 //! is intentionally no getter for it. No query resets the device or writes NV.
 
@@ -121,4 +121,39 @@ pub fn model() -> Result<DeviceText, Error> {
 /// redact before logging. This is not a silicon UID.
 pub fn serial_number() -> Result<DeviceText, Error> {
     DeviceText::read(ffi::ql_dev_get_sn)
+}
+
+/// Explicit acknowledgement supplied by the application after stopping new
+/// work, closing files, verifying any NV writes and draining shared links.
+/// This is a declaration of intent, not proof of hardware state.
+#[cfg(feature = "power-control")]
+pub enum ShutdownReady {
+    Drained,
+}
+
+/// Reset the entire module (#92), including USB/RNDIS and PDP. Only call
+/// from the designated control task with IRQs enabled, after draining I/O.
+/// Does not save APP state, close RNDIS or set a download marker. No retry.
+#[cfg(feature = "power-control")]
+#[inline(never)]
+#[unsafe(export_name = "ec200a_sys_reboot")]
+pub fn reboot(_: ShutdownReady) -> ! {
+    unsafe { ffi::ql_power_reset() };
+    park()
+}
+
+/// Power off the whole module (#91, normal mode 1). Requires a physical
+/// power-on path. Task context, IRQs enabled. May disconnect radio and USB.
+/// The application must first save NV, close files and quiesce RNDIS itself.
+#[cfg(feature = "power-control")]
+pub fn power_down(_: ShutdownReady) -> ! {
+    unsafe { ffi::ql_power_down(1) };
+    park()
+}
+
+#[cfg(feature = "power-control")]
+fn park() -> ! {
+    loop {
+        let _ = crate::os::Task::sleep_ms(1000);
+    }
 }

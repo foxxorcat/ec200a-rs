@@ -224,3 +224,24 @@ pub fn diagnostics(
     let _: Option<&LteCell> = cells.neighbors_lte().next();
     Ok(())
 }
+
+pub fn recovery(modem: &ec200a_hal::net::cellular::Modem) {
+    use ec200a_hal::{
+        net::cellular::{RadioMode, RecoveryPolicy},
+        sys,
+    };
+    let _: fn(sys::ShutdownReady) -> ! = sys::power_down;
+    let _: fn(sys::ShutdownReady) -> ! = sys::reboot;
+    let _ = modem.radio_state();
+    let _ = modem.set_cfun(RadioMode::Full);
+    let _ = modem.stop_data_call_confirmed(0, 1000);
+    let _ = modem.recover_ipv4(
+        "example",
+        RecoveryPolicy {
+            attempts: 2,
+            stop_timeout_ms: 500,
+            initial_backoff_ms: 50,
+            max_backoff_ms: 100,
+        },
+    );
+}

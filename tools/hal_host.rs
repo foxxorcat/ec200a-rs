@@ -565,6 +565,68 @@ mod ffi {
         } // Simulate garbage after a NUL.
         0
     }
+    pub unsafe fn ql_power_reset() {
+        unreachable!()
+    }
+    pub unsafe fn ql_power_down(_: u32) {
+        unreachable!()
+    }
+    pub static FUN: AtomicU32 = AtomicU32::new(1);
+    pub unsafe fn ql_dev_get_modem_fun(out: *mut u32) -> i32 {
+        unsafe { *out = FUN.load(SeqCst) };
+        0
+    }
+    pub unsafe fn ql_dev_set_modem_fun(mode: u32, rst: u32) -> i32 {
+        assert_eq!(rst, 0);
+        assert!(matches!(mode, 1 | 4));
+        FUN.store(mode, SeqCst);
+        0
+    }
+    pub static STOPS_PDP: AtomicU32 = AtomicU32::new(0);
+    pub static DIALS: AtomicU32 = AtomicU32::new(0);
+    pub static PDP: AtomicU32 = AtomicU32::new(0);
+    pub unsafe fn ql_stop_data_call(id: u8, v: u8) -> i32 {
+        assert_eq!(id, 1);
+        assert!(v <= 2);
+        STOPS_PDP.fetch_add(1, SeqCst);
+        0
+    }
+    pub unsafe fn ql_get_data_call_info(id: u8, v: u8, out: *mut u8) -> i32 {
+        assert_eq!(id, 1);
+        assert!(v <= 2);
+        let state = PDP.load(SeqCst);
+        let bytes = unsafe { &mut *out.cast::<[u8; 84]>() };
+        bytes.fill(0);
+        bytes[0] = id;
+        if state == 1 || state == 3 {
+            bytes[8] = 1;
+            bytes[16] = 10;
+        }
+        if state == 4 {
+            bytes[28] = 1;
+        }
+        0
+    }
+    pub unsafe fn ql_start_data_call(
+        id: u8,
+        v: u8,
+        apn: *const u8,
+        _: *const u8,
+        _: *const u8,
+        auth: u8,
+    ) -> i32 {
+        assert_eq!((id, v, auth), (1, 0, 0));
+        assert_eq!(
+            unsafe { std::ffi::CStr::from_ptr(apn.cast()) }.to_bytes(),
+            b"approved"
+        );
+        DIALS.fetch_add(1, SeqCst);
+        if PDP.load(SeqCst) == 2 {
+            return -1;
+        }
+        PDP.store(3, SeqCst);
+        0
+    }
     // Unused cellular ABI, discarded by the host linker.
     unsafe extern "C" {
         pub fn ql_dev_get_imei(out: *mut u8, len: u32) -> i32;
@@ -577,16 +639,6 @@ mod ffi {
         pub fn ql_sim_get_card_status(out: *mut i32) -> i32;
         pub fn ql_nw_get_reg_status(out: *mut u8) -> i32;
         pub fn ql_nw_wait_register(t: u32, d: u32) -> i32;
-        pub fn ql_get_data_call_info(id: u8, v: u8, out: *mut u8) -> i32;
-        pub fn ql_start_data_call(
-            id: u8,
-            v: u8,
-            a: *const u8,
-            u: *const u8,
-            p: *const u8,
-            auth: u8,
-        ) -> i32;
-        pub fn ql_stop_data_call(id: u8, v: u8) -> i32;
         pub fn ql_set_auto_connect(id: u8, e: u8) -> i32;
         pub fn ql_get_lwip_dns(id: u32, out: *mut u8) -> i32;
     }
@@ -1722,4 +1774,56 @@ fn adc_wrap_and_rtc_validation_keep_read_path_separate() {
     assert_eq!(ffi::RTC_WRITES.load(SeqCst), 0);
     rtc.set_with_nvm_write(time).unwrap();
     assert_eq!(ffi::RTC_WRITES.load(SeqCst), 1);
+}
+
+#[test]
+fn confirmed_stop_backoff_and_exhaustion() {
+    use ffi::{DIALS, PDP, STOPS_PDP};
+    use net::{
+        cellular::{Modem, RadioMode, RecoveryError, RecoveryPolicy},
+        error::Error,
+    };
+    let m = Modem::new(1).unwrap();
+    let p = RecoveryPolicy {
+        attempts: 3,
+        stop_timeout_ms: 60,
+        initial_backoff_ms: 10,
+        max_backoff_ms: 15,
+    };
+    for apn in ["", "ims", "a,b", "one..two", "x\0bad"] {
+        assert_eq!(
+            m.recover_ipv4(apn, p).unwrap_err(),
+            RecoveryError::Control(Error::InvalidArg)
+        );
+    }
+    assert_eq!(STOPS_PDP.load(SeqCst), 0);
+    os::TICKS.store(u32::MAX - 4, SeqCst);
+    PDP.store(1, SeqCst);
+    assert_eq!(
+        m.recover_ipv4("approved", p).unwrap_err(),
+        RecoveryError::Control(Error::Timeout)
+    );
+    assert_eq!(DIALS.load(SeqCst), 0);
+    assert_eq!(STOPS_PDP.load(SeqCst), 1);
+    PDP.store(4, SeqCst);
+    assert_eq!(m.stop_data_call_confirmed(2, 10), Err(Error::Timeout));
+    assert_eq!(m.stop_data_call_confirmed(1, 10), Err(Error::Timeout));
+    PDP.store(0, SeqCst);
+    assert!(m.recover_ipv4("approved", p).unwrap().is_active());
+    PDP.store(2, SeqCst);
+    let start = os::systicks();
+    assert_eq!(
+        m.recover_ipv4("approved", p).unwrap_err(),
+        RecoveryError::Exhausted {
+            attempts: 3,
+            last: Error::Os(-1)
+        }
+    );
+    assert_eq!(os::systicks().wrapping_sub(start), 8);
+    assert_eq!(DIALS.load(SeqCst), 4);
+    assert_eq!(STOPS_PDP.load(SeqCst), 7);
+    for mode in [RadioMode::Flight, RadioMode::Full] {
+        m.set_cfun(mode).unwrap();
+        assert_eq!(m.radio_state(), Ok(mode as u32));
+    }
 }
