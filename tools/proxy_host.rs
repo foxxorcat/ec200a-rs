@@ -216,11 +216,21 @@ fn model() -> std::sync::MutexGuard<'static, Model> {
 mod ffi {
     use super::*;
     pub unsafe fn ql_get_soc_errno() -> i32 {
-        model().errno
+        let mut m = model();
+        if m.case == "udp" {
+            return std::mem::replace(&mut m.errno, 11);
+        }
+        m.errno
     }
     pub unsafe fn lwip_socket(_: i32, _: i32, _: i32) -> i32 {
         let mut m = model();
-        let fd = if m.open == 0 { LISTEN } else { UP };
+        let fd = if m.case == "udp_slots" {
+            m.open.trailing_ones() as i32
+        } else if m.open == 0 {
+            LISTEN
+        } else {
+            UP
+        };
         m.open(fd)
     }
     pub unsafe fn lwip_fcntl(_: i32, cmd: i32, arg: i32) -> i32 {
@@ -304,6 +314,10 @@ mod ffi {
     pub unsafe fn lwip_select(max: i32, r: *mut u8, w: *mut u8, x: *mut u8, _: *mut u8) -> i32 {
         let mut m = model();
         let bits = |p: *mut u8| unsafe { u32::from_le(p.cast::<u32>().read_unaligned()) };
+        if m.case == "udp" && w.is_null() && x.is_null() {
+            assert_eq!(bits(r), 1 << LISTEN);
+            return i32::from(udp_mock::ready());
+        }
         let (reads, writes) = (bits(r), bits(w));
         assert_eq!(bits(x), writes);
         assert_eq!(max, (32 - (reads | writes).leading_zeros()) as i32);
@@ -495,7 +509,13 @@ fn udp_sockets() {
     {
         let mut udp = sync::UdpSocket::bind_addr(bind).unwrap();
         udp.set_read_timeout(Some(0));
+        model().errno = 4; // EINTR, then EAGAIN
         assert_eq!(udp.recv_from(&mut buf), Err(Error::WouldBlock));
+        udp.set_read_timeout(Some(10));
+        assert_eq!(udp.recv_from(&mut buf), Err(Error::Timeout));
+        *udp_mock::SHORT_SEND.lock().unwrap() = true;
+        assert_eq!(udp.send_to(b"abc", a), Err(Error::DatagramDesync));
+        *udp_mock::SHORT_SEND.lock().unwrap() = false;
         assert_eq!(udp.send_to(b"abc", a), Ok(3));
         udp_mock::enqueue(a, &[0; 257]);
         udp_mock::enqueue(b, b"def");
@@ -535,7 +555,20 @@ fn udp_sockets() {
         assert_eq!(&buf, b"end");
     });
     assert_eq!(model().open, 0);
-    println!("PASS: UDP packet boundaries and cancelled read recovery");
+    model().case = "udp_slots";
+    let mut sockets = Vec::new();
+    for _ in 0..async_io::MAX_SLOTS {
+        sockets.push(async_io::AsyncUdpSocket::bind_addr(bind).unwrap());
+    }
+    assert!(matches!(
+        async_io::AsyncUdpSocket::bind_addr(bind),
+        Err(Error::NoSlot)
+    ));
+    sockets.pop();
+    drop(async_io::AsyncUdpSocket::bind_addr(bind).unwrap());
+    drop(sockets);
+    assert_eq!(model().open, 0);
+    println!("PASS: UDP packet boundaries and cancelled read recovery, timeout and slot limits");
 }
 
 fn main() {

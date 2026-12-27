@@ -3,6 +3,7 @@ use std::{collections::VecDeque, net::SocketAddrV4, sync::Mutex};
 
 static QUEUE: Mutex<VecDeque<(SocketAddrV4, Vec<u8>)>> = Mutex::new(VecDeque::new());
 static OFFSET: Mutex<usize> = Mutex::new(0);
+pub static SHORT_SEND: Mutex<bool> = Mutex::new(false);
 pub static FAIL_AFTER_CHUNK: Mutex<bool> = Mutex::new(false);
 
 pub fn enqueue(peer: SocketAddrV4, bytes: &[u8]) {
@@ -27,7 +28,7 @@ pub unsafe fn lwip_sendto(
         unsafe { addr.cast::<[u8; 8]>().read() },
         [16, 2, 0x12, 0x34, 192, 0, 2, 1]
     );
-    n as i32
+    n as i32 - i32::from(*SHORT_SEND.lock().unwrap())
 }
 
 pub unsafe fn lwip_ioctl(_: i32, cmd: u32, out: *mut u8) -> i32 {

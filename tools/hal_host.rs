@@ -430,6 +430,10 @@ fn apn_without_terminator_never_touches_short_or_failed_destinations() {
     ffi::APN_LEN.store(101, SeqCst);
     assert_eq!(modem.read_default_apn(&mut dst), Err(Error::Os(1)));
     assert_eq!(dst, before);
+    ffi::APN_LEN.store(5, SeqCst);
+    assert_eq!(modem.read_default_apn(&mut dst), Ok(2));
+    assert_eq!(&dst[..2], b"aa");
+    assert_eq!(&dst[2..], &[0; 100]);
     ffi::APN_LEN.store(0, SeqCst);
     assert_eq!(modem.read_default_apn(&mut dst), Ok(0));
     assert_eq!(dst, [0; 102]);
@@ -447,6 +451,9 @@ mod ffi {
             return 1;
         }
         bytes[..n].fill(b'a');
+        if n == 5 {
+            bytes[2] = 0;
+        } // Simulate garbage after a NUL.
         0
     }
     // Unused cellular ABI, discarded by the host linker.
