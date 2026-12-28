@@ -12,8 +12,8 @@ use core::{
     ptr::{read_volatile, write_volatile},
 };
 use std::sync::Mutex;
-include!("../crates/ec200a-rt/src/crash/record.rs");
-#[path = "../crates/ec200a-rt/src/crash/panic_record.rs"]
+include!("../../crates/ec200a-rt/src/crash/record.rs");
+#[path = "../../crates/ec200a-rt/src/crash/panic_record.rs"]
 mod panic_record;
 use panic_record::{PersistError, capture, persist_pending};
 static TEST: Mutex<()> = Mutex::new(());

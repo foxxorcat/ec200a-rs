@@ -13,7 +13,7 @@ The loader reads at most 0x90000 bytes from flash 0xE70000 and checks the first
 dword (`0x1000005D`), so compressed length must be <= 0x90000.
 
 Usage:
-    python tools/lzma_alone.py dist/bringup/bringup.raw.bin dist/bringup/app.bin
+    python -B tools/build/lzma_alone.py dist/bringup/bringup.raw.bin dist/bringup/app.bin
 """
 import argparse
 import hashlib

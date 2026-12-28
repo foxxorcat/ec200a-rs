@@ -4,7 +4,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
 OUT = ROOT / 'target' / 'proxy_host'
 
 
@@ -50,7 +51,7 @@ def main():
     exe = OUT / ('proxy_host.exe' if sys.platform == 'win32' else 'proxy_host')
     subprocess.run(['rustc', '--edition=2024', '--cfg', 'feature="embassy"',
                     '--cfg', 'feature="net"', '--cfg', 'feature="eio06"',
-                    *deps, 'tools/proxy_host.rs', '-o', exe], check=True, cwd=ROOT)
+                    *deps, HERE / 'proxy_host.rs', '-o', exe], check=True, cwd=ROOT)
     subprocess.run([exe], check=True, timeout=30, cwd=ROOT)
 
 

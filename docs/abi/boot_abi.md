@@ -17,7 +17,7 @@
 BETA0905 `0x06A53E60` 是 `ql_rtos_task_create`，BETA0606 同址是其它代码。
 `[app+8]` 的版本防呆（`r0 == 0x06B51BBC` 且 `[0x06BF2F84] == 0x06ACB071`）就是用来挡住错配：
 不匹配时**不建任务、不碰任何 OSLO 地址、只写 `.bss` 并正常返回**（OSLO 与 AT 口存活）。
-`tools/verify_zip.py` 另有硬断言：包内 FBF 必须 9,534,100 B，否则 `[FATAL]` 退出码 2。
+`tools/build/verify_zip.py` 另有硬断言：包内 FBF 必须 9,534,100 B，否则 `[FATAL]` 退出码 2。
 
 ## 2. 启动链
 
@@ -44,7 +44,7 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
 `0x06E453CC(dst=0x07330000, &outLen, src, &inLen)`：
 
 * **LZMA-alone 13 字节头**：`[0]` props、`[1..4]` dict LE32、`[5..12]` outSize LE64（loader 只读低 32 位）。
-* 本仓库生成参数（`tools/lzma_alone.py`）：`props = 0x5D`（lc=3, lp=0, pb=2）、`dict = 1 MiB`、
+* 本仓库生成参数（`tools/build/lzma_alone.py`）：`props = 0x5D`（lc=3, lp=0, pb=2）、`dict = 1 MiB`、
   `outSize = raw 长度`（高 4 字节 0）、载荷 = **raw LZMA1 流（带 EOS 标记）**。
   入口前 `0x06E43A50` 按首个 dword 分类：`0x1000005D` / `0x0800005D` 等白名单；`0x5D + 1 MiB` 即 `0x1000005D`。
 * `outSize` 仅作**输出上限**：`decoded < outSize` 才继续。`outSize == 实际长度` 时流可以不带 EOS

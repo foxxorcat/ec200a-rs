@@ -204,7 +204,7 @@ typedef struct Node {
 
 - [核] [地址与指纹](../../crates/ec200a-sys/src/addr.rs)、[HAL](../../crates/ec200a-hal/src/net/netmgr.rs)、[命令](../../apps/net_demo/src/netmgr.rs)。每次显式采样先核对 11 对地址和值，包括 resolver、装载指令、表与控制块字面量、三张网卡、汇总计数地址及三个驱动指针槽。失败返回 `BETA0905 fingerprint mismatch`，不采业务 RAM。指纹为防误用检查，不提供固件签名认证。
 - [核] 只用对齐 volatile u32 读取固定地址，绝不跟随读到的指针。网卡核对标签和 input 指针，两者均零报 absent，异常时不解析。每个对象最多三轮双读。表按 112 个字完整复采，末尾重查控制字。读数不稳定报告 `unstable, retry`。不锁 OSLO、不关 IRQ、不用堆、不插入 waker 或阻塞调用。等样仍可能遇到写者暂停或先改后还原，没有全局瞬时一致性保证。
-- [核] [镜像检查 N16](../../tools/check_image.py) 独立核对链接后指纹、只读 LDR、HAL 调用边界、32 槽步距、表长和重复采样。只允许命令分派进入两个公开采样函数。与 `IRQ1`、`N14/N15` 同时运行。主机替身验证了端序、端口、超过 4 GiB 的进位、异常余数、指纹失败早退、槽类型和变化中的表。本板的命令输出见第 6 节。
+- [核] [镜像检查 N16](../../tools/build/check_image.py) 独立核对链接后指纹、只读 LDR、HAL 调用边界、32 槽步距、表长和重复采样。只允许命令分派进入两个公开采样函数。与 `IRQ1`、`N14/N15` 同时运行。主机替身验证了端序、端口、超过 4 GiB 的进位、异常余数、指纹失败早退、槽类型和变化中的表。本板的命令输出见第 6 节。
 - [核] 串口 `0x06A5552A → 0x06A54946` 以请求长和可读长的较小值拷贝，环绕分两段，推进读位置后返回实际长度。原 shell 只分派有效前缀，未复现 `EVENTS` 被下一行重新执行。[分帧器](../../apps/net_demo/src/framing.rs) 现在在 await 前一次取走长度，跳过空 CR/LF，只消费本次返回范围，异常长度拒绝，非法或超过 255 B 的行丢弃至分隔符。仅保留 PING、STATUS、BOOT 在接收队列读空时的裸命令兼容。建议始终用 CR/LF。
 - [核] 主机测试覆盖 `EVENTS`、空行、两次 `SMS`、`NETSTAT` 和 `FW DUMP` 的每个分包位置及非法行。可用 `rustc --edition 2024 --test apps/net_demo/src/framing.rs -o tools/scratch/framing.exe` 后执行测试。两次完整命令都应生效，不能按相同文本去重。`EVENTS` 每次会重印最近历史，`SMS WATCH` 可独立打印到达通知。[未] 若仍见重复，记录 PC TX/RX 原始字节、方向与时间，区分重发、终端回显、历史及新通知。
 
@@ -260,7 +260,7 @@ typedef struct Node {
 
 [核] `39547e5` 的 `proxy.rs:106` 和 `lan.rs:31` 接入后随即 `drop(listener)`。BETA0905 在 `0x0663AC54` 清掉子 PCB 本地端口。已排队的请求仍可被读取，但回包四元组已经改变，后续原端口入包也无法匹配该子连接。详见 [TCP ABI §4.5](net_abi.md#45-ipv4-tcp-监听与接入)。Windows 本机 socket 不复现这种父子关联。未见双槽打包、取消或 WAN 选路能解释该端口变化。
 
-- [核] 在仓库执行 `python tools/test_proxy.py`。编译实际 `proxy.rs`、`lwip.rs`、`sync.rs`、`async_io.rs`，以 OSLO 替身模拟监听器释放清零、不同位图字节的 fd、提前写就绪、仅异常集合就绪、SO_ERROR、EAGAIN 和 17 B 短写。11 轮通过，含两个 FIN 顺序、双读取消换向、四种收发错误、连接失败、拒绝来源、两个超时与 fd 复用。将入口替换为原版时断言 `listener closed before child` 失败，实际端口 0，预期 18103。
+- [核] 在仓库执行 `python -B tools/tests/test_proxy.py`。编译实际 `proxy.rs`、`lwip.rs`、`sync.rs`、`async_io.rs`，以 OSLO 替身模拟监听器释放清零、不同位图字节的 fd、提前写就绪、仅异常集合就绪、SO_ERROR、EAGAIN 和 17 B 短写。11 轮通过，含两个 FIN 顺序、双读取消换向、四种收发错误、连接失败、拒绝来源、两个超时与 fd 复用。将入口替换为原版时断言 `listener closed before child` 失败，实际端口 0，预期 18103。
 
 - [核] Windows 主机测试直接编译应用的 `proxy.rs` 和 HAL 的 `async_io.rs`，以本机 TCP、线程和时钟替换 OSLO/lwIP、ThreadX 和 Embassy 时间后端，模拟就绪通知及本板地址。11 轮覆盖服务端先发、双向二进制、每次至多 37 B 的短写、客户端半关闭、来源拒绝、缩短后的 accept/relay 超时、连接失败、零写和重复运行。6 轮成功连接各核对上行 12,345 B、下行 32,776 B，所有轮次结束后宿主 fd 表均空。另测 16 个非法输入及接口歧义。测试替身只用于主机，不进入固件。
 - [核] **主机运行新版转发函数，板上仍为 `39547e5`**。Python TLS 客户端连主机回环，出向 TCP 绑定 `192.168.43.100:52294`，经板上 RNDIS NAT 访问 `example.com`（`172.66.147.243:443`）。保留 SNI 和证书校验，TLS 1.3、HTTP 200，响应体 577 B，`PROXY END client_eof up=675 down=5372 err=n/a errno=n/a`。这里的 TLS 由 PC 终止，不能当作板载 mbedTLS 或新固件实测。

@@ -42,7 +42,7 @@ cargo --offline ec200a gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf d
 
 | 子命令 | [核] 实现范围 | 验收依据 |
 |---|---|---|
-| [init](../../tools/vendor_inputs.py) | 下载时检查长度及 SHA-256，保留内外 ZIP 的压缩流，重建本地参考包。从 QPYcom 只取指定引擎，另按需安装已校验的 Capstone wheel | [离线测试](../../tools/test_vendor_inputs.py)覆盖缺失、损坏、保留已有文件、转换失败和真实缓存复用 |
+| [init](../../tools/build/vendor_inputs.py) | 下载时检查长度及 SHA-256，保留内外 ZIP 的压缩流，重建本地参考包。从 QPYcom 只取指定引擎，另按需安装已校验的 Capstone wheel | [离线测试](../../tools/tests/test_vendor_inputs.py)覆盖缺失、损坏、保留已有文件、转换失败和真实缓存复用 |
 | [new / build](../../tools/ec200a-cli/src/project.rs) | [独立项目](quickstart.md)使用本地路径依赖和独立锁文件，调用 SDK 打包工具 | [外部集成测试](../../tools/ec200a-cli/tests/project.rs)覆盖中文路径、同名工程隔离、默认和自定义输出及预检 |
 | [flash](../../tools/ec200a-cli/src/flash.rs) | [计划解析](../../tools/ec200a-cli/src/flash/plan.rs) 核对原厂文件、APP 填充、13 项校验字与擦除区。隔离运行 SWDConsole | §1.3–1.4，下载与应用存活分别判定 |
 | [monitor](../../tools/ec200a-cli/src/monitor.rs) | 串口双向收发、接收时间戳和日志、重连与 Dump 提示 | [核] [实机自动选口、热复位重连、日志、Ctrl+C 和句柄释放](#accept-demo)。[未] `flash --monitor` 直接交接 |
@@ -107,12 +107,12 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 ### 1.2 三套地址与刷写集合
 
-[核] [打包脚本](../../tools/pack_zip.py)、[校验脚本](../../tools/verify_zip.py) 与 [内存地图 §2](../abi/memory_map.md) 对照现有 `dist/net_demo/*_net_demo.zip`。BETA0001 只提供 ZIP 布局，镜像取自 BETA0002。FBF 为 9,534,100 B，`FALCON_CP_MIFI_TX_lzma.bin` 为 6,111,232 B。应排除 BETA0606 底座和 `*_orig_roundtrip.zip`。本次样本 ZIP、FBF、独立 `app.bin` 的 SHA-256 前 16 位依次为 `4f89f24a9b6b4df9`、`aebae75a9ec87579`、`75e45fd1c54fea68`。
+[核] [打包脚本](../../tools/build/pack_zip.py)、[校验脚本](../../tools/build/verify_zip.py) 与 [内存地图 §2](../abi/memory_map.md) 对照现有 `dist/net_demo/*_net_demo.zip`。BETA0001 只提供 ZIP 布局，镜像取自 BETA0002。FBF 为 9,534,100 B，`FALCON_CP_MIFI_TX_lzma.bin` 为 6,111,232 B。应排除 BETA0606 底座和 `*_orig_roundtrip.zip`。本次样本 ZIP、FBF、独立 `app.bin` 的 SHA-256 前 16 位依次为 `4f89f24a9b6b4df9`、`aebae75a9ec87579`、`75e45fd1c54fea68`。
 
 | 层次 | [核] 布局与核对结果 |
 |---|---|
 | 解压后的 APP | `0x07330000` 装载，APP RAM 上限 `0x07470000`。本次 `net_demo.raw.bin` 为 111,336 B |
-| APP 压缩数据 | `app.bin` 为 54,083 B，13 B LZMA 头，按 [压缩脚本](../../tools/lzma_alone.py) 的 RAW LZMA1 参数解码。对五套现有产物均核对了 ELF 可装载各节、raw、解压结果、ZIP 内 APP 和 FBF APP 内容 |
+| APP 压缩数据 | `app.bin` 为 54,083 B，13 B LZMA 头，按 [压缩脚本](../../tools/build/lzma_alone.py) 的 RAW LZMA1 参数解码。对五套现有产物均核对了 ELF 可装载各节、raw、解压结果、ZIP 内 APP 和 FBF APP 内容 |
 | FBF 文件 | 描述表 `0x1A814`，13 项，步长 `0x34`。第 5 项按 0 起算，地址 `0x1A918`，ID `0x41505000`，类型 `0x73`。块 `0x17C` 到下一块 `0x1DC`，文件偏移 `0x1966A0`，容量 `0x60000`。`0x1A930` 存补 `FF` 到 4 字节对齐后的大小，`0x1A948` 存小端 XOR32。本样本分别为 `0xD344` 和 `0x0D0CD3F6`，原版大小 `0x5F814` |
 | SPI NOR | APP 在 `[0x00E70000,0x00F00000)`，描述符擦除跨度 `0x90000`。紧随的 `[0x00F00000,0x00F10000)` 是擦除记录区，之后是 UPTE。前方 `0x8F0000..0xE6FFFF` 也有底座数据 |
 | TIM | FBF 块 `0x8E3` 的 TIMH 与同包 `ntim_ddr.bin` 逐字节相同。五包 TIM 文件 SHA-256 前 16 位均为 `785aa92cdf215953`。`+0x2D8` 的 rec7 前五字依次为 APP、UPTE、`0x00E70000`、`0x07330000`、`0x90000`。`+0x27C` 也能搜到 APP 字样，那里是上一项的 next ID。见 [启动 ABI](../abi/boot_abi.md) |

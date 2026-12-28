@@ -285,10 +285,10 @@ cargo clippy -p ec200a-hal --all-features --offline --locked -- -D warnings
 $env:RUSTDOCFLAGS = '-D warnings'
 cargo doc -p ec200a-hal --no-deps --offline --locked
 cargo doc -p ec200a-hal --all-features --no-deps --offline --locked
-python -B tools/test_hal.py
+python -B tools/tests/test_hal.py
 ```
 
-[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/hal_contracts.rs)，另要求 32 个反例分别触发指定的错误，包括 v2 超容量不可构造。默认、仅 `net` 或仅 `cellular-control` 时，整机复位和关机均不可用。仅 `net` 或 `net + power-control` 均不能调用四种蜂窝控制方法。正向测试单独验证 `cellular-control` 和 `power-control`。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。另用编译反例拒绝 #140 硬件版本查询和 SN 直接 Debug 输出。主机用[外设模拟](../../tools/hal_host.rs) 执行 41 个测试，覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
+[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/tests/hal_contracts.rs)，另要求 32 个反例分别触发指定的错误，包括 v2 超容量不可构造。默认、仅 `net` 或仅 `cellular-control` 时，整机复位和关机均不可用。仅 `net` 或 `net + power-control` 均不能调用四种蜂窝控制方法。正向测试单独验证 `cellular-control` 和 `power-control`。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。另用编译反例拒绝 #140 硬件版本查询和 SN 直接 Debug 输出。主机用[外设模拟](../../tools/tests/hal_host.rs) 执行 41 个测试，覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/tests/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
 
 [核] 本机 Rust 1.97.1，按 feature 依赖闭包去重后的 **1,000 组配置** 均通过 HAL Clippy 与 Rustdoc 的 `-D warnings`。组合是 5 种外设状态（关、periph、eh02、pwm、eh02+pwm）× 2 种 power-control × 5 种网络状态（关、net、tls、cellular-control、tls + cellular-control）× 2 种 embassy × 2 种 eio06 × 5 种随机数状态（关、rng、两个旧版本各自单开、两者同时开）。Rustdoc 使用 `--no-deps`。四路并行时有一次搜索索引分配失败，保留已通过的 496 组，原失败配置和其余 503 组均单路生成文档。两类检查分别对照清单核验，无重复或遗漏。全开配置另通过 ARM release 构建。`ec200a-rt` 另通过全 feature Clippy 和 Rustdoc。Windows 主机链接器仍输出 `corrupt .drectve at end of def file` 警告。
 
@@ -310,7 +310,7 @@ python -B tools/test_hal.py
 
 [核] 额外链接了启用 `power-control + periph` 和运行时 `panic-record` 的外部 ARM 镜像，含 NV 转存和两个整机控制入口。28 项检查通过。X1 限定复位入口，P1 保留 BKPT，IRQ1 无违规调用，SDK1 无分配器。外部 D3 同时核对 LTO 提取出的切片子函数、33 B 原文和 UART 参数。分别篡改提示串、长度、端口、指针、减法与偏移递增，六例均被拒绝。
 
-[核] [镜像检查](../../tools/check_image.py) 的 P8 从启动、心跳、同伴任务及命令接收路径检查直接调用和尾跳，分别跟踪显式投票、PWM、WDT 入口及取消清理，拒绝链接 RTC 写入入口。P13 核对 ADC 时钟调用顺序、日历和 #111、两次任务登记及命令标志。串口命令的实际分行和确认有效期由主机测试校验，静态调用图不能覆盖任意间接调用。
+[核] [镜像检查](../../tools/build/check_image.py) 的 P8 从启动、心跳、同伴任务及命令接收路径检查直接调用和尾跳，分别跟踪显式投票、PWM、WDT 入口及取消清理，拒绝链接 RTC 写入入口。P13 核对 ADC 时钟调用顺序、日历和 #111、两次任务登记及命令标志。串口命令的实际分行和确认有效期由主机测试校验，静态调用图不能覆盖任意间接调用。
 
 [核] [EVB 环回接线及实测](pinout_periph.md#55-汇总接线表)覆盖 GPIO28 → GPIO29、高低电平、取消后再等待和 PWM0 的独立轮询及双沿计数。每次边沿等待均重新使能，GPIO27 用普通 IRQ，其余脚用 Wakeup。计数窗口内 HISR 只递增计数并唤醒，任务调用使能函数。屏蔽期间仍会漏沿，不适合高频精密计数。UART1 两版同步和异步 Trait、先丢弃 TX 后读完 RX 及重开均通过。SPI0 不等长、原地交换、首次 Pending 后超时取消、`flush` 和再传输均通过。
 

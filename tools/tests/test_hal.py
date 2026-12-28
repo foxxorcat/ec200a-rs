@@ -6,7 +6,8 @@ import sys
 
 import test_proxy
 
-ROOT = Path(__file__).resolve().parents[1]
+HERE = Path(__file__).resolve().parent
+ROOT = HERE.parents[1]
 OUT = ROOT / 'target' / 'hal_host'
 
 
@@ -52,7 +53,7 @@ def control_contracts():
 
 
 def contracts():
-    cmd = [*arm_compiler(all_features=True), 'tools/hal_contracts.rs']
+    cmd = [*arm_compiler(all_features=True), HERE / 'hal_contracts.rs']
     subprocess.run(cmd, check=True, cwd=ROOT)
     for case, expected in [('drop_async_listener', 'E0505'), ('drop_sync_listener', 'E0505'),
                            ('release_port3', 'E0505'), ('reuse_uart_rx', 'E0499'),
@@ -85,7 +86,7 @@ def main():
                     '--cfg', 'feature="embassy"', '--cfg', 'feature="rng"', '--cfg', 'feature="pwm"',
                     '--cfg', 'feature="eh02"', '--cfg', 'feature="eio06"',
                     '--cfg', 'feature="rand-core-06"', '--cfg', 'feature="rand-core-09"',
-                    *deps, 'tools/hal_host.rs', '-o', exe],
+                    *deps, HERE / 'hal_host.rs', '-o', exe],
                    cwd=ROOT, check=True)
     subprocess.run([exe, '--test-threads=1'], cwd=ROOT, check=True, timeout=30)
     test_proxy.main()

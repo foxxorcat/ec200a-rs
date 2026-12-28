@@ -1,4 +1,4 @@
-//! Native tests of the drivers via tools/test_hal.py. Only OS and ABI calls
+//! Native tests of the drivers via tools/tests/test_hal.py. Only OS and ABI calls
 //! are simulated. The async bus actually crosses the production worker slot.
 #![allow(dead_code)]
 extern crate self as ec200a_sys;
@@ -8,40 +8,40 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::task::{Context, Poll, Wake, Waker};
 use std::{future::Future, pin::pin, sync::Arc, thread};
 
-#[path = "../crates/ec200a-hal/src/compat02.rs"]
+#[path = "../../crates/ec200a-hal/src/compat02.rs"]
 mod compat02;
-#[path = "../crates/ec200a-hal/src/delay.rs"]
+#[path = "../../crates/ec200a-hal/src/delay.rs"]
 mod delay;
-#[path = "../crates/ec200a-hal/src/gpio.rs"]
+#[path = "../../crates/ec200a-hal/src/gpio.rs"]
 mod gpio;
-#[path = "../crates/ec200a-hal/src/i2c.rs"]
+#[path = "../../crates/ec200a-hal/src/i2c.rs"]
 mod i2c;
-#[path = "../crates/ec200a-hal/src/io06.rs"]
+#[path = "../../crates/ec200a-hal/src/io06.rs"]
 mod io06;
-#[path = "../crates/ec200a-hal/src/periph.rs"]
+#[path = "../../crates/ec200a-hal/src/periph.rs"]
 mod periph;
-#[path = "../crates/ec200a-hal/src/peripherals.rs"]
+#[path = "../../crates/ec200a-hal/src/peripherals.rs"]
 mod peripherals;
-#[path = "../crates/ec200a-hal/src/port3.rs"]
+#[path = "../../crates/ec200a-hal/src/port3.rs"]
 mod port3;
-#[path = "../crates/ec200a-hal/src/spi.rs"]
+#[path = "../../crates/ec200a-hal/src/spi.rs"]
 mod spi;
 mod spi_device_host;
-#[path = "../crates/ec200a-hal/src/fs"]
+#[path = "../../crates/ec200a-hal/src/fs"]
 mod fs {
     pub struct Fs<'a>(pub &'a mut ());
     pub mod nv;
 }
 mod nv_host;
 mod panic_host;
-#[path = "../crates/ec200a-hal/src/uart.rs"]
+#[path = "../../crates/ec200a-hal/src/uart.rs"]
 mod uart;
-#[path = "../crates/ec200a-hal/src/worker.rs"]
+#[path = "../../crates/ec200a-hal/src/worker.rs"]
 mod worker;
 use periph::Error;
 use peripherals::{Gpio35, Peri};
 
-#[path = "../apps/periph_demo/src/commands.rs"]
+#[path = "../../apps/periph_demo/src/commands.rs"]
 mod commands;
 
 #[test]
@@ -119,7 +119,7 @@ mod vote_test {
     use std::cell::{Cell, RefCell};
 
     mod command {
-        include!("../apps/periph_demo/src/vote.rs");
+        include!("../../apps/periph_demo/src/vote.rs");
     }
     fn put_line(_: &[u8], _: &[u8]) {}
     fn put_err(_: &[u8], _: i32) {}
@@ -319,17 +319,17 @@ mod os {
         }
     }
 }
-#[path = "../crates/ec200a-hal/src/adc.rs"]
+#[path = "../../crates/ec200a-hal/src/adc.rs"]
 mod adc;
-#[path = "../crates/ec200a-sys/src/addr.rs"]
+#[path = "../../crates/ec200a-sys/src/addr.rs"]
 mod addr;
-#[path = "../crates/ec200a-hal/src/pm.rs"]
+#[path = "../../crates/ec200a-hal/src/pm.rs"]
 mod pm;
-#[path = "../crates/ec200a-hal/src/pwm.rs"]
+#[path = "../../crates/ec200a-hal/src/pwm.rs"]
 mod pwm;
-#[path = "../crates/ec200a-hal/src/rtc.rs"]
+#[path = "../../crates/ec200a-hal/src/rtc.rs"]
 mod rtc;
-#[path = "../crates/ec200a-hal/src/wdt.rs"]
+#[path = "../../crates/ec200a-hal/src/wdt.rs"]
 mod wdt;
 mod pwm_io {
     use super::*;
@@ -346,7 +346,7 @@ mod pwm_io {
         CLOCKS[abi::CLOCKS.iter().position(|&x| x == a).unwrap()].store(v, SeqCst);
     }
 }
-#[path = "../crates/ec200a-hal/src/sys.rs"]
+#[path = "../../crates/ec200a-hal/src/sys.rs"]
 mod sys;
 mod udp_mock;
 
@@ -457,7 +457,7 @@ fn lte_views_deduplicate_identities_without_losing_unknown_flags() {
     assert!(snapshot(raw).unwrap().lte().is_empty());
 }
 
-#[path = "../crates/ec200a-hal/src/net"]
+#[path = "../../crates/ec200a-hal/src/net"]
 mod net {
     #[allow(unused_imports)]
     pub mod cellular;
@@ -1495,7 +1495,7 @@ fn timer1_wrap_fraction_and_full_delta() {
     assert_eq!(sample(u32::MAX - 1).micros_since(t), 131_071_999_969);
 }
 
-#[path = "../crates/ec200a-hal/src/rng.rs"]
+#[path = "../../crates/ec200a-hal/src/rng.rs"]
 mod rng;
 
 #[test]

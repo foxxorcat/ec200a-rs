@@ -1,0 +1,31 @@
+# 主机工具
+
+日常操作统一从 SDK 根目录运行 `cargo ec200a`。首次使用见[独立项目指南](../docs/tooling/quickstart.md)。已准备好[离线缓存](../docs/tooling/quickstart.md#离线准备)和本地输入后，可直接构建并预检。下面两条命令都不访问模组。
+
+```text
+cargo --offline ec200a build --app bringup
+cargo --offline ec200a flash --app bringup --dry-run
+```
+
+| 目录 | 职责 |
+|---|---|
+| [ec200a-cli/](ec200a-cli/) | Windows 主机 CLI、独立项目模板和集成测试。[构建入口](ec200a-cli/src/build.rs)负责定位 SDK、调用 Cargo 和调度脚本。 |
+| [build/](build/) | `init` 调用 [vendor_inputs.py](build/vendor_inputs.py) 准备原厂输入。`build` 依次执行 [压缩](build/lzma_alone.py)、[镜像与 IRQ1 检查](build/check_image.py)、[打包](build/pack_zip.py)和[独立校验](build/verify_zip.py)，包含原包回环。 |
+| [tests/](tests/) | ARM 编译契约与反例、Rust 主机模拟、原厂输入测试和文档链接检查。 |
+| [ida/](ida/README.md) | 独立复核 ABI 和导出表，查询本地 IDA 数据库，检查 OBM 装载参数。构建和测试均不依赖 IDA。 |
+
+固件旧注释中的构建脚本现位于 `tools/build/`。原 PowerShell 转发入口已移除，独立项目使用 `cargo --offline ec200a build --project ../my-board`。
+
+## 离线检查
+
+```text
+python -B tools/tests/test_hal.py
+python -B tools/tests/test_vendor_inputs.py
+python -B tools/tests/check_docs.py
+```
+
+- [test_hal.py](tests/test_hal.py) 编译 [ARM 契约](tests/hal_contracts.rs)和[主机测试](tests/hal_host.rs)，并调用可独立运行的 [test_proxy.py](tests/test_proxy.py)。[UDP 替身](tests/udp_mock.rs)由两套主机测试共用。
+- [test_vendor_inputs.py](tests/test_vendor_inputs.py) 默认使用临时样本。将 `EC200A_VENDOR_CACHE` 指向含[原厂下载包](../vendor/README.md)的目录可额外验证真实缓存及复用，全程禁止网络回退。
+- [check_docs.py](tests/check_docs.py) 检查仓库内的 Markdown 相对链接和锚点。CLI 集成测试的工具与产物要求见[开发与验证](../README.md#开发与验证)。
+
+`tools/.venv/`、`tools/swdconsole/` 和 `tools/scratch/` 仅供本机使用，不提交环境、厂商工具或原始日志。

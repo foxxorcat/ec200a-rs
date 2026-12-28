@@ -4,7 +4,7 @@
 
 ## 固件包
 
-从 SDK 根目录运行 `cargo ec200a init`。它调用[本地准备工具](../tools/vendor_inputs.py)核对大小及 SHA-256，按需下载，准备好后丢弃临时下载文件。可改用[离线缓存](../docs/tooling/quickstart.md#离线准备)。已有目标文件若不匹配，工具会停止并保留现场。不要将原始下载文件直接放到本目录。
+从 SDK 根目录运行 `cargo ec200a init`。它调用[本地准备工具](../tools/build/vendor_inputs.py)核对大小及 SHA-256，按需下载，准备好后丢弃临时下载文件。可改用[离线缓存](../docs/tooling/quickstart.md#离线准备)。已有目标文件若不匹配，工具会停止并保留现场。不要将原始下载文件直接放到本目录。
 
 | 输入 | 字节数 | 用途 |
 |---|---:|---|
@@ -12,7 +12,7 @@
 | `vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip` | 32,336,134 | 同名的 **SDK 本地参考包**，共 24 项。保留内外两层压缩流和内层包，重建目录、顺序及时间字段。结果与既有参考包逐字节相同，未改动 BLF、FBF 或任何镜像内容 |
 | [QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip](https://developer.quectel.com/wp-content/uploads/2024/09/QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip) | 16,743,860 | 仅作布局来源。此次访问旧链接返回 HTML。构建已固定单层路径、压缩方式和 BETA0606 排除指纹，无需下载或提供旧包 |
 
-[打包](../tools/pack_zip.py)、[校验](../tools/verify_zip.py)和[主机预检](../tools/ec200a-cli/src/flash/plan.rs)使用 SDK 本地参考包。可分别用 `--layout-ref` 和 `--ref` 对照本地 BETA0001 原件。任何情况下都不能混入 BETA0606 镜像。含厂商内容的下载包只输出到本地 `dist/`，不得提交。
+[打包](../tools/build/pack_zip.py)、[校验](../tools/build/verify_zip.py)和[主机预检](../tools/ec200a-cli/src/flash/plan.rs)使用 SDK 本地参考包。可分别用 `--layout-ref` 和 `--ref` 对照本地 BETA0001 原件。任何情况下都不能混入 BETA0606 镜像。含厂商内容的下载包只输出到本地 `dist/`，不得提交。
 
 ## 校验原包
 

@@ -79,7 +79,7 @@ fn root() -> Result<PathBuf> {
     for start in [env::current_exe()?, env::current_dir()?] {
         for p in start.ancestors() {
             if p.join("tools/ec200a-cli/Cargo.toml").is_file()
-                && p.join("tools/check_image.py").is_file()
+                && p.join(build::SCRIPTS).join("check_image.py").is_file()
             {
                 return Ok(p.to_owned());
             }

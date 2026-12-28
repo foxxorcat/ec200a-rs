@@ -22,8 +22,8 @@ Policy: borrow the LAYOUT, never the IMAGES.
     and OSLO (6,021,120) are rejected.
 
 Usage:
-    python tools/pack_zip.py --roundtrip --out dist/bringup/..._orig_roundtrip.zip
-    python tools/pack_zip.py --app dist/bringup/app.bin --out dist/bringup/..._bringup.zip
+    python -B tools/build/pack_zip.py --roundtrip --out dist/bringup/..._orig_roundtrip.zip
+    python -B tools/build/pack_zip.py --app dist/bringup/app.bin --out dist/bringup/..._bringup.zip
 """
 
 import argparse
@@ -36,12 +36,8 @@ import zipfile
 
 import vendor_inputs
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-VENDOR = os.path.join(ROOT, 'vendor')
-
 # content source (release BETA0002, FBF BETA0905) -- 100% of image bytes
-SRC_DEFAULT = os.path.join(VENDOR, 'QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip')
+SRC_DEFAULT = os.fspath(vendor_inputs.REFERENCE_PATH)
 
 # BETA0905 (BETA0002) expected identity
 BETA0905_FBF_SIZE = 9534100
@@ -268,7 +264,7 @@ def main():
         raise SystemExit('ERROR: missing BETA0002 reference. Run ec200a-cli init')
     ref_ct = vendor_inputs.layout(args.layout_ref)
     if not args.src:
-        vendor_inputs.check(vendor_inputs.ROOT / 'vendor' / vendor_inputs.FW, vendor_inputs.REFERENCE)
+        vendor_inputs.check(vendor_inputs.REFERENCE_PATH, vendor_inputs.REFERENCE)
 
     top, entries, skipped = read_src_entries(src_path)
     fbf_inf, fbf, cp_inf, cp, app_inf, app_src = check_beta0002_identity(entries)

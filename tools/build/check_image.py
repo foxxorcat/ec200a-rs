@@ -36,7 +36,7 @@ App-specific (`--app bringup` | `embassy_demo`):
     PING->PONG / MEM (heap stats) / BOOT->enter_download; no WFE/WFI spin.
 
 Usage:
-    python tools/check_image.py --app bringup --expect-bin dist/bringup/app.bin \
+    python -B tools/build/check_image.py --app bringup --expect-bin dist/bringup/app.bin \
         --elf target/armv7r-none-eabi/release/bringup \
         --raw dist/bringup/bringup.raw.bin --report dist/bringup/check.txt
 """
@@ -56,7 +56,7 @@ try:
 except ImportError:  # pragma: no cover
     raise SystemExit('ERROR: python package "capstone" is required (pip install capstone)')
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parents[2]
 
 # ---- fixed facts (BETA0002 / BETA0905) ------------------------------------
 BASE = 0x07330000

@@ -11,8 +11,8 @@
    调研笔记、实验记录、临时报告一律不要放根目录；需要长期保留的结论写进 `docs/` 对应主题文件。
 
 2. **禁止数字前缀临时脚本。**
-   不要新增 `17_xxx.py`、`18_xxx.py` 这类序号脚本或一次性脚本。工具一律用有语义的名字放进
-   `tools/`（如 `pack_zip.py`、`verify_zip.py`、`check_image.py`、`lzma_alone.py`）；
+   不要新增 `17_xxx.py`、`18_xxx.py` 这类序号脚本或一次性脚本。工具按用途命名，构建脚本放
+   `tools/build/`，离线测试和文档检查放 `tools/tests/`，只读 IDA 辅助工具放 `tools/ida/`。
    一次性试验放 `tools/scratch/`（已 gitignore），用完即弃。
 
 3. **构建产物放在专用输出目录。**
@@ -109,16 +109,20 @@ apps/periph_demo/           零分配强类型/异步外设验证（Peripherals:
                             WDT 与监督复位每次启动二选一。WDT STALL 必须在 30 s 内另发确认行，复位试验最后做。
                             环回各串 1 kΩ，GPIO28/PWM0(脚1)→GPIO29(脚2)、UART1 63/66、SPI0 38/39。
                             I2C 41/42 需外部 1.8 V 上拉
-tools/ec200a-cli/src/build.rs   Rust 主机构建入口（Cargo → objcopy → LZMA → check → pack → verify → 回环）
-                                内置应用用 --app，独立项目用 --project / --manifest-path 和可选 --out-dir
-tools/vendor_inputs.py      init 的下载、摘要核对与本地参考包转换，测试见 tools/test_vendor_inputs.py
-tools/build.ps1             旧调用方兼容转发，不含构建逻辑，CLI 无需该文件
-tools/lzma_alone.py         raw → LZMA-alone app.bin
-tools/test_hal.py           ARM Trait 约束与借用反例、主机外设测试、TCP 与代理模拟（含 test_proxy.py）
-tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI/防呆/heap/LZMA + 按 --app 专属断言）
-tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
-tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
+tools/README.md             工具目录与离线检查命令
 tools/ec200a-cli/           Windows 独立主机包，init / new / build / flash / monitor / ramdump / gdb，独立锁文件
+  src/build.rs              构建入口（Cargo → objcopy → LZMA → check → pack → verify → 回环）
+                            内置应用用 --app，独立项目用 --project / --manifest-path 和可选 --out-dir
+tools/build/                CLI 调度的 Python 脚本
+  vendor_inputs.py          init 的下载、摘要核对与本地参考包转换
+  lzma_alone.py             raw → LZMA-alone app.bin
+  check_image.py            汇编/ABI/镜像核对（Capstone + nm，通用及应用专属断言，含 IRQ1）
+  pack_zip.py               生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
+  verify_zip.py             ZIP 校验（硬断言 FBF == 9,534,100 B）
+tools/tests/                离线测试入口与配套 Rust 测试桩
+  test_hal.py               ARM Trait 约束与借用反例、主机外设测试、UDP/TCP 与代理模拟（含 test_proxy.py）
+  test_vendor_inputs.py     离线验证 init 原厂输入处理
+  check_docs.py             Markdown 相对链接和锚点检查
 tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/tooling/dev_debug_toolchain.md
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       README.md 总索引，hal/ 接口与选脚、abi/ 底座与导出、net/ 网络、tooling/ 主机工具链
@@ -132,7 +136,7 @@ dist/<App>/                 构建产物（gitignore）
   = **9,534,100 B**，OSLO `FALCON_CP_MIFI_TX_lzma.bin` = **6,111,232 B**，APP 窗口 `0x60000`，
   resolver 槽 `[0x06BF2F84] = 0x06ACB071`。
 * BETA0001 历史包（FBF **BETA0606** 9,418,516 B / OSLO 6,021,120 B）
-  **仅在 `tools/vendor_inputs.py` 记录单层布局和压缩规则**，禁止取其任何镜像字节。`tools/verify_zip.py` 会硬拒绝 9,418,516 B 的 FBF。
+  **仅在 `tools/build/vendor_inputs.py` 记录单层布局和压缩规则**，禁止取其任何镜像字节。`tools/build/verify_zip.py` 会硬拒绝 9,418,516 B 的 FBF。
 * 改 `ec200a-sys` 地址前，必须先在归档的 BETA0905 反汇编里核对（`docs/abi/ql_symbols.csv` 为准）。
 
 ## 只读逆向归档（不要修改/删除）
@@ -140,7 +144,7 @@ dist/<App>/                 构建产物（gitignore）
 `../ec200a_fw/` 与 `../ec200a-rust/` 是只读逆向归档：原始/解包镜像、IDA 数据库
 （`decomp/app.dec.i64`、`oslo/oslo_p*.bin.i64`）、分析文档、旧版 pure_app 与打包脚本。
 它们保留原样用于溯源；**不要在其中新增/修改/删除文件**，也不要把归档路径写进本仓库的
-构建脚本（`tools/` 只读 `vendor/`）。
+构建脚本。`tools/build/` 的打包与校验脚本对 `vendor/` 只有读取操作。
 
 ## 约定
 
@@ -163,7 +167,7 @@ dist/<App>/                 构建产物（gitignore）
   `test = false`（lib 另有 `doctest = false`、`bench = false`）——**不要删掉这些字段**，否则
   `cargo check --all-targets` / rust-analyzer 会报 `can't find crate for test`。
   `cargo check --all-targets`、`cargo build --release`、`cargo test` 都应静默成功；逻辑验证不靠
-  `cargo test`。修改 HAL 时运行 `python -B tools/test_hal.py`，并保留 Rust CLI 的镜像与 ZIP 校验。
+  `cargo test`。修改 HAL 时运行 `python -B tools/tests/test_hal.py`，并保留 Rust CLI 的镜像与 ZIP 校验。
   edition 2024 写法：`unsafe fn` 内的 unsafe 操作也要显式 `unsafe { }` 块；`extern` 块写 `unsafe extern`；
   属性写 `#[unsafe(no_mangle)]` / `#[unsafe(link_section = ...)]` / `#[unsafe(naked)]`。
 * **文档**　[分类总索引](docs/README.md)、[HAL 接口与迁移](docs/hal/hal_api.md)（Trait、错误和编译期借用边界）、
@@ -232,7 +236,7 @@ dist/<App>/                 构建产物（gitignore）
   网络/lwIP 见 `docs/net/net_abi.md`：`ql_sim_*`、`ql_nw_*`、`ql_start/stop_data_call`、
   `ql_get_data_call_info`、`lwip_*`、`netif_get_default_nw`）。
   `docs/abi/oslo_exports.csv` 由 `tools/ida/export_oslo_exports.py --archive <归档>` 生成（只读归档）。
-* **ABI 常量单一来源**：地址只在 `crates/ec200a-sys/src/addr.rs` 定义；`tools/check_image.py`
+* **ABI 常量单一来源**：地址只在 `crates/ec200a-sys/src/addr.rs` 定义；`tools/build/check_image.py`
   保留一份独立期望表用于交叉核对（两者必须一致）。
 * **产物命名**：`dist/<App>/EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_<App>.zip`（刷机包）、
   `..._<App>_fbf.bin`、`..._orig_roundtrip.zip`（纯 BETA0002 底座回环验证包）、

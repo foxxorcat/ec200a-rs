@@ -7,6 +7,7 @@ use std::{
     process::Command,
 };
 
+pub(super) const SCRIPTS: &str = "tools/build";
 const TARGET: &str = "armv7r-none-eabi";
 const PREFIX: &str = "EC200ACNHAR01A01M16_OCPU_QPY_BETA0905";
 
@@ -96,7 +97,7 @@ pub fn init(a: Init) -> Result<()> {
     let mut prepare = Command::new(python(&sdk));
     prepare
         .arg("-B")
-        .arg(sdk.join("tools/vendor_inputs.py"))
+        .arg(sdk.join(SCRIPTS).join("vendor_inputs.py"))
         .arg("--setup-python");
     if a.offline {
         prepare.arg("--offline");
@@ -179,7 +180,7 @@ impl Project {
     }
 
     pub fn build(&self, sdk: &Path) -> Result<()> {
-        let tools = sdk.join("tools");
+        let scripts = sdk.join(SCRIPTS);
         ensure!(
             sdk.join("vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip")
                 .is_file(),
@@ -221,7 +222,7 @@ impl Project {
             py.env("PYTHONIOENCODING", "utf-8")
                 .env("EC200A_NM", &nm)
                 .arg("-B")
-                .arg(tools.join(file));
+                .arg(scripts.join(file));
             py
         };
         self.prepare_output()?;

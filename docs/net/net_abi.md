@@ -723,7 +723,7 @@ fn receive<'a>(udp: &mut UdpSocket, buf: &'a mut [u8])
   它用 `0x066EE6CC` 表的第 1…3 项遍历 bound、active、TIME_WAIT 链，`+0xE0` 匹配时，`0x0663AC54` 以 STRH 清零 `+0x40`，`0x0663AC58` 再清 `+0xE0`。
   `tcp_input` 从 `[0x06B5209C]` 查 active PCB，`0x0664178A…94` 要求 `+0x40` 等于入包目的端口。未匹配且来包非 RST 时可经 `0x06691F6C` 发复位。
   [`39547e5` 真机 TCP 头](net_firewall_abi.md#71-已完成的主机与链路实测)也观察到源端口 0。同步和异步 `accept(&mut self)` 返回的 `TcpStream<'_>` / `AsyncTcpStream<'_>` 通过 `PhantomData` 独占借用父监听器，不额外保存指针或分配内存。
-  子流存活时不能释放父监听器或再次 `accept`。先结束收发、按需传播 FIN 并释放子流，再复用或释放监听器。出向 `connect` 不借用监听器。见 [HAL 迁移示例](../hal/hal_api.md) 和 [编译期反例](../../tools/hal_contracts.rs)。
+  子流存活时不能释放父监听器或再次 `accept`。先结束收发、按需传播 FIN 并释放子流，再复用或释放监听器。出向 `connect` 不借用监听器。见 [HAL 迁移示例](../hal/hal_api.md) 和 [编译期反例](../../tools/tests/hal_contracts.rs)。
 * **[核] 半关闭与地址**：`0x065FE724…34` 将 `how=1` 变成 `(conn,0,1)`，`0x06694BBE` 合成位 2 交给 `0x06693FEE`。
   `AsyncTcpStream::shutdown_write` 在锁内处理正错误码和 -1/errno，保留反向读。`0x065FE984` 置 R3=1 跳到 `0x065FE7AC`（getpeername 置 0）。
   `0x065FE826…46` 生成 16 B IPv4 地址，`0x065FE956…6A` 截断复制，长度 0 会当成完整长度。`local_addr` 提供非零容量，检查长度、首字节与 AF_INET，再解析网络序端口和 IPv4。

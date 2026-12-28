@@ -12,10 +12,11 @@ import tempfile
 import urllib.request
 import zipfile
 
-ROOT = Path(__file__).resolve().parents[1]
+ROOT = Path(__file__).resolve().parents[2]
 BASE = 'https://www.quectel.com.cn/wp-content/uploads/2026/03/'
 TOP = 'QPY_OCPU_BETA0002_EC200A_CNHA_FW'
 FW = TOP + '.zip'
+REFERENCE_PATH = ROOT / 'vendor' / FW
 TOOLS = 'QPYcom_V4.2.0.zip'
 ENGINE = 'SWDConsole.exe'
 ENGINE_MEMBER = 'QPYcom_V4.2.0/exes/blf_tools/' + ENGINE

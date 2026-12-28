@@ -18,8 +18,8 @@ Checks: A layout/metadata, B content == BETA0002, C FBF (offsets, diff window,
 size/check32, 13/13 descriptor self-check, expected rebuild), D zip integrity.
 
 Usage:
-    python tools/verify_zip.py --zip dist/bringup/..._orig_roundtrip.zip
-    python tools/verify_zip.py --zip dist/bringup/..._bringup.zip --expect-app dist/bringup/app.bin
+    python -B tools/build/verify_zip.py --zip dist/bringup/..._orig_roundtrip.zip
+    python -B tools/build/verify_zip.py --zip dist/bringup/..._bringup.zip --expect-app dist/bringup/app.bin
 """
 
 import argparse
@@ -32,11 +32,7 @@ import zipfile
 
 import vendor_inputs
 
-HERE = os.path.dirname(os.path.abspath(__file__))
-ROOT = os.path.dirname(HERE)
-
-VENDOR = os.path.join(ROOT, 'vendor')
-REF2_DEFAULT = os.path.join(VENDOR, 'QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip')  # content source (BETA0002/BETA0905)
+REF2_DEFAULT = os.fspath(vendor_inputs.REFERENCE_PATH)  # content source (BETA0002/BETA0905)
 
 # ---- BETA0002 / BETA0905 identity -------------------------------------------------
 B2_FBF_NAME = 'EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_fbf.bin'
@@ -154,7 +150,7 @@ def main():
 
     zout = zipfile.ZipFile(out_path)
     if src_path == REF2_DEFAULT:
-        vendor_inputs.check(vendor_inputs.ROOT / 'vendor' / vendor_inputs.FW, vendor_inputs.REFERENCE)
+        vendor_inputs.check(vendor_inputs.REFERENCE_PATH, vendor_inputs.REFERENCE)
     zsrc = zipfile.ZipFile(src_path)
     out_infos = zout.infolist()
     src_infos = zsrc.infolist()

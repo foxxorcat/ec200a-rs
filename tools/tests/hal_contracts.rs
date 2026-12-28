@@ -1,4 +1,4 @@
-//! Compile with the actual bare-metal library via tools/test_hal.py.
+//! Compile with the actual bare-metal library via tools/tests/test_hal.py.
 #![no_std]
 use ec200a_hal::{
     delay::Delay,

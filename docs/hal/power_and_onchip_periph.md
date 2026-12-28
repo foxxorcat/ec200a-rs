@@ -328,7 +328,7 @@ PING
 
 ### 7.2 本板观测结果与时基估算
 
-**[核] 存活与 PM。** 首尾均收到 `PING: PONG`，`STATUS periph_demo ticks_5ms=5622`，心跳 #9 至 #13 连续。两次 `PM` 都打印了完整快照及解码。结合 [P8 镜像检查](../../tools/check_image.py) 的匹配表和失败分支，确认两次各通过 **56/56** 个探针（55 个指令或字面量字和 resolver）。串口不逐项打印探针。各字段为顺序读。
+**[核] 存活与 PM。** 首尾均收到 `PING: PONG`，`STATUS periph_demo ticks_5ms=5622`，心跳 #9 至 #13 连续。两次 `PM` 都打印了完整快照及解码。结合 [P8 镜像检查](../../tools/build/check_image.py) 的匹配表和失败分支，确认两次各通过 **56/56** 个探针（55 个指令或字面量字和 resolver）。串口不逐项打印探针。各字段为顺序读。
 
 | 主机收行时间 | PMEnableSleep | autosleep | nodes | usb_busy | blockers | system_sleep | shallow_returns | d2_returns |
 |---|---:|---:|---:|---:|---|---:|---:|---:|

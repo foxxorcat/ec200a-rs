@@ -1,4 +1,4 @@
-//! Run via python tools/test_proxy.py. The app, reactor, fd_set packing and
+//! Run via python -B tools/tests/test_proxy.py. The app, reactor, fd_set packing and
 //! errno handling are real. Host substitutes supply time, OS primitives,
 //! console output, interface types and the OSLO ABI.
 #![allow(dead_code, non_snake_case)]
@@ -16,19 +16,19 @@ use std::{
     thread,
     time::Instant,
 };
-#[path = "../crates/ec200a-hal/src/net/async_io.rs"]
+#[path = "../../crates/ec200a-hal/src/net/async_io.rs"]
 pub mod async_io;
-#[path = "../crates/ec200a-hal/src/net/datagram.rs"]
+#[path = "../../crates/ec200a-hal/src/net/datagram.rs"]
 mod datagram;
-#[path = "../crates/ec200a-hal/src/net/error.rs"]
+#[path = "../../crates/ec200a-hal/src/net/error.rs"]
 mod error;
-#[path = "../crates/ec200a-hal/src/io06.rs"]
+#[path = "../../crates/ec200a-hal/src/io06.rs"]
 mod io06;
-#[path = "../crates/ec200a-hal/src/net/lwip.rs"]
+#[path = "../../crates/ec200a-hal/src/net/lwip.rs"]
 mod lwip;
-#[path = "../apps/net_demo/src/proxy.rs"]
+#[path = "../../apps/net_demo/src/proxy.rs"]
 mod proxy;
-#[path = "../crates/ec200a-hal/src/net/sync.rs"]
+#[path = "../../crates/ec200a-hal/src/net/sync.rs"]
 mod sync;
 mod udp_mock;
 use error::Error;
