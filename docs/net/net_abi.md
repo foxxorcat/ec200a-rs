@@ -3,10 +3,10 @@
 > 实测蜂窝 PDP IPv4 已替换为 RFC 5737 文档地址，跨记录保持一一对应。
 
 > 范围：纯 Rust APP 替换 QuecPython APP 后，要打通「SIM → 驻网 → PDP 数据拨号 → lwIP TCP/UDP」所需的
-> OSLO 导出函数、精确签名、结构体布局、常量与调用顺序。**只读调研，不含业务代码**。
+> OSLO 导出函数、精确签名、结构体布局、常量与调用顺序。静态证据与实板记录分列。
 >
 > 底座：BETA0002（FBF `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_fbf.bin`）/ OSLO `FALCON_CP_MIFI_TX_lzma.bin`。
-> 地址全部取自 [`docs/abi/oslo_exports.csv`](../abi/oslo_exports.csv)（`oslo_addr` 为偶地址，运行期函数指针 = `oslo_addr | 1`，
+> 导出入口取自 [`docs/abi/oslo_exports.csv`](../abi/oslo_exports.csv)（`oslo_addr` 为偶地址，运行期函数指针 = `oslo_addr | 1`，
 > 即 CSV 的 `fn`）；OSLO 段基址：p2=`0x06570000`（lwIP）、p4=`0x069F0000`（`ql_*` 与数据拨号）、
 > p5=`0x06B02F58`（数据/BSS），见 [`docs/abi/memory_map.md`](../abi/memory_map.md) §3.1。
 >
@@ -161,6 +161,24 @@
   `ql_start_data_call`/`ql_stop_data_call`/`ql_wan_start`/`ql_set_auto_connect`/`ql_set_data_call_asyn_mode`/
   `ql_datacall_get_apn`/`ql_set_lwip_dns`/`ql_get_lwip_dns`**——这些只是给 APP/外部用的 API；自动拨号走的是
   内部 `quec_*`/`datacall_*` 函数。**[核]**（扫描脚本 `tools/scratch/net_oslo_scan.txt` 思路见 §6）
+
+<a id="qiact-cid1"></a>
+
+#### COM15 激活 CID 1 与 APP 状态核对
+
+[核] BETA0905 的 `+QIACT` 描述表在 `0x06B25680`，入口 `0x06A171C6`。区分三个状态，驻网成功后仍须核对后两项。
+
+| 观测 | 依据 | 判定范围 |
+|---|---|---|
+| SIM 与注册 | `sim=1 reg=1/1 registered=true` | 可驻网，仍可能没有业务 IPv4 |
+| `AT+QIACT?` | `0x06A17248 → 0x06A89628` 提交消息 7，`0x06A8A70C` 遍历 `0x06EFF650 + 652×(cid−1)` 的 `+0x221` 活动态 | 只列运行表中的活动上下文。仅返回 `OK` 时没有活动项 |
+| APP #126 | `0x06AB5916 → 0x06A8B332(cid)` 取 netif 绑定态，`0x06AB5928 → 0x06A5F3D8` 取 IPv4 | `ip_version=0` 与 `2` 共用 `+8`、`+16` 这条 IPv4 路径。要求 `v4.state=1` 和非零地址。v6 状态位单独不足以证明 IPv6 可达 |
+
+[核] `AT+QIACT=1` 只给 CID。`0x06A172B8 → 0x06A16E8E` 比对当前 APN 和 RAM profile，失配分支可解除旧绑定、清理运行态。工作线程 `0x06A15CF8` 按需经 `0x06A8B8D2 → 0x06A8B790 → 0x06A8BE98` 查询 `CGCONTRDP`，必要时发起 `CGACT`。`0x06A15DC6/0x06A15E46` 与 #126 调用相同的 `0x06A8B332`，需要绑定时经 `0x06A8B630` 请求，事件回调经 `0x06A8B308` 更新 `0x06EFF340 + 49×(cid−1) + 0x2D`。底座内部有等待和重试，主机只提交一次激活。
+
+[核] `CGACT` 入口 `0x065AD3F8` 经 `0x06610C34` 提交组 7 的 `0x0D`，或经 `0x066104F8` 用已有参数提交 `0xD1`。该调用链未见设置 profile、#123 的改配分支或 [#200 的持久化请求](../hal/roadmap_and_gaps.md#cellular)（组 7 的 `0xAA → 0x90F3B → 0x0601E90A`，记录 `0x2D10`）。[推] 对现有配置仅作本次会话激活。应先确认共享 CID 无其他控制者，已有活动项就不再激活。[未] 未跟踪基带后台全部介质写入，也未通过断电验证配置留存。
+
+[核] 2026-12-28，BETA0905 EVB 的外部 `accept-demo` 未主动拨号。首次 `NET` 已注册，CID 1 的 `v4=0 v6=0 ip_present=false`，因此返回 `WouldBlock`。保持同一镜像，COM15 首查无活动项，单次激活后回查为 `1,1,1` 且取得 IPv4。APP 以 `ip_version=2` 回读 `v4=1 v6=1 ip_present=true`，随后通过[公网 UDP 验证](#43-udp-收发)。两次 `NET` 均以 `0xA5` 预填 100 B，`read_default_apn` 返回 5 B，余下 95 B 全零。两次 LTE 快照均为原始 1、flag 0 一条、服务 1、邻区 0、未知 0。未记录 APN 内容。[未] 本次无重复服务项或非零 flag，无法用这两次观测验证真实邻区判重。
 
 ### 1.3 APN 从哪来
 
@@ -639,6 +657,16 @@ lwip_close(fd);
 1. [核] #248 `0x065FC7D0` 优先读 `sock+4` 缓存。`0x065FCE38…CE3C` 检查 flags bit0，`MSG_PEEK=1` 跳过偏移更新与释放。`0x065FCBBA` 累加实际复制数，`0x065FCF54` 返回该值。未见 `MSG_TRUNC` 返回原长的路径。UDP 在 `0x065FCBC2` 即结束本包，不拼下一包。常规短读在 `0x065FCE44…CE5E` 推进 `sock+8` 并保留余部，读尽才清理。
 2. [核] 在同一把 lwIP 锁内先 PEEK 1 B，随后 #254 `FIONREAD` 读取清零的 u32。`0x065FF860…F8A2` 对已缓存 UDP 返回完整 pbuf 总长，未减偏移，未缓存路径可能只写低 16 位。仅在首读前查询。PEEK 的 errno 11 表示等待，返回 0 且原长 0 表示空包，仍以非零容量实际消费一次并返回 `Ok((0, peer))`。
 3. [核] 缓冲足够就按精确长度读完。过小时不向用户复制，按已知总长用 128 B 暂存逐块耗尽该包，返回 `DatagramTooLarge(原长)`。每块独立持锁，最大 512 次，不在消费中 `await`。读长或来源异常、清理中途失败均报 `DatagramDesync` 并封锁后续接收，须丢弃 socket 再绑定。禁止混用裸 fd 读取。异步仅在消费前等待就绪，此时取消会撤销 waker。
+
+[核] 2026-12-28，BETA0905 EVB 的 `accept-demo` 在同一同步 `UdpSocket::bind(0)` 上向 `223.5.5.5:53` 依次查询 `example.com` 的 A 记录。每轮发送后收取一次结果，未更换 socket。
+
+| 发送 ID | 接收容量 | 结果 |
+|---|---:|---|
+| `ad01` | 1,200 B | 61 B，来源匹配，ID `ad01`，问题匹配，2 条回答 |
+| `ad02` | 16 B | `DatagramTooLarge(61)`，已清理整包。错误只报告总长，未解析该响应的 ID 或答案 |
+| `ad03` | 1,200 B | 紧接着收到完整 61 B，来源匹配，ID `ad03`，问题匹配，2 条回答 |
+
+[核] 第三次接收直接得到下一笔查询的响应，未出现上一包尾部或错位。61 B 在 128 B 清理暂存内一次即可耗尽。[未] 超过 128 B 的多轮清理、异步实网取消与跨来源清理仍需独立验收。
 
 [推] 初始载荷取 1,200 B，接收切片可由调用方长期持有。协议上限不保证网络可达。[未] 实网 MTU、分片重组、满载清理耗时和多来源空包链路需单独上板。主机模型覆盖连续两包、恰满、空包、超长、清理异常和异步取消恢复。
 

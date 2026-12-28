@@ -46,7 +46,7 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 |---|---|---|
 | [new / build](../../tools/ec200a-cli/src/project.rs) | [独立项目](quickstart.md)使用本地路径依赖和独立锁文件，调用 SDK 打包工具 | [外部集成测试](../../tools/ec200a-cli/tests/project.rs)覆盖中文路径、同名工程隔离、默认和自定义输出及预检 |
 | [flash](../../tools/ec200a-cli/src/flash.rs) | [计划解析](../../tools/ec200a-cli/src/flash/plan.rs) 核对原厂文件、APP 填充、13 项校验字与擦除区。隔离运行 SWDConsole | §1.3–1.4，下载与应用存活分别判定 |
-| [monitor](../../tools/ec200a-cli/src/monitor.rs) | 串口双向收发、接收时间戳和日志、重连与 Dump 提示 | [核] 模拟串口和文件测试。[未] 实机重连、Ctrl+C 与刷后交接 |
+| [monitor](../../tools/ec200a-cli/src/monitor.rs) | 串口双向收发、接收时间戳和日志、重连与 Dump 提示 | [核] [实机自动选口、热复位重连、日志、Ctrl+C 和句柄释放](#accept-demo)。[未] `flash --monitor` 直接交接 |
 | [ramdump](../../tools/ec200a-cli/src/ymodem.rs) | 单个 `2C7C:6000`，单 C 握手、CRC16、重复帧和特殊长度，空终帧 ACK 后回读文件并写 `manifest.json` | §4.3.4，Windows 实机接收与自动复位 |
 | [gdb](../../tools/ec200a-cli/src/gdb.rs) | [只读 RSP](../../tools/ec200a-cli/src/rsp.rs)、[EE/ThreadX](../../tools/ec200a-cli/src/dump.rs) 与 [CFI](../../tools/ec200a-cli/src/cfi.rs) | §3.5.2，两份实机样本的离线回放 |
 
@@ -75,7 +75,7 @@ Pop-Location
 
 [核] Rust 主机回归包含 41 个单元测试和 7 个进程级测试（含私有样本）。测试覆盖监控分行、日志和重连、独立项目全链路、临时目录不可用时的回退与清理、超时与断线的区别、14 组设备清单和额外 ID、真实 Toolhelp 枚举、ConPTY 替身、跨片 VT 和回车、双就绪顺序、厂商超时退出 0、延迟 PONG 及断开、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
 
-[核] 独立项目 `board-demo` 在仓库外含中文及空格的目录中通过 28 项镜像检查、23 项 ZIP 检查和 22 项原包回环。`app.bin` 为 1,168 B。模板同时使用 `embedded_io::Write::write_all` 和下载路径里的原始 `port3::write_all`，检查器依照 `enter_download` 直接调用的目标进行 D2、D3、W1 核对。当 LTO 将常量移入被调函数，检查提示串原始字节、指针加偏移、`33 - offset`、端口 3 及 UART 写入桩。IRQ1 与五应用共用，SDK1 复用零分配与无 WFE/WFI 断言。[未] 模板的在线 PING 和刷后接管未做实机验收。
+[核] 独立项目 `board-demo` 在仓库外含中文及空格的目录中通过 28 项镜像检查、23 项 ZIP 检查和 22 项原包回环。`app.bin` 为 1,168 B。模板同时使用 `embedded_io::Write::write_all` 和下载路径里的原始 `port3::write_all`，检查器依照 `enter_download` 直接调用的目标进行 D2、D3、W1 核对。当 LTO 将常量移入被调函数，检查提示串原始字节、指针加偏移、`33 - offset`、端口 3 及 UART 写入桩。IRQ1 与五应用共用，SDK1 复用零分配与无 WFE/WFI 断言。[未] 未将该最小镜像直接刷入实板。下文实测使用从模板扩展的 `accept-demo`。
 
 ### 1.1 本机引擎和实际参数
 
@@ -202,6 +202,37 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 [核] 主机从收到枚举日志到收到探测成功日志共 **1,204.628 ms**。CLI 的 **1,193 ms** 从打开串口并清空输入后起算。计时起点和管道调度不同，采用单调钟计算间隔。成功时已发送 **2 次 PING**，未重启下载。CLI 不回显成功应答的原始字节，协议也没有请求序号，无法判定应答对应哪次发送，也无法确认第一条请求是否丢失。刷后复查 USB 父设备和五个接口与刷前一致。随后 [13 条 COM19 只读诊断](../hal/power_and_onchip_periph.md) 首尾均直接收到 `PING: PONG`，`STATUS` 确认为 `periph_demo`。
 
 [核] 忽略目录 `tools/scratch/accept_f77ecf0/` 保留 `flash.log`（墙钟和单调钟）、`cli.raw`（合并输出原始字节）、`usb-at-flash.json`、`usb-after.json` 及诊断记录。ConPTY 原始输出为 `tools/scratch/swd-Xejx4o.vt`。这些文件均不入库。
+
+<a id="accept-demo"></a>
+
+**外部工程 `accept-demo` 与独立 `monitor` 实测（2026-12-28）**
+
+[核] BETA0905 EVB，SDK `fc476f8`。仓库外用 `new` 创建独立工程，开启 HAL 的 `periph`、`net` 和运行时的 `panic-record`，未开启两项控制 feature。`build --project` 通过镜像 28 项（含 IRQ1、SDK1、P1）、ZIP 23 项、原包回环 22 项，`flash --project … --dry-run` 通过。
+
+| 验收对象 | SHA-256 |
+|---|---|
+| Release `ec200a-cli.exe` | `4ae78de8c8233f49806d025da7f743914443b7579f873ea0484b34775d220d55` |
+| `app.bin`，16,848 B | `d813d885a08f16bc9f37aabfe7ad33ab3261ba5ee0347157b3df3ebd0e70e155` |
+| 外部工程 ZIP | `7f5e322941438be3c00d9496e773aa594f887ad615da8c6458c1a2ff14a7dc7e` |
+
+[核] 首段只执行一次 `flash --project ../ec200a-accept-p2p3 --repl-port COM19 --ping`。引擎 +1,262 ms 双标志就绪后发送一次 BOOT，+73.260 s 首次写入 100%，+73.275 s 收到成功提示，+73.592 s ConPTY EOF，引擎退出 0。主机从收到 COM19 枚举日志到收到 PING 成功日志为 1,015.863 ms，CLI 报 `attempts=2 elapsed=1008 ms`，整条命令 86.553 s。
+
+[核] 两段均独立启动 `ec200a-cli.exe monitor --timestamps --reconnect --log <文件>`，未指定 `--port`，自动选择唯一 `2C7C:6005` 的 MI_20 / COM19，115200 8N1。首段收到 `PONG`，通过 [SYS](../hal/hal_api.md#只读系统诊断) 和 [NV2 双槽读写](../hal/hal_api.md#nv-v2-和显式-panic-转存)。`NET` 已注册但无 IPv4，返回 `WouldBlock` 后停止，Ctrl+C 退出 0。
+
+[核] 续测沿用原镜像，未再次下载或发送 BOOT。COM15 首查无活动项，只激活一次现有 CID 1，回查已有 IPv4。只读逐项核对 `dumpcfg=1/1/0` 后关闭 COM15。[NET 与 UDP](../net/net_abi.md#qiact-cid1) 通过后，`PANIC CHECK` 确认无待转存记录。收到 `PANIC TRIGGER` 的确认提示后，在 30 秒内发送一次 `PANIC TRIGGER CONFIRM`。以下均为同一个 monitor 进程，按主机单调钟相对**发送确认行**计时。固件在输出确认后还会等待约 200 ms，不能将时间零点当作异常指令执行时刻。
+
+| 相对时间 | 观测 |
+|---:|---|
+| +0.120 / +0.181 s | 复位前末条心跳 `n=1051 ticks=212107`，随后收到 `PANIC TRIGGER confirmed` |
+| +0.556 / +0.632 s | USB 首次未见 `2C7C:6005`，随后 monitor 报 COM19 断开，进入等待 |
+| +14.272 / +14.681 s | USB 再枚举为 `2C7C:6005`，同一进程自动接回 COM19 |
+| +15.640 / +15.848 s | 收到新心跳 `n=0 ticks=416`，发送 PING 后收到 PONG |
+| +16.127 s | `SYS` 读回上电 2、关机 0，与首段相同。堆余量 1,919,648 B |
+| +16.340 / +16.485 s | `PAN1 generation=1 slot=A seq=1 readback=ok consumed=1`，再查 `pending=none` |
+
+[核] USB 轮询的两次观测点相隔 13.716 s，断开与恢复前的相邻采样间隔约 155 / 64 ms。340 次采样均未见 `2C7C:6000`。Ctrl+C 后 96.014 ms 退出 0，退出约 76 ms 后已完成 COM19 独占打开和关闭，未发数据。两段 RX 日志各 27 行，全部带 UTC 毫秒时间戳，逐行与会话记录一致，续测日志另与 stdout 逐字节相同。主机收发、USB 与日志保存在本机忽略目录 `tools/scratch/accept_p2p3/`，不入库。
+
+[未] 本次未走 `flash --monitor` 的同句柄交接，未验证跨 COM 号重连、进入 Dump 时的实机提示或断电后的记录保留。
 
 #### 1.4.1 原始布局核对
 
@@ -918,6 +949,8 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 - [核] 第二参数为 1 的精确文件名查询可跳过追加，走 `0x06A93922 → 0x0680AC8C(path,0)` 和 `0x06A93946 → 0x0680AB32` 取元数据。但参数先写共享 RAM 字节 `0x06B3A128`。正常完成在 `0x06A981CE` 清零，取大小失败的 `0x06A98012..2C` 直接返回，未经过清零点。这个分支可能改变后续文件操作语义，不能视作无副作用的探测。本轮未发送文件命令。`+QFDIR` 所见为 `pwd/cd` 目录操作，也不能据此判断指定文件。
 
 **[未] 当前板上是否存在该文件仍未知。** [推] 最直接的非创建式探测是现有 [HAL fs](../../crates/ec200a-hal/src/fs.rs) 的 `fs::stat("EEhandlerV3_Log.bin")`。当前 `net_demo` 未提供该命令。后续可单独提供只读入口，区分不存在、无权限和 I/O 失败。若存在，可用 `File::open("EEhandlerV3_Log.bin", OpenMode::Read)`，配合 `File::seek(offset,0)` 和分段 `File::read`，无需新 FFI。先检查 `next >= 764`、`next % 764 == 0`、`next <= 文件长度`，再试读 `next - 764` 的完整一条，检查类型和时间。文件仅含正文，已改写复位原因，没有 DDR 的 `0x57E2` 和反和头，无法按 USB Dump 直接导入。遇 16 位溢出、半写、头损坏或重新创建时不能保证找到最新记录。[未] FDI 与物理 FS_U littlefs 或 NV 分区的对应关系见[外设 ABI §7.2](../abi/eth_pm_abi.md)，目前没有板上文件样本，也未证实 APP 的实际读取权限。
+
+[核] [外部工程的热复位验收](#accept-demo)验证了 `0x07C7F200` 内的 Rust `PAN1` 摘要及[启动任务中的显式转存](../hal/hal_api.md#nv-v2-和显式-panic-转存)。它与 `0x079A6020` 的原厂 EE 正文分开，未读取或启用 `EEhandlerV3_Log.bin`。
 
 **[推] 保留最小可选黑匣子。** 桌面开发优先复用原厂 USB Dump 与主机 GDB，避免在 `ec200a-rt` 增加整片 RAM 导出或另一个调试协议栈。需要无人值守自动复位留痕的应用继续启用 `crash`。默认文件阈值为 0，正常启动已清区，启用文件也无法保证断电原子性。更重要的是类型 350 保存的是处理器内部现场，单凭这组寄存器不能保证恢复 `0x0680958C` 的实参、原 SP/LR 和入口栈。§3.5.2 的返回地址另有完整 DDR、匹配代码与栈帧作为依据。USB 等待又与无人值守恢复存在冲突。缺少等价的入口证据与稳定的自动复位读取路径前，**不能彻底删除 `0x07C7F200` 记录**。
 

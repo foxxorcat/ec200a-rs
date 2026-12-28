@@ -161,6 +161,8 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 
 [核] `UdpSocket` 与 `AsyncUdpSocket` 共用[整包收发](../net/net_abi.md#43-udp-收发)。发送上限 65,507 B，建议先按 1,200 B 做应用预算。只在接收成功后使用 `buf[..n]`，`n=0` 是一份真实空包。`DatagramTooLarge(n)` 在接收时表示已分块丢弃整个 n 字节包，可以继续接收。出现 `DatagramDesync` 应关闭并重新绑定，避免把残包当新包。接收使用独占句柄，不要混用裸 fd。异步就绪等待可取消，实际消费和清理之间没有挂起点。超长包仅在清理函数中使用 128 B 暂存，正常路径直接写用户切片。
 
+[核] 2026-12-28 的 [BETA0905 外部工程实测](../net/net_abi.md#qiact-cid1) 中，`accept-demo` 在 CID 1 激活前后两次读取默认 APN 均为 5 B，100 B 目标区余部全零。两次 `CellInfo` 均为 1 条 flag 0 服务项，去重后服务 1、邻区 0。激活后，同一个同步 UDP socket 连续得到 61 B、`DatagramTooLarge(61)`（容量 16 B）、61 B，第三个响应的 ID、来源与问题均匹配。[未] 实网异步清理、真实非零 flag 邻区以及同一快照内重复服务项的板上去重效果。
+
 ### 只读系统诊断
 
 [核] [`ec200a_hal::sys`](../../crates/ec200a-hal/src/sys.rs) 无需 feature、外设令牌或网络初始化。在 OS 交接后、IRQ 开启的任务上下文调用。默认构建没有复位、关机或写 NV 的 `sys` 入口。
@@ -170,6 +172,8 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 | `power_on_reason()`、`power_down_reason()` | `PowerOnReason`、`PowerDownReason` 分开解释 [#93 和 #94](roadmap_and_gaps.md#sys)。0 为 `Unknown(0)`，超出 1…6 的原值也保留。`raw()` 供 `periph_demo STATUS` 和既有 `Pm` 的 i32 接口使用 |
 | `heap_free()` | #23 的 OSLO 共享池估算剩余字节数。0 也可能代表池不可用。无法推断最大连续块、任务栈或 Rust APP 余量。`net::tls::oslo_free_heap()` 兼容转调 |
 | `firmware_version()`、`model()`、`serial_number()` | #135…137 返回 `Result<DeviceText, sys::Error>`。内部预清零 64 B，仅 `as_bytes()` 暴露有效前缀。底座失败保留 `Os(rc)`，成功但空或无尾零则拒绝。SN 属敏感标识，按需查询，类型不派生 `Debug` 或 `Display`。#140 硬件版本是空桩，不提供接口 |
+
+[核] `accept-demo` 刷后首次 `SYS` 和一次 Rust Panic 热复位后的 `SYS` 均读到型号 `EC200A`、固件 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905`，SN 只报告成功及 17 B。两次上电原码均为 `2 Reset`，关机原码均为 `0 Unknown(0)`。`heap_free()` 分别为 1,795,040 B 和 1,919,648 B。两次启动采样时点不同，原因码本身无法区分这两次复位，也不能从堆差值推算单项开销。
 
 ### 受控复位、关机和蜂窝恢复
 
@@ -195,6 +199,15 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 
 [核] [v2](../../crates/ec200a-hal/src/fs/nv/v2.rs) 仅接受 512 和 1,024 B。用 `NvWorkspace::new()` 在静态区常量初始化，分别占 1,074 / 2,098 B。由一个普通任务独占，避免在小栈上构造或搬动工作区。写前重扫 A/B，未知 I/O 或同序异文时拒写。独立文件保存 v1 和两档 v2，升级由应用显式读旧、写新、核对并保留旧槽。#445 仍会按原厂头分配 OSLO 堆。[未] 卷映射、容量余量与断电可靠性。详见[记录格式](roadmap_and_gaps.md#nv-扩容与跨复位记录)。
 
+[核] 同一 EVB 上，`NV2` 以独立键 `accp23` 在两档空槽上各写两份不同的满载数据。下表从 `rtc::Instant` 取 #111 差值，按标称 32,768 Hz 换算。计时覆盖单次 `save` 及其内部回读，另做的逐字节 `load` 比较和同值保存不计入。
+
+| 容量 | A 槽，序号 1 | B 槽，序号 2 | 同值 `save_if_changed` 后再读 |
+|---|---:|---:|---|
+| 512 B | 372 tick，11.352 ms | 482 tick，14.709 ms | 仍为 B:2，512 B 一致 |
+| 1,024 B | 332 tick，10.131 ms | 519 tick，15.838 ms | 仍为 B:2，1,024 B 一致 |
+
+[核] 四次写入的返回内容、槽、序号及独立读回全部匹配。测试未访问 `rust_ab_test`。[未] 这些单次样本不代表最坏写入延迟，未量测物理擦写次数或断电原子性。
+
 [核] 应用显式启用 `ec200a-rt/panic-record`（含 `crash`）与 `ec200a-hal/periph`。前者只在底座交接验证后启用 Rust panic 记录，沿用 [CRSH 保留区](../../crates/ec200a-rt/src/crash/record.rs)。没有新增保留地址，不自动安装 OSLO 钩子或发起复位。正常启动后，应用在 IRQ 开启的任务上下文按需调用以下函数。运行时只接收返回已核对数据的闭包，无需依赖 HAL。
 
 ```rust
@@ -209,7 +222,9 @@ fn archive(fs: &mut Fs<'_>, work: &mut NvWorkspace<512>)
 }
 ```
 
-[核] `Ok(Some(generation))` 表示完整回读匹配，RAM 已标记消费。`Ok(None)` 表示没有有效待处理摘要。`Busy`、`Storage`、`Verify`、`Changed` 均不确认消费。回调必须返回存储端的真实回读值。再次启动遇到已成功写入的相同摘要时跳过写入。首因未消费时旧钩子、`clear` 和 `write_test` 不覆盖它。`crash::record()` 仍可读已确认的黑匣子。[未] 断电、栈用尽、保留区损坏或复位打断 RAM 提交后，不能保证摘要或代次延续。未实测的持久化不应默认启用。
+[核] `Ok(Some(generation))` 表示完整回读匹配，RAM 已标记消费。`Ok(None)` 表示没有有效待处理摘要。`Busy`、`Storage`、`Verify`、`Changed` 均不确认消费。回调必须返回存储端的真实回读值。再次启动遇到已成功写入的相同摘要时跳过写入。首因未消费时旧钩子、`clear` 和 `write_test` 不覆盖它。`crash::record()` 仍可读已确认的黑匣子。[未] 断电、栈用尽、保留区损坏或复位打断 RAM 提交后，不能保证摘要或代次延续。
+
+[核] [一次 Rust Panic 热复位实测](../tooling/dev_debug_toolchain.md#accept-demo)中，触发前 `PANIC CHECK` 返回 `pending=none`。复位后首次检查在 `0x07C7F200` 的 `CRSH` 内找到第 1 代 `PAN1`，将 256 B 摘要存入专用 `rflt_panic_a`（A:1），完整回读匹配后置 `consumed=1`。随后独立 `load` 核对 NV 保留的未确认副本，再次 `PANIC CHECK` 返回 `pending=none`。检查命令有待处理摘要时会写入专用日志，开机不自动转存。
 
 ## 电源与片上外设
 
