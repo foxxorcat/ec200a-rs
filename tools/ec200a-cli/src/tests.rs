@@ -19,6 +19,8 @@ fn reject_ambiguous_flags_and_timeouts() {
         "flash --app net_demo --skip-boot --repl-port COM19",
         "flash --app invalid",
         "flash --dry-run",
+        "flash --no-flash-tools --app net_demo",
+        "flash --dry-run --no-flash-tools --swd-console file --app net_demo",
         "flash --app os_demo --project dir",
         "flash --app net_demo --out-dir dir",
         "build --manifest-path project --app os_demo",
@@ -43,9 +45,16 @@ fn reject_ambiguous_flags_and_timeouts() {
         panic!()
     };
     assert!(a.dry_run);
+    assert!(parse("init --offline --no-flash-tools").is_ok());
+    assert!(parse("flash --app net_demo --dry-run --no-flash-tools").is_ok());
     assert_eq!(a.timeout, 180);
     assert!(parse("gdb --session --stdio").is_ok());
-    assert!(parse("ramdump --port com100 --out dir --wait 0").is_ok());
+    let port = if cfg!(windows) {
+        "com100"
+    } else {
+        "/dev/ttyUSB7"
+    };
+    assert!(parse(&format!("ramdump --port {port} --out dir --wait 0")).is_ok());
     let Cli::Gdb(a) = parse("gdb --ramdump dir --elf app.elf -ex bt -ex -ex").unwrap() else {
         panic!()
     };
@@ -61,7 +70,7 @@ fn digest_vectors() {
 }
 fn sample() -> tempfile::TempDir {
     let tmp = test_dir("sample");
-    fixture(tmp.path(), 450);
+    synthetic_fixture(tmp.path(), 450);
     tmp
 }
 fn overwrite(dir: &Path, addr: usize, data: &[u8]) {
@@ -185,7 +194,7 @@ fn frames_and_pages() {
         ("pf", "38003307"),
         ("Hg3", "OK"),
         ("pc", "99000000"),
-        ("pf", hex(&fixture_layout().0.to_le_bytes()).as_str()),
+        ("pf", hex(&SYNTHETIC_PC.to_le_bytes()).as_str()),
         ("Hg4", "E01"),
         ("mb0020000,4", "3412c0d7"),
         ("M7000000,1:ab", "E01"),
@@ -260,8 +269,10 @@ fn invalid_tasks() {
     assert!(img.warnings[0].contains("cycle"));
 }
 #[test]
+#[ignore = "requires net_demo dist and arm-none-eabi-readelf"]
 fn cfi_guards() {
-    let tmp = sample();
+    let tmp = test_dir("cfi");
+    fixture(tmp.path(), 450);
     let mut img = Image::load(tmp.path()).unwrap();
     let elf = fs::read(repo().join("dist/net_demo/net_demo.elf")).unwrap();
     cfi::check_app(&img, &elf).unwrap();

@@ -1,28 +1,26 @@
-//! The RX loop owns the only serial handle. The stdin thread can block in
-//! ReadConsole without holding the port or delaying Ctrl+C teardown.
-use crate::windows::{self, Device};
+//! Only the RX loop owns the serial port, so a blocking stdin read cannot
+//! delay Ctrl+C teardown.
+use crate::platform::{self, CtrlC, Device, NativePort, STOP};
 use anyhow::{Context, Result, bail, ensure};
-use serialport::COMPort;
 use std::{
     fs::{File, OpenOptions},
     io::{self, BufRead, Read, Write},
     path::PathBuf,
     sync::{
         Arc,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
+        atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver},
     },
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use windows_sys::Win32::System::Console::{CTRL_C_EVENT, SetConsoleCtrlHandler};
 #[cfg(test)]
 mod tests;
 
 #[derive(clap::Args)]
 pub struct Options {
-    /// Explicit COM port instead of automatic REPL selection.
-    #[arg(long, value_parser = windows::parse_port, value_name = "COMx")]
+    /// Explicit COM port or /dev path instead of automatic REPL selection.
+    #[arg(long, value_parser = platform::parse_port, value_name = "PORT")]
     port: Option<String>,
     #[arg(long, default_value_t = 115200, value_parser = clap::value_parser!(u32).range(1..))]
     baud: u32,
@@ -37,32 +35,6 @@ pub struct Options {
     reconnect: bool,
 }
 
-static STOP: AtomicBool = AtomicBool::new(false);
-unsafe extern "system" fn interrupt(event: u32) -> i32 {
-    if event == CTRL_C_EVENT {
-        STOP.store(true, Ordering::Relaxed);
-        return 1;
-    }
-    0
-}
-struct CtrlC;
-impl CtrlC {
-    fn install() -> Result<Self> {
-        // SAFETY: static callback, no borrowed state or I/O on the handler thread.
-        if unsafe { SetConsoleCtrlHandler(Some(interrupt), 1) } == 0 {
-            return Err(io::Error::last_os_error()).context("installing monitor Ctrl+C handler");
-        }
-        Ok(Self)
-    }
-}
-impl Drop for CtrlC {
-    fn drop(&mut self) {
-        unsafe {
-            SetConsoleCtrlHandler(Some(interrupt), 0);
-        }
-    }
-}
-
 #[derive(Debug, PartialEq)]
 enum Link {
     Absent,
@@ -72,19 +44,19 @@ enum Link {
 const DUMP_HINT: &str = "2C7C:6000 Ramdump detected. Use ec200a-cli ramdump --out <new-dir>";
 
 // Pin automatic selection to the original parent across resets, even if its
-// MI_20 is assigned a different COM number. Never open the Dump interface.
+// MI_20 is assigned a different port name. Never open the Dump interface.
 #[derive(Default)]
 struct Selector {
     parent: Option<String>,
 }
 impl Selector {
     fn select(&mut self, devices: &[Device], explicit: Option<&str>) -> Result<Link> {
-        let mut parents = devices.iter().filter(|d| d.usb_key() == "2C7C&PID_6005");
+        let mut parents = devices.iter().filter(|d| d.is_parent());
         let mut ports = devices
             .iter()
-            .filter(|d| d.usb_key() == "2C7C&PID_6005&MI_20")
+            .filter(|d| d.is_repl())
             .filter_map(Device::port);
-        let dump = devices.iter().any(|d| d.usb_key() == "2C7C&PID_6000");
+        let dump = devices.iter().any(|d| d.is_dump());
         if dump {
             return Ok(Link::Dump);
         }
@@ -94,12 +66,12 @@ impl Selector {
         let (parent, port) = (parents.next(), ports.next());
         ensure!(
             parents.next().is_none() && ports.next().is_none(),
-            "ambiguous REPL, specify --port COMx"
+            "ambiguous REPL, specify --port PORT"
         );
         if let (Some(parent), Some(port)) = (parent, port) {
             let id = self.parent.get_or_insert_with(|| parent.id.clone());
             if *id == parent.id {
-                return Ok(Link::Ready(port.to_ascii_uppercase()));
+                return Ok(Link::Ready(platform::parse_port(port)?));
             }
         }
         Ok(Link::Absent)
@@ -221,7 +193,7 @@ fn pump(
                 return Ok(Some(e));
             }
         }
-        match windows::read_serial(port, &mut buffer) {
+        match platform::read_serial(port, &mut buffer) {
             Ok(0) => (),
             Ok(n) => output.receive(&buffer[..n])?,
             Err(e) => return Ok(Some(e)),
@@ -230,7 +202,8 @@ fn pump(
     Ok(None)
 }
 
-pub fn take_over(name: &str, port: COMPort, pending: &[u8]) -> Result<()> {
+#[cfg(windows)]
+pub fn take_over(name: &str, port: NativePort, pending: &[u8]) -> Result<()> {
     let options = Options {
         port: Some(name.into()),
         baud: 115200,
@@ -243,7 +216,7 @@ pub fn take_over(name: &str, port: COMPort, pending: &[u8]) -> Result<()> {
 pub fn run(options: Options) -> Result<()> {
     terminal(options, None, &[])
 }
-fn terminal(a: Options, mut opened: Option<(String, COMPort)>, pending: &[u8]) -> Result<()> {
+fn terminal(a: Options, mut opened: Option<(String, NativePort)>, pending: &[u8]) -> Result<()> {
     let _ctrl = CtrlC::install()?;
     let log = a
         .log
@@ -270,11 +243,14 @@ fn terminal(a: Options, mut opened: Option<(String, COMPort)>, pending: &[u8]) -
     let mut last = String::new();
     while !STOP.load(Ordering::Relaxed) {
         if opened.is_none() {
-            let link = selector.select(&windows::devices()?, a.port.as_deref())?;
+            let link = selector.select(&platform::devices()?, a.port.as_deref())?;
             let reason = match link {
-                Link::Absent => "waiting for 2C7C:6005 MI_20".to_owned(),
+                Link::Absent => {
+                    "waiting for 2C7C:6005 MI_20 (or specify --port after verifying the REPL)"
+                        .to_owned()
+                }
                 Link::Dump => DUMP_HINT.to_owned(),
-                Link::Ready(name) => match windows::serial_at(&name, a.baud, 75, false) {
+                Link::Ready(name) => match platform::serial_at(&name, a.baud, 75, false) {
                     Ok(port) => {
                         opened = Some((name, port));
                         continue;
@@ -304,6 +280,9 @@ fn terminal(a: Options, mut opened: Option<(String, COMPort)>, pending: &[u8]) -
         let error = pump(&mut port, &mut output, &rx, generation)?;
         current.store(0, Ordering::Release);
         drop(port);
+        if STOP.load(Ordering::Relaxed) {
+            break;
+        }
         let Some(e) = error else { break };
         if !a.reconnect {
             return Err(e).with_context(|| format!("serial I/O on {name}"));

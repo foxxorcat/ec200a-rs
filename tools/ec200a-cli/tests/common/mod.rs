@@ -53,8 +53,17 @@ pub fn fixture_layout() -> (u32, usize) {
 
 pub fn fixture(dir: &Path, kind: u16) {
     let (pc, bss) = fixture_layout();
-    fs::create_dir_all(dir).unwrap();
     let raw = fs::read(repo().join("dist/net_demo/net_demo.raw.bin")).unwrap();
+    fixture_with_app(dir, kind, pc, bss, &raw);
+}
+
+// Unit tests exercise thread parsing and transport without an ELF or ARM binutils.
+pub const SYNTHETIC_PC: u32 = 0x07330048;
+pub fn synthetic_fixture(dir: &Path, kind: u16) {
+    fixture_with_app(dir, kind, SYNTHETIC_PC, 0x07330100, &[0x55; 128]);
+}
+fn fixture_with_app(dir: &Path, kind: u16, pc: u32, bss: usize, raw: &[u8]) {
+    fs::create_dir_all(dir).unwrap();
     let mut ee = vec![0u8; 780];
     ee[2..4].copy_from_slice(&kind.to_le_bytes());
     ee[12..22].copy_from_slice(b"synthetic!");
@@ -82,7 +91,7 @@ pub fn fixture(dir: &Path, kind: u16) {
         0x06941874,
         &words(&[0xe92d5fff, 0xe28da03c, 0xe1a04000, 0xe59d7038]),
     );
-    put(&mut b, 0x07330000, &raw);
+    put(&mut b, 0x07330000, raw);
     assert!(bss >= 0x07330000 + raw.len());
     put(&mut b, bss, &words(&[0xcafed00d]));
     put(&mut b, EE, &words(&[0x57e2 | (!sum << 16)]));

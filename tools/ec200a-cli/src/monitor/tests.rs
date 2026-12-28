@@ -26,7 +26,11 @@ fn options_and_offline_guard() {
             "--baud",
             "9600",
             "--port",
-            "com7",
+            if cfg!(windows) {
+                "com7"
+            } else {
+                "/dev/ttyUSB7"
+            },
             "--timestamps",
             "--reconnect",
             "--log",
@@ -67,6 +71,7 @@ fn rx_log_is_visible_before_close_and_matches_stdout() {
     assert_eq!(std::fs::read(path).unwrap(), output.console);
     assert!(output.console.ends_with(b"] hello\n"));
 }
+#[cfg(windows)]
 #[test]
 fn reconnect_through_dump_pins_identity_and_rejects_ambiguity() {
     let d = |id: &str, name: &str| Device {

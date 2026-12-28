@@ -47,6 +47,38 @@ class VendorInputs(unittest.TestCase):
             sdk.prepare(self.root, self.cache, False)
         self.assertEqual(self.fw.read_bytes(), b'keep')
 
+    def test_firmware_only_never_touches_flash_tools(self):
+        raw = self.cache / sdk.FW
+        raw.write_bytes(b'zip')
+        # An unrelated or invalid engine already present must be left alone.
+        self.exe.parent.mkdir(parents=True)
+        self.exe.write_bytes(b'keep')
+        with patch.dict(sdk.DOWNLOADS, {sdk.FW: (3, hashlib.sha256(b'zip').hexdigest())}), \
+                patch.object(sdk, 'REFERENCE', (5, hashlib.sha256(b'image').hexdigest())), \
+                patch.object(sdk, 'expand_firmware', side_effect=lambda _, p: p.write_bytes(b'image')):
+            sdk.prepare(self.root, self.cache, True, flash_tools=False)
+            sdk.prepare(self.root, None, True, flash_tools=False)
+        self.assertEqual(self.fw.read_bytes(), b'image')
+        self.assertEqual(self.exe.read_bytes(), b'keep')
+
+    def test_unix_offline_python_requires_only_local_wheel(self):
+        # Simulate the Unix layout without changing the host's pathlib flavour.
+        with patch.object(sdk, 'ROOT', self.root), patch.object(sdk, 'os') as host, \
+                patch.object(sdk.subprocess, 'run') as command:
+            host.name = 'posix'
+            host.environ = {}
+            command.return_value.returncode = 1
+            (self.root / 'tools').mkdir(parents=True)
+            with self.assertRaisesRegex(ValueError, 'Offline:'):
+                sdk.setup_python(None, True)
+            sdk.setup_python(self.cache, True)
+            install, = [c.args[0] for c in command.call_args_list if 'install' in c.args[0]]
+            self.assertEqual(install[0], self.root / 'tools/.venv/bin/python3')
+            self.assertIn('--no-index', install)
+            self.assertEqual(install[install.index('--find-links') + 1], self.cache.resolve())
+            self.assertIn('--only-binary=:all:', install)
+            self.assertIn('capstone==5.0.7', install)
+
     def test_verify_converted_input_before_publication(self):
         def invalid_zip(_, target):
             target.write_bytes(b'invalid')

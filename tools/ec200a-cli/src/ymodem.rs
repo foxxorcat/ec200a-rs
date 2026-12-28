@@ -3,8 +3,9 @@
 use crate::{
     Path, PathBuf, create,
     dump::{CORE, Image},
-    fs, io, safe_name, sha256,
-    windows::{self, Device},
+    fs, io,
+    platform::{self, Device},
+    safe_name, sha256,
 };
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -21,14 +22,18 @@ const ACK: u8 = 6;
 const NAK: u8 = 21;
 const MAX_FILE: usize = 64 << 20;
 fn select(devices: &[Device], requested: Option<&str>) -> Result<Option<String>> {
+    let requested = requested.map(platform::parse_port).transpose()?;
     let mut matched = None;
     for d in devices {
-        if d.id.starts_with("USB\\VID_2C7C&PID_6000\\")
+        if d.is_dump()
             && let Some(port) = d.port()
-            && requested.is_none_or(|p| p.eq_ignore_ascii_case(port))
         {
+            let port = platform::parse_port(port)?;
+            if requested.as_ref().is_some_and(|p| p != &port) {
+                continue;
+            }
             ensure!(matched.is_none(), "multiple Dump ports, use --port");
-            matched = Some(port.to_ascii_uppercase());
+            matched = Some(port);
         }
     }
     Ok(matched)
@@ -39,7 +44,7 @@ pub struct Options {
     #[arg(long, value_name = "DIR")]
     out: PathBuf,
     /// Select a specific 2C7C:6000 Dump port.
-    #[arg(long, value_name = "COMx", value_parser = windows::parse_port)]
+    #[arg(long, value_name = "PORT", value_parser = platform::parse_port)]
     port: Option<String>,
     /// Wait for Dump enumeration.
     #[arg(long, default_value_t = 0, value_name = "SEC",
@@ -60,7 +65,7 @@ pub fn run(a: Options) -> Result<()> {
     empty(out)?;
     let start = Instant::now();
     let port = loop {
-        if let Some(p) = select(&windows::devices()?, a.port.as_deref())? {
+        if let Some(p) = select(&platform::devices()?, a.port.as_deref())? {
             break p;
         }
         ensure!(start.elapsed() < wait, "no matching 2C7C:6000 Dump port");
@@ -68,7 +73,7 @@ pub fn run(a: Options) -> Result<()> {
     };
     eprintln!("Opening {port} (2C7C:6000)");
     let mut rx = Receiver::new(
-        windows::serial(&port, a.timeout * 1000, true)?,
+        platform::serial(&port, a.timeout * 1000, true)?,
         a.block_timeout,
     )?;
     let files = rx.receive(out)?;
@@ -83,7 +88,7 @@ pub fn run(a: Options) -> Result<()> {
 fn empty(dir: &Path) -> Result<()> {
     if dir.try_exists()? {
         ensure!(
-            windows::ordinary_directory(dir)? && fs::read_dir(dir)?.next().is_none(),
+            platform::ordinary_directory(dir)? && fs::read_dir(dir)?.next().is_none(),
             "expected empty output directory"
         );
     }
@@ -138,7 +143,7 @@ fn crc16(data: &[u8]) -> u16 {
 trait Port: Read + Write {
     fn block_timeout(&mut self, ms: u32) -> io::Result<()>;
 }
-impl Port for serialport::COMPort {
+impl Port for platform::NativePort {
     fn block_timeout(&mut self, ms: u32) -> io::Result<()> {
         self.set_timeout(Duration::from_millis(ms.into()))
             .map_err(Into::into)
@@ -154,7 +159,7 @@ enum Frame {
 }
 fn read_frame(p: &mut impl Port) -> io::Result<Frame> {
     let mut marker = [0];
-    if windows::read_serial(p, &mut marker)? == 0 {
+    if platform::read_serial(p, &mut marker)? == 0 {
         return Ok(Frame::Timeout);
     }
     let size = match marker[0] {
@@ -166,7 +171,7 @@ fn read_frame(p: &mut impl Port) -> io::Result<Frame> {
     let mut buf = [0; 1028];
     let mut have = 0;
     while have < size + 4 {
-        let n = windows::read_serial(p, &mut buf[have..size + 4])?;
+        let n = platform::read_serial(p, &mut buf[have..size + 4])?;
         if n == 0 {
             return Ok(Frame::Bad);
         }

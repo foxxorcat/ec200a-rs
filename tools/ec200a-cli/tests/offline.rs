@@ -1,4 +1,4 @@
-//! Host-only process tests. Requires the five dist builds and GNU ARM GDB.
+//! Host-only process tests. The ignored cases need local builds, tools or captures.
 mod common;
 use common::*;
 use std::{
@@ -53,6 +53,7 @@ fn gdb_with_elf(source: &str, path: &std::path::Path, commands: &[&str], elf: Pa
     s
 }
 #[test]
+#[ignore = "requires vendor ZIP and dist builds"]
 fn five_dry_runs() {
     for app in [
         "bringup",
@@ -79,32 +80,48 @@ fn five_dry_runs() {
             .unwrap();
         let path = PathBuf::from(blf);
         let stage = path.ancestors().nth(3).unwrap();
-        let copy = format!("{}/SWDConsole.exe", stage.display());
-        markers(
-            &output,
-            &[
-                &format!("Staged SWDConsole SHA256 OK: {copy}"),
-                &format!("Command: \"{copy}\" -f \"{blf}\" -n 1 -t 180"),
-            ],
-        );
+        #[cfg(windows)]
+        {
+            let copy = format!("{}/SWDConsole.exe", stage.display());
+            markers(
+                &output,
+                &[
+                    &format!("Staged SWDConsole SHA256 OK: {copy}"),
+                    &format!("Command: \"{copy}\" -f \"{blf}\" -n 1 -t 180"),
+                ],
+            );
+        }
+        #[cfg(unix)]
+        assert!(output.contains("SWDConsole validation skipped"));
         assert!(!stage.exists());
     }
 }
 #[test]
+#[ignore = "requires vendor ZIP and dist builds"]
 fn temp_fallback() {
     // Force failure regardless of the account's normal TEMP permissions.
     let tmp = test_dir("temp-blocked");
     let file = tmp.path().join("file");
     fs::write(&file, b"keep").unwrap();
-    let out = run(cli().env("TMP", &file).env("TEMP", &file).args([
-        "flash",
-        "--app",
-        "net_demo",
-        "--dry-run",
-    ]));
+    let out = run(cli()
+        .env("TMP", &file)
+        .env("TEMP", &file)
+        .env("TMPDIR", &file)
+        .args([
+            "flash",
+            "--app",
+            "net_demo",
+            "--dry-run",
+            "--no-flash-tools",
+        ]));
     markers(
         &out,
-        &["TEMP unavailable", "tools/scratch/fw-", "DRY RUN PASS"],
+        &[
+            "TEMP unavailable",
+            "tools/scratch/fw-",
+            "SWDConsole validation skipped",
+            "DRY RUN PASS",
+        ],
     );
     assert_eq!(fs::read(file).unwrap(), b"keep");
     let blf = out.lines().find_map(|s| s.strip_prefix("BLF: ")).unwrap();
@@ -159,6 +176,7 @@ const TEXT_OPS: [&str; 4] = [
     "info line rust_main",
 ];
 #[test]
+#[ignore = "requires dist builds and GNU ARM debugging tools"]
 fn spi_stdio() {
     let temp = test_dir("spi");
     let log = temp.path().join("spi.log");
@@ -167,6 +185,7 @@ fn spi_stdio() {
     text_check(&s, "net_demo", "0x71846fc", "0x070e0200", "0x10")
 }
 #[test]
+#[ignore = "requires dist builds and GNU ARM debugging tools"]
 fn i2c_tcp() {
     let mut proc = cli()
         .args(["gdb", "--crash", "-", "--listen", "127.0.0.1:0"])
@@ -183,7 +202,8 @@ fn i2c_tcp() {
     assert!(lines.next().unwrap().unwrap().contains("utilities.c:2167"));
     let target = lines.next().unwrap().unwrap();
     assert!(target.starts_with("target remote 127.0.0.1:"));
-    let mut cmd = Command::new("arm-none-eabi-gdb");
+    let mut cmd =
+        Command::new(env::var_os("EC200A_GDB").unwrap_or_else(|| "arm-none-eabi-gdb".into()));
     cmd.current_dir(repo()).args([
         "-nx",
         "-nh",
@@ -202,6 +222,7 @@ fn i2c_tcp() {
     text_check(&s, "periph_demo", "0x716487c", "0x07127ec0", "0x1");
 }
 #[test]
+#[ignore = "requires dist builds and GNU ARM debugging tools"]
 fn synthetic_frames_and_fallback() {
     let temp = test_dir("sample & spaces");
     fixture(temp.path(), 450);
@@ -330,4 +351,27 @@ fn real_net_demo() {
         assert!(s.starts_with(id));
         markers(s, expected)
     }
+}
+
+#[test]
+fn stdio_snapshot_without_elf_or_vendor_files() {
+    let temp = test_dir("stdio sample");
+    synthetic_fixture(temp.path(), 450);
+    let mut child = cli()
+        .args(["gdb", "--stdio", "--ramdump"])
+        .arg(temp.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"$pf#d6+$k#6b")
+        .unwrap();
+    let result = child.wait_with_output().unwrap();
+    assert!(result.status.success());
+    assert!(result.stdout.starts_with(b"+$48003307#"));
 }

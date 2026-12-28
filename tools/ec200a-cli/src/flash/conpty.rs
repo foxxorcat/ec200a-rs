@@ -349,7 +349,7 @@ mod tests {
         // A console-only fixture. Does not launch the vendor tool or enumerate devices.
         let dir = crate::common::test_dir("ConPTY & spaces");
         let exe = std::env::current_exe()?;
-        let args = OsStr::new("--exact flash::conpty::tests::console_fixture --nocapture");
+        let args = OsStr::new("--exact flash::windows::conpty::tests::console_fixture --nocapture");
         let mut live_prompt = false;
         let mut output = Vec::new();
         let raw = dir.path().join("output");

@@ -177,6 +177,7 @@ dependencies = [
  "anyhow",
  "clap",
  "crc32fast",
+ "libc",
  "serde",
  "serde_json",
  "serialport",

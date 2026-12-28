@@ -1,6 +1,9 @@
 //! Windows inventory checks. Dry runs skip device and process enumeration.
+use super::STOP;
 use anyhow::{Context, Result, ensure};
-use serialport::{COMPort, SerialPort};
+use std::sync::atomic::Ordering;
+use windows_sys::Win32::System::Console::{CTRL_C_EVENT, SetConsoleCtrlHandler};
+pub type NativePort = serialport::COMPort;
 use std::{
     io,
     os::windows::{
@@ -8,7 +11,6 @@ use std::{
         io::{FromRawHandle, OwnedHandle},
     },
     ptr::null,
-    time::Duration,
 };
 use windows_sys::Win32::{
     Devices::DeviceAndDriverInstallation::*,
@@ -62,6 +64,15 @@ impl Device {
             .strip_prefix("USB\\VID_")
             .and_then(|s| s.split_once('\\'))
             .map_or("", |(k, _)| k)
+    }
+    pub fn is_parent(&self) -> bool {
+        self.usb_key() == "2C7C&PID_6005"
+    }
+    pub fn is_repl(&self) -> bool {
+        self.usb_key() == "2C7C&PID_6005&MI_20"
+    }
+    pub fn is_dump(&self) -> bool {
+        self.usb_key() == "2C7C&PID_6000"
     }
     pub fn port(&self) -> Option<&str> {
         let (_, s) = self.name.strip_suffix(')')?.rsplit_once('(')?;
@@ -181,29 +192,28 @@ pub fn parse_port(name: &str) -> Result<String> {
     Ok(name.to_ascii_uppercase())
 }
 
-pub fn serial(port: &str, ms: u32, dump: bool) -> Result<COMPort> {
-    serial_at(port, 115200, ms, dump)
+unsafe extern "system" fn interrupt(event: u32) -> i32 {
+    if event == CTRL_C_EVENT {
+        STOP.store(true, Ordering::Relaxed);
+        return 1;
+    }
+    0
 }
-pub fn serial_at(port: &str, baud: u32, ms: u32, dump: bool) -> Result<COMPort> {
-    ensure!(valid_port(port), "invalid COM port");
-    // Exclusive Windows open, 8N1 with no flow control. Match pyserial line
-    // levels on the Dump port only. Explicitly check both line operations.
-    let mut com = serialport::new(port, baud)
-        .timeout(Duration::from_millis(ms.into()))
-        .open_native()
-        .with_context(|| format!("opening {port}"))?;
-    com.write_data_terminal_ready(dump)
-        .with_context(|| format!("setting DTR={dump} on {port}"))?;
-    com.write_request_to_send(dump)
-        .with_context(|| format!("setting RTS={dump} on {port}"))?;
-    Ok(com)
+pub struct CtrlC;
+impl CtrlC {
+    pub fn install() -> Result<Self> {
+        // SAFETY: static callback, no borrowed state or I/O on the handler thread.
+        if unsafe { SetConsoleCtrlHandler(Some(interrupt), 1) } == 0 {
+            return Err(io::Error::last_os_error()).context("installing monitor Ctrl+C handler");
+        }
+        Ok(Self)
+    }
 }
-
-// A serialport timeout is the old zero-byte read. Keep other I/O errors fatal.
-pub fn read_serial(port: &mut impl io::Read, buf: &mut [u8]) -> io::Result<usize> {
-    match port.read(buf) {
-        Err(e) if e.kind() == io::ErrorKind::TimedOut => Ok(0),
-        other => other,
+impl Drop for CtrlC {
+    fn drop(&mut self) {
+        unsafe {
+            SetConsoleCtrlHandler(Some(interrupt), 0);
+        }
     }
 }
 

@@ -1,4 +1,4 @@
-//! Windows host tools. No firmware crates or online operations during build/test.
+//! Host tools. No firmware crates or online operations during build/test.
 use anyhow::{Context, Result, bail};
 use clap::Parser;
 use sha2::{Digest, Sha256};
@@ -16,15 +16,15 @@ mod dump;
 mod flash;
 mod gdb;
 mod monitor;
+mod platform;
 mod project;
 mod rsp;
 #[cfg(test)]
 mod tests;
-mod windows;
 mod ymodem;
 
 #[derive(Parser)]
-#[command(version, about = "EC200A BETA0905 Windows host tools")]
+#[command(version, about = "EC200A BETA0905 host tools")]
 enum Cli {
     /// Prepare the SDK and optionally create, build and preflight a standalone project.
     Init(build::Init),
@@ -32,7 +32,7 @@ enum Cli {
     New(project::New),
     /// Build, check, package and verify a firmware image without device access.
     Build(project::Source),
-    /// FULL vendor flash (boot, FS and calibration at risk). Use --dry-run for offline checks.
+    /// Windows-only FULL vendor flash (boot, FS and calibration at risk). Use --dry-run for offline checks.
     Flash(flash::Options),
     /// Interactive serial terminal. Auto-select the unique 2C7C:6005 MI_20 REPL.
     Monitor(monitor::Options),

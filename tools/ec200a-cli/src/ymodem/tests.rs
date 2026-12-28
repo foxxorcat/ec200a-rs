@@ -1,5 +1,5 @@
 use super::*;
-use crate::common::{fixture, test_dir};
+use crate::common::{synthetic_fixture as fixture, test_dir};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 fn block(n: u8, data: &[u8]) -> Vec<u8> {
@@ -311,6 +311,7 @@ fn rejects() {
         .is_err()
     );
 }
+#[cfg(windows)]
 #[test]
 fn port_filter() {
     let dev = |port, pid| Device {
@@ -333,7 +334,7 @@ fn disconnect_is_not_a_timeout() {
         }
     }
     assert_eq!(
-        windows::read_serial(&mut Disconnect, &mut [0])
+        platform::read_serial(&mut Disconnect, &mut [0])
             .unwrap_err()
             .kind(),
         io::ErrorKind::BrokenPipe

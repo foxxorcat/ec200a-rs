@@ -143,6 +143,10 @@ def acquire(name, tmp, cache, offline):
     return path
 
 
+def python_in_venv(venv):
+    return venv / 'Scripts' / 'python.exe' if os.name == 'nt' else venv / 'bin' / 'python3'
+
+
 def setup_python(cache, offline):
     probe = ['-B', '-c', 'import capstone, lzma']
     if subprocess.run([sys.executable, *probe], stderr=subprocess.DEVNULL).returncode == 0:
@@ -150,19 +154,31 @@ def setup_python(cache, offline):
     if os.environ.get('EC200A_PYTHON'):
         raise ValueError('EC200A_PYTHON requires capstone and lzma. Unset it for automatic setup.')
     venv = ROOT / 'tools' / '.venv'
-    python = venv / 'Scripts' / 'python.exe'
+    python = python_in_venv(venv)
     with tempfile.TemporaryDirectory(dir=ROOT / 'tools') as tmp:
-        wheel = acquire(WHEEL, tmp, cache, offline)
+        # Only the Windows x64 wheel has a pinned file hash. On Unix let pip
+        # match the host architecture and ABI. Never install a source package.
+        if os.name == 'nt':
+            args = ['--no-index', acquire(WHEEL, tmp, cache, offline)]
+        else:
+            args = ['--only-binary=:all:', 'capstone==5.0.7']
+            if offline:
+                if not cache:
+                    raise ValueError('Offline: supply a native Capstone 5.0.7 wheel with --cache-dir '
+                                     'or use EC200A_PYTHON with capstone and lzma installed.')
+                args = ['--no-index', '--find-links', cache.resolve(), *args]
         if not python.is_file():
             subprocess.run([sys.executable, '-m', 'venv', venv], check=True)
         subprocess.run([python, '-m', 'pip', '--isolated', 'install', '--disable-pip-version-check',
-                        '--no-index', '--no-deps', wheel], check=True)
+                        '--no-deps', *args], check=True)
         subprocess.run([python, *probe], check=True)
 
 
-def prepare(root, cache, offline):
-    for name, dest, required in [(FW, root / 'vendor' / FW, REFERENCE),
-                                 (TOOLS, root / 'tools' / 'swdconsole' / ENGINE, CONSOLE)]:
+def prepare(root, cache, offline, *, flash_tools=True):
+    inputs = [(FW, root / 'vendor' / FW, REFERENCE)]
+    if flash_tools:
+        inputs.append((TOOLS, root / 'tools' / 'swdconsole' / ENGINE, CONSOLE))
+    for name, dest, required in inputs:
         if dest.exists() or dest.is_symlink():
             if name == FW and dest.is_file() and dest.stat().st_size == DOWNLOADS[FW][0]:
                 raise ValueError(f'{dest}: move the original download outside vendor/ and use --cache-dir')
@@ -191,10 +207,13 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--setup-python', action='store_true')
     parser.add_argument('--offline', action='store_true')
+    parser.add_argument('--no-flash-tools', action='store_true',
+                        help='Skip the Windows-only QPYcom download and SWDConsole extraction')
     parser.add_argument('--cache-dir', type=Path)
     args = parser.parse_args()
     try:
-        prepare(ROOT, args.cache_dir, args.offline)
+        prepare(ROOT, args.cache_dir, args.offline,
+                flash_tools=os.name == 'nt' and not args.no_flash_tools)
         if args.setup_python:
             setup_python(args.cache_dir, args.offline)
     except (OSError, ValueError, zipfile.BadZipFile) as exc:

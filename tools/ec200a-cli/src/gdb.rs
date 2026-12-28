@@ -124,7 +124,8 @@ pub fn run(a: Options) -> Result<()> {
         .strip_prefix(&root)?
         .to_string_lossy()
         .replace('\\', "/");
-    let mut cmd = Command::new("arm-none-eabi-gdb");
+    let mut cmd =
+        Command::new(env::var_os("EC200A_GDB").unwrap_or_else(|| "arm-none-eabi-gdb".into()));
     cmd.current_dir(&root)
         .args(["-nx", "-nh", "-iex", "set auto-load off"]);
     let target = if let Some(addr) = a.listen.as_deref() {
@@ -137,18 +138,28 @@ pub fn run(a: Options) -> Result<()> {
         });
         target
     } else {
-        let exe = env::current_exe()?
-            .to_str()
-            .context("invalid executable path")?
-            .replace('\\', "/");
-        ensure!(
-            !exe.contains(['%', '!', '"', '\r', '\n']),
-            "unsupported pipe executable path"
-        );
         cmd.env("EC200A_SESSION_KIND", kind)
             .env("EC200A_SESSION_PATH", std::path::absolute(path)?)
             .env("EC200A_SESSION_SHA", digest);
-        format!("| \"{exe}\" gdb --stdio --session")
+        #[cfg(unix)]
+        {
+            // The executable path may contain shell metacharacters. Keep the
+            // command constant and quote the variable at the POSIX shell.
+            cmd.env("EC200A_SESSION_EXE", env::current_exe()?);
+            r#"| "$EC200A_SESSION_EXE" gdb --stdio --session"#.to_owned()
+        }
+        #[cfg(windows)]
+        {
+            let exe = env::current_exe()?
+                .to_str()
+                .context("invalid executable path")?
+                .replace('\\', "/");
+            ensure!(
+                !exe.contains(['%', '!', '"', '\r', '\n']),
+                "unsupported pipe executable path"
+            );
+            format!("| \"{exe}\" gdb --stdio --session")
+        }
     };
     let mut script =
         format!("set pagination off\nset width 0\nset remotetimeout 10\ntarget remote {target}\n");
@@ -174,7 +185,7 @@ pub fn run(a: Options) -> Result<()> {
         .arg("-x")
         .arg(format!("{relative}/init.gdb"))
         .status()
-        .context("launch arm-none-eabi-gdb")?;
+        .context("launch arm-none-eabi-gdb (or set EC200A_GDB)")?;
     ensure!(status.success(), "GDB exited with {status}");
     Ok(())
 }

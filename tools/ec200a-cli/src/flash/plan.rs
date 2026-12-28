@@ -379,6 +379,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires vendor ZIP and net_demo dist"]
     fn altered_descriptor_and_original_app_rejected() {
         let vendor = fs::read(repo().join(format!("vendor/{TOP}.zip"))).unwrap();
         let mut reference = archive(&vendor).unwrap();

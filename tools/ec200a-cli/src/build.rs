@@ -1,5 +1,5 @@
 //! Host-only SDK orchestration. No shell, USB, serial or vendor process.
-use crate::{create, project::Project, root, sha256, windows};
+use crate::{create, platform, project::Project, root, sha256};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env, fs,
@@ -23,6 +23,9 @@ pub struct Init {
     /// Local source for the BETA0002 and QPYcom ZIPs and optional Capstone wheel.
     #[arg(long)]
     cache_dir: Option<PathBuf>,
+    /// Skip QPYcom and the Windows-only SWDConsole (automatic on Unix).
+    #[arg(long)]
+    no_flash_tools: bool,
 }
 
 fn run(cmd: &mut Command) -> Result<()> {
@@ -35,11 +38,16 @@ fn python(sdk: &Path) -> PathBuf {
     if let Some(p) = env::var_os("EC200A_PYTHON").filter(|p| !p.is_empty()) {
         return p.into();
     }
-    let venv = sdk.join("tools/.venv/Scripts/python.exe");
+    let (path, fallback) = if cfg!(windows) {
+        ("Scripts/python.exe", "python")
+    } else {
+        ("bin/python3", "python3")
+    };
+    let venv = sdk.join("tools/.venv").join(path);
     if venv.is_file() {
         venv
     } else {
-        "python".into()
+        fallback.into()
     }
 }
 
@@ -63,9 +71,10 @@ fn tool(name: &str) -> Result<PathBuf> {
         );
         return Ok(path);
     }
+    let suffix = env::consts::EXE_SUFFIX;
     for bin in [
-        format!("llvm-{name}.exe"),
-        format!("arm-none-eabi-{name}.exe"),
+        format!("llvm-{name}{suffix}"),
+        format!("arm-none-eabi-{name}{suffix}"),
     ] {
         for dir in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
             let path = dir.join(&bin);
@@ -77,7 +86,7 @@ fn tool(name: &str) -> Result<PathBuf> {
     let path = PathBuf::from(rustc_print("sysroot", &[])?)
         .join("lib/rustlib")
         .join(rustc_print("host-tuple", &[])?)
-        .join(format!("bin/llvm-{name}.exe"));
+        .join(format!("bin/llvm-{name}{suffix}"));
     ensure!(
         path.is_file(),
         "missing {name}: install llvm-tools or set {key}"
@@ -99,6 +108,10 @@ pub fn init(a: Init) -> Result<()> {
         .arg("-B")
         .arg(sdk.join(SCRIPTS).join("vendor_inputs.py"))
         .arg("--setup-python");
+    let no_flash_tools = cfg!(unix) || a.no_flash_tools;
+    if no_flash_tools {
+        prepare.arg("--no-flash-tools");
+    }
     if a.offline {
         prepare.arg("--offline");
     }
@@ -137,10 +150,15 @@ pub fn init(a: Init) -> Result<()> {
             new.arg("--name").arg(name);
         }
         run(&mut new)?;
-        run(Command::new(&exe)
+        let mut check = Command::new(&exe);
+        check
             .env("CARGO_NET_OFFLINE", "true")
             .args(["flash", "--build", "--dry-run", "--project"])
-            .arg(path))?;
+            .arg(path);
+        if no_flash_tools {
+            check.arg("--no-flash-tools");
+        }
+        run(&mut check)?;
     }
     println!("SDK ready: {}", env::current_exe()?.display());
     Ok(())
@@ -152,11 +170,14 @@ impl Project {
         if self.manifest.is_none() {
             let parent = dist.parent().unwrap();
             fs::create_dir_all(parent)?;
-            ensure!(windows::ordinary_directory(parent)?, "refusing linked dist");
+            ensure!(
+                platform::ordinary_directory(parent)?,
+                "refusing linked dist"
+            );
         }
         fs::create_dir_all(dist)?;
         ensure!(
-            windows::ordinary_directory(dist)?,
+            platform::ordinary_directory(dist)?,
             "refusing linked output directory"
         );
         if let Some(path) = &self.manifest {

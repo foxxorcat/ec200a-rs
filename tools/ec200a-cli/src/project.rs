@@ -59,7 +59,7 @@ pub fn new(options: New) -> Result<()> {
             &path
                 .to_str()
                 .context("SDK path must be UTF-8")?
-                .replace('\\', "/"),
+                .replace(std::path::MAIN_SEPARATOR, "/"),
         )?)
     };
     let manifest = include_str!("../template/Cargo.toml.in")

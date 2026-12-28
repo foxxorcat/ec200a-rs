@@ -14,9 +14,13 @@
 
 [打包](../tools/build/pack_zip.py)、[校验](../tools/build/verify_zip.py)和[主机预检](../tools/ec200a-cli/src/flash/plan.rs)使用 SDK 本地参考包。可分别用 `--layout-ref` 和 `--ref` 对照本地 BETA0001 原件。任何情况下都不能混入 BETA0606 镜像。含厂商内容的下载包只输出到本地 `dist/`，不得提交。
 
+Linux、macOS 自动跳过 QPYcom 和 SWDConsole。Windows 也可使用 `init --no-flash-tools`，后续 `flash --dry-run` 需同样加 `--no-flash-tools`。此选项保留固件校验，不能用于真实下载。[公开 CI](../.github/workflows/ci.yml) 仅用合成样本，不需要此处的任何下载文件。
+
 ## 校验原包
 
-离线缓存按原名放置下列下载文件，使用已含 Capstone 的解释器时可省略 [Windows x64 wheel](https://pypi.org/project/capstone/5.0.7/#files)。在 Windows 上可用 `certutil -hashfile 文件名 SHA256` 独立核对。
+离线缓存按原名放置当前平台需要的文件，使用已含 Capstone 的解释器时可省略 [Windows x64 wheel](https://pypi.org/project/capstone/5.0.7/#files)。在 Windows 上可用 `certutil -hashfile 文件名 SHA256` 独立核对。
+
+Linux 和 macOS 建议用 `EC200A_PYTHON` 指向已安装 Capstone 和 lzma 的 Python 3。否则需能创建 venv，pip 将按平台匹配 Capstone 5.0.7 二进制 wheel。离线模式只从指定的本地缓存查找。下表的 wheel 哈希仅对应 Windows x64，其他平台请事先从可信来源独立核验。
 
 ```text
 5c1b295c6e0d04e645754d01824c1b68623af1f14d50e934b5437c290436e8bb  QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip
