@@ -1,6 +1,6 @@
 # ec200a-rs
 
-ec200a-rs 是面向 **EC200A-CNHA（ASR1803S，ARMv7-R）** 的 `no_std` Rust 开发套件，适配 **BETA0905** 底座。它提供硬件抽象层（HAL）、运行时和 Windows 命令行工具 `ec200a-cli`。你可以从 `rust_main` 开始编写 4G 应用，沿用原厂 OSLO 的 ThreadX 和蜂窝协议栈。
+ec200a-rs 是面向 **EC200A-CNHA（ASR1803S，ARMv7-R）** 的 `no_std` Rust 开发套件，适配 **BETA0905** 底座。它提供硬件抽象层（HAL）、运行时和 Windows 命令行工具 `ec200a-cli`。你可以从 `#[ec200a_rt::entry]` 标记的 `main` 开始编写 4G 应用，沿用原厂 OSLO 的 ThreadX 和蜂窝协议栈。
 
 > 本项目为非官方独立开源项目，与移远通信（Quectel）和 ASR 无关联，不分发原厂固件或下载工具。刷机可能导致数据丢失或设备变砖，接线错误可能损坏硬件。请自行确认授权并承担风险。
 
@@ -56,28 +56,37 @@ CLI 烧录已预检的包，等待 USB 重新枚举，然后用 `PING` 探测应
 
 ## 代码预览
 
-下面节选自[项目模板](tools/ec200a-cli/template/main.rs)的 `rust_main` 函数体。模板已导入 `ec200a_hal::prelude::*`，在任务中取得外设所有权，打开 USB 串口并写出第一行消息。
+这是[项目模板](tools/ec200a-cli/template/main.rs)的开头。在无参数、永不返回的 `main` 上加 `#[ec200a_rt::entry]` 即可，运行时默认提供这个宏。
 
 ```rust
-let p = Peripherals::take().unwrap();
-// SAFETY: sole REPL owner, task context, no RX callback installed.
-let rc = unsafe {
-    port3::enable_tx();
-    port3::open()
-};
-if !matches!(rc, 0 | -2) {
-    loop {
-        let _ = Task::sleep_ms(1000);
+#![no_std]
+#![no_main]
+
+use ec200a_hal::{download, prelude::*};
+
+// The runtime starts this task only after checking the BETA0905 hand-off.
+#[ec200a_rt::entry]
+fn main() -> ! {
+    let p = Peripherals::take().unwrap();
+    // SAFETY: sole REPL owner, task context, no RX callback installed.
+    let rc = unsafe {
+        port3::enable_tx();
+        port3::open()
+    };
+    if !matches!(rc, 0 | -2) {
+        loop {
+            let _ = Task::sleep_ms(1000);
+        }
     }
+    let mut repl = Port3::new(p.port3);
+    let _ = repl.write_all(b"EC200A ready\r\n");
+    serve(repl)
 }
-let mut repl = Port3::new(p.port3);
-let _ = repl.write_all(b"EC200A ready\r\n");
-let mut line = [0; 32];
-let mut used = 0;
-let mut buf = [0; 64];
 ```
 
-`port3::open()` 返回 `0` 表示打开成功，`-2` 表示已经打开。后续循环把 `buf` 收到的字节拼成一行，再处理命令。添加业务逻辑时请保留 `BOOT` 分支，以便下次从串口进入下载模式。
+这里的 `unsafe` 只用于打开 USB 串口。`0` 表示打开成功，`-2` 表示已打开。后面的 `serve` 按行处理命令，请保留 `BOOT` 分支以便再次进入下载模式。
+
+需要并发时，可用 `spawn_task!` 启动独立的 ThreadX 线程，也可用 `#[embassy_executor::main(...)]` 启动异步执行器。见[入口与线程示例](docs/hal/hal_api.md#入口与线程)。
 
 ## 内置示例
 
@@ -109,7 +118,7 @@ let mut buf = [0; 64];
 
 ## 开发与测试
 
-[ec200a-sys](crates/ec200a-sys/) 对接底座 ABI，[ec200a-rt](crates/ec200a-rt/) 提供运行时，[ec200a-hal](crates/ec200a-hal/) 封装外设与网络。三个 crate 均为 `no_std`、零 `alloc`。[示例](apps/)中只有 `embassy_demo` 安装应用层分配器。主机 CLI 和离线测试位于 [tools/](tools/README.md)。
+[ec200a-sys](crates/ec200a-sys/) 对接底座 ABI，[ec200a-rt](crates/ec200a-rt/) 提供运行时，[ec200a-hal](crates/ec200a-hal/) 封装外设与网络。三个 crate 均为 `no_std`、零 `alloc`。[入口宏](crates/ec200a-macros/)只在主机编译时运行。[示例](apps/)中只有 `embassy_demo` 安装应用层分配器。主机 CLI 和离线测试位于 [tools/](tools/README.md)。
 
 离线测试前准备好依赖缓存。CLI 集成测试还需要五个示例的构建产物，以及 PATH 中的 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。详见 [HAL 接口与测试方法](docs/hal/hal_api.md)和[仓库开发约定](AGENTS.md)。
 

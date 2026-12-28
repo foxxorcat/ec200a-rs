@@ -50,6 +50,17 @@ fn external_project_offline() {
     let manifest = fs::read(project.join("Cargo.toml")).unwrap();
     invoke(base, &init, false);
     assert_eq!(manifest, fs::read(project.join("Cargo.toml")).unwrap());
+    let source = fs::read_to_string(project.join("src/main.rs"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    let preview = source.split_once("\nfn serve(").unwrap().0;
+    let readme = fs::read_to_string(sdk.join("README.md"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(
+        readme.contains(&format!("```rust\n{preview}```")),
+        "README template preview differs"
+    );
     assert!(project.join("Cargo.lock").is_file());
     assert!(project.join(".cargo/config.toml").is_file());
     for path in ["vendor", "tools", "link.ld", "ec200a.ld"] {
@@ -57,25 +68,12 @@ fn external_project_offline() {
     }
     assert!(first.contains("BUILD PASS  app=board-demo"));
     let dist = project.join("dist/board-demo");
-    for file in ["check.txt", "verify.txt", "verify_orig_roundtrip.txt"] {
-        let report = fs::read_to_string(dist.join(file)).unwrap();
-        assert!(report.contains("0 checks failed,"));
-        if file == "check.txt" {
-            for id in ["L1 ", "E8a ", "D2 ", "D3 ", "W1 ", "A1 ", "IRQ1 ", "SDK1 "] {
-                assert!(report.contains(&format!("[PASS] {id}")));
-            }
-        }
-        println!(
-            "{file}: {}",
-            report.lines().find(|l| l.starts_with("RESULT:")).unwrap()
-        );
-    }
+    check_image(&dist, "sync");
     // Use a relative manifest from the external CWD and reuse the output safely.
     fs::write(dist.join("keep.txt"), b"keep").unwrap();
     invoke(&project, &["build", "--manifest-path", "Cargo.toml"], true);
     assert_eq!(fs::read(dist.join("keep.txt")).unwrap(), b"keep");
     let bytes = fs::read(dist.join("app.bin")).unwrap();
-    println!("board-demo app.bin: {} B", bytes.len());
     let dry = [
         "flash",
         "--manifest-path",
@@ -138,7 +136,68 @@ fn external_project_offline() {
     assert_eq!(fs::read(base.join("custom output/app.bin")).unwrap(), bytes);
     fs::write(dist.join("app.bin"), b"damaged").unwrap();
     assert!(invoke(&project, &dry, false).contains("SHA-256"));
+    // Build the second independent project with the same executor version
+    // as the SDK. No changes to either of the SDK lockfiles.
+    let manifest = other.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace(
+            "[dependencies]",
+            "[dependencies]\nembassy-executor = \"=0.10.0\"",
+        )
+        .replace("ec200a-rt = {", "ec200a-rt = { features = [\"embassy\"],")
+        .replace("[\"periph\"]", "[\"periph\", \"embassy\"]");
+    fs::write(manifest, text).unwrap();
+    fs::write(
+        other.join("src/main.rs"),
+        include_bytes!("../../tests/embassy_entry.rs"),
+    )
+    .unwrap();
+    assert!(
+        Command::new("cargo")
+            .current_dir(&other)
+            .args(["generate-lockfile", "--offline"])
+            .status()
+            .unwrap()
+            .success()
+    );
+    let report = invoke(
+        &other,
+        &["flash", "--project", ".", "--build", "--dry-run"],
+        true,
+    );
+    assert!(report.contains("DRY RUN PASS app=board-demo"));
+    assert!(!report.contains("Starting SWDConsole"));
+    check_image(&other.join("dist/board-demo"), "embassy + ThreadX");
     let location = tmp.path().to_owned();
     tmp.close().unwrap();
     assert!(!location.exists());
+}
+
+fn check_image(dist: &Path, mode: &str) {
+    println!(
+        "board-demo {mode} raw: {} B, app.bin: {} B",
+        fs::metadata(dist.join("board-demo.raw.bin")).unwrap().len(),
+        fs::metadata(dist.join("app.bin")).unwrap().len()
+    );
+    for (file, passed) in [
+        ("check.txt", 28),
+        ("verify.txt", 23),
+        ("verify_orig_roundtrip.txt", 22),
+    ] {
+        let report = fs::read_to_string(dist.join(file)).unwrap();
+        assert!(
+            report.contains(&format!("0 checks failed, {passed} passed)")),
+            "{report}"
+        );
+        if file == "check.txt" {
+            for id in ["L1 ", "E8a ", "D2 ", "D3 ", "W1 ", "A1 ", "IRQ1 ", "SDK1 "] {
+                assert!(report.contains(&format!("[PASS] {id}")));
+            }
+        }
+        println!(
+            "{file}: {}",
+            report.lines().find(|l| l.starts_with("RESULT:")).unwrap()
+        );
+    }
 }

@@ -49,6 +49,66 @@ pub fn settle(delay: &mut Delay) {
 
 [核] **不提供 `nb` 读写。** `embedded-hal` 0.2.7 自身依赖 `nb` 0.1.3 → 1.1.0，HAL 无直接依赖、重导出或单独的 `embedded-hal-nb` feature。UART 和 Port3 只提供现有固有接口和字节流 Trait。[串口写入口](../abi/usb_port3.md) 可能永久等待内部信号量，HAL 不增设发送任务或队列。OSLO SPI 全双工传输是同步整笔调用，没有可独立轮询的单字发送和接收接口，故不实现 `FullDuplex<u8>`。
 
+## 入口与线程
+
+### 同步入口
+
+[核] `ec200a-rt` 默认导出 `#[ec200a_rt::entry]`，[独立项目模板](../../tools/ec200a-cli/template/main.rs)直接使用。原有手写入口仍可用。应用保留 `#![no_std]`、`#![no_main]` 和链接配置。以下片段只展示签名，完整镜像还要保留模板里的串口服务和显式软下载路径。
+
+```rust
+#[ec200a_rt::entry]
+fn main() -> ! {
+    loop {
+        let _ = ec200a_hal::os::Task::sleep_ms(1000);
+    }
+}
+```
+
+[核] [过程宏](../../crates/ec200a-macros/src/lib.rs)只使用主机标准 `proc_macro`。函数须为私有、安全、同步、无泛型、无参数的 Rust 函数，显式返回 `!`。保留依赖名 `ec200a-rt`，每个二进制只放一个入口。宏在匿名常量内生成 `.keep` 锚点和导出名为 `rust_main` 的 C ABI 函数，丢弃一个 `usize` 参数后调用原函数。不要另写锚点或同名导出。[启动桩与版本检查](../abi/boot_abi.md)仍在业务代码之前执行，主任务栈 16 KiB、优先级 100。
+
+### Embassy 异步入口
+
+[核] 在外部工程的 `[dependencies]` 中为 `ec200a-rt` 设置 `features = ["embassy"]`，并直接声明 SDK 已用的 `embassy-executor = "=0.10.0"`，不选 `platform-*`。使用异步串口时另为 HAL 启用 `["periph", "embassy"]`。上游宏生成的代码会按 `::embassy_executor` 查找依赖。
+
+```rust
+#[embassy_executor::main(entry = "ec200a_rt::entry", executor = "ec200a_rt::embassy::Executor")]
+async fn main(spawner: embassy_executor::Spawner) {
+    spawner.spawn(console().unwrap());
+}
+
+#[embassy_executor::task]
+async fn console() {
+    core::future::pending::<()>().await;
+}
+```
+
+[核] 这里用 `pending` 占位。实际串口任务见[完整异步探针](../../tools/tests/embassy_entry.rs)。`embassy` 还重导出 `ec200a_rt::embassy::{task, Spawner}`。上游宏先生成同步 `fn main() -> !`，再交给 `entry`，不要把 `entry` 直接叠在 `async fn` 上。0.10 的 `task` 函数先返回任务令牌的 `Result`，示例在 `spawn` 之前解包。
+
+[核] [适配器](../../crates/ec200a-rt/src/embassy/adapter.rs)在应用线程取得单例，成功初始化后才向启动闭包传入本地 `Spawner`。自动入口模式下，运行时检查取得 `Spawner` 的线程是否为执行器所有者。重复启动执行器或创建信号量失败时调用线程按秒休眠。沿用原有 5 ms 系统时基、临界区外的信号量等待与唤醒。不要混用自动入口与手动 `init/run`，也不要从其他线程取本地 `Spawner`。
+
+### ThreadX 线程
+
+[核] `spawn_task!` 在 HAL 默认配置下可用，也由 `os` 和 `prelude` 重导出。在已启用 IRQ 的任务上下文调用。将返回的 `Task` 保存在工作期间一直存活的变量中，从创建方丢弃句柄会请求异步删除该线程。
+
+```rust
+use ec200a_hal::prelude::*;
+
+pub fn start_worker(period_ms: u32) -> Result<Task, SpawnError> {
+    spawn_task!(name = "worker", priority = 101, stack = 4096,
+        context = period_ms, |ms: u32| {
+            loop {
+                let _ = Task::sleep_ms(ms);
+            }
+        })
+}
+```
+
+- 不传数据时省略 `context`，执行体写成 `|| { ... }`。任务体是独立函数，不能隐式捕获局部变量。上下文须为具体的 `Send + 'static` 类型，按值移交。调用表达式仍按 Rust 规则求值，失败时已传入的值也会被消费。
+- 传入不含 NUL 的非空字符串字面量，宏补终止符。优先级 `0..=252`，数字越小越优先。栈按字节传给 OSLO，宏保守要求至少 204 B 以覆盖对齐损耗。实际应为任务体、上下文和底层调用留足栈空间。Rust 侧只使用静态槽与栈，线程对象和栈由 OSLO 分配。
+- [一次性交接](../../crates/ec200a-hal/src/os/spawn.rs)以宏展开位置区分槽位，和线程名无关。配置错误返回 `InvalidConfig`，不占槽。取得槽位后先写上下文并以 Release 发布，再调用 `Task::spawn`。即使新线程先于创建函数返回，也只有一次 Acquire 能取走数据。创建失败返回 `Os(Error)` 并取回尚未交出的值。调用过创建函数后永久封槽，后续合法调用返回 `AlreadyStarted`，即使线程已退出或创建失败也一样。若线程在首次调度前就被删除，不能依赖上下文析构执行。
+
+[核] 两种入口与线程宏均已通过离线 ARM 验证。[未] 新入口在实板上的启动、抢占时序与任务栈余量仍需单独验证。
+
 ## RNG 与熵源
 
 **仅用于非安全用途。** [核] [Rng](../../crates/ec200a-hal/src/rng.rs) 采用独立的 16 B PCG32 状态，适合退避、抖动、可复现测试。禁止用于密钥、令牌、密码学 nonce 或 TLS。所有版本均不实现 `CryptoRng`。没有隐式系统熵、`getrandom` 或全局随机状态。
@@ -288,13 +348,15 @@ cargo doc -p ec200a-hal --all-features --no-deps --offline --locked
 python -B tools/tests/test_hal.py
 ```
 
-[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/tests/hal_contracts.rs)，另要求 32 个反例分别触发指定的错误，包括 v2 超容量不可构造。默认、仅 `net` 或仅 `cellular-control` 时，整机复位和关机均不可用。仅 `net` 或 `net + power-control` 均不能调用四种蜂窝控制方法。正向测试单独验证 `cellular-control` 和 `power-control`。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。另用编译反例拒绝 #140 硬件版本查询和 SN 直接 Debug 输出。主机用[外设模拟](../../tools/tests/hal_host.rs) 执行 41 个测试，覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/tests/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
+[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/tests/hal_contracts.rs)，同步、异步入口与线程宏均在 `#![forbid(unsafe_code)]` 下通过。另要求 44 个反例分别触发指定的错误。入口宏覆盖 9 种非法签名或属性用法，线程宏拒绝隐式捕获、借用局部变量和传递非 `Send` 数据。其余 32 项包括 v2 超容量不可构造。默认、仅 `net` 或仅 `cellular-control` 时，整机复位和关机均不可用。仅 `net` 或 `net + power-control` 均不能调用四种蜂窝控制方法。正向测试单独验证 `cellular-control` 和 `power-control`。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。另用编译反例拒绝 #140 硬件版本查询和 SN 直接 Debug 输出。
 
-[核] 本机 Rust 1.97.1，按 feature 依赖闭包去重后的 **1,000 组配置** 均通过 HAL Clippy 与 Rustdoc 的 `-D warnings`。组合是 5 种外设状态（关、periph、eh02、pwm、eh02+pwm）× 2 种 power-control × 5 种网络状态（关、net、tls、cellular-control、tls + cellular-control）× 2 种 embassy × 2 种 eio06 × 5 种随机数状态（关、rng、两个旧版本各自单开、两者同时开）。Rustdoc 使用 `--no-deps`。四路并行时有一次搜索索引分配失败，保留已通过的 496 组，原失败配置和其余 503 组均单路生成文档。两类检查分别对照清单核验，无重复或遗漏。全开配置另通过 ARM release 构建。`ec200a-rt` 另通过全 feature Clippy 和 Rustdoc。Windows 主机链接器仍输出 `corrupt .drectve at end of def file` 警告。
+[核] [线程测试](../../tools/tests/task_host.rs)用真实 `Task` 和模拟 FFI 验证并发争用、抢占、迟到回调、创建失败、参数校验与析构，共 4 项。主机用[外设模拟](../../tools/tests/hal_host.rs) 执行 41 个测试，覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/tests/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
 
-[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `ec200a-cli build`。下表为 LZMA 压缩后的 `app.bin` 字节数。基线由 `3c87a4e` 的 88 个输入文件独立构建，逐文件核对 Git 对象 ID 并使用全新目标目录。P2 和 P3 的五套原始镜像与 `app.bin` 分别逐字节相同。拆分两项控制权限后再次对照 `7ea03ec`，下表五套原始镜像及 `app.bin` 仍逐字节相同，两份主仓库锁文件也保持不变。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。主机 CLI 离线运行 `--include-ignored`，41 个单元测试、6 个离线集成测试和 1 个外部项目测试通过。历史 32 MiB Dump 使用同版归档 ELF，187 线程、7/7 处 OSLO CFI、线程 1/184/186/187 回放通过。该样本用于回归旧布局，未包含新增 Rust Panic。
+[核] 控制权限拆分时使用 Rust 1.97.1，按 feature 依赖闭包去重后的 **1,000 组配置** 均通过 HAL Clippy 与 Rustdoc 的 `-D warnings`。组合是 5 种外设状态（关、periph、eh02、pwm、eh02+pwm）× 2 种 power-control × 5 种网络状态（关、net、tls、cellular-control、tls + cellular-control）× 2 种 embassy × 2 种 eio06 × 5 种随机数状态（关、rng、两个旧版本各自单开、两者同时开）。Rustdoc 使用 `--no-deps`。四路并行时有一次搜索索引分配失败，保留已通过的 496 组，原失败配置和其余 503 组均单路生成文档。两类检查分别对照清单核验，无重复或遗漏。全开配置另通过 ARM release 构建。`ec200a-rt` 另通过全 feature Clippy 和 Rustdoc。Windows 主机链接器仍输出 `corrupt .drectve at end of def file` 警告。
 
-| 应用 | `3c87a4e` (B) | P2 + P3 (B) | 增量 (B) | 镜像检查通过数 | 两版 `app.bin` 的 SHA-256 |
+[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `ec200a-cli build`。下表为 LZMA 压缩后的 `app.bin` 字节数。以 `1b94cf7` 留样为基线，五套 `app.bin` 逐字节相同。入口宏随运行时提供。工作区 Release 仅对主机宏包关闭调试信息并剥离符号，ARM 端仍保留调试信息。Cargo 的依赖标识可能改变 ARM 函数排序，逐字节比对限于当前工具链与构建配置。根锁文件只增加本地宏包及其依赖关系，CLI 锁文件不变。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。主机 CLI 离线运行 `--include-ignored`，42 个单元测试、6 个离线集成测试和 1 个外部项目测试通过。历史 32 MiB Dump 使用同版归档 ELF，187 线程、7/7 处 OSLO CFI、线程 1/184/186/187 回放通过。该样本用于回归旧布局，未包含新增 Rust Panic。
+
+| 应用 | `1b94cf7` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 两版 `app.bin` 的 SHA-256 |
 |---|---:|---:|---:|---:|---|
 | bringup | 1,507 | 1,507 | 0 | 33 | `c1d16daf33532a3fbae4dc7f467d595a07b4f78b66c7acaf3b4c62c7aaf620e3` |
 | embassy_demo | 6,847 | 6,847 | 0 | 42 | `f005736e964354f79da9a5950139f275e93c554d42ac4ced0c099efbae9095eb` |

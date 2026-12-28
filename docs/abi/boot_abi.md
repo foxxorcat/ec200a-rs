@@ -87,6 +87,7 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
      `ql_rtos_task_create(&TASK_HANDLE, 0x4000, 100, "rust_main", rust_task_stub|1, NULL)`；
      rc 记入诊断块 `+0x0c` 并返回（**无论 rc 是否为 0，都不复位**）。
 * 任务入口 `rust_task_stub`：Thumb `movw/movt r12,#rust_main; bx r12`（把 r0 原样传给 `rust_main`）。
+* [核] 运行时默认导出的[入口宏](../../crates/ec200a-macros/src/lib.rs)提供 `.keep` 和 `rust_main`。宏生成的 `extern "C" fn(usize) -> !` 忽略 r0，调用无参 Rust 函数。头、Thumb 桩、任务参数和交接校验仍由运行时提供。手写入口保持可用。
 * 失败语义：`[app+8]` 返回后 `quec_open` 任务被删（`0x06854266` 末尾 `b.w 0x6A86522`），
   因此所有 USB 收发必须在**新建的 Rust 任务**里做；若建任务失败，仅记录错误码，OSLO/COM15 AT 口继续存活。
 
@@ -201,10 +202,11 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
 
 ### 6.5 embassy 运行时（`crates/ec200a-rt/src/embassy.rs`，feature `embassy`，默认关闭）
 
+* [核] 启用 `embassy` 时，[适配器](../../crates/ec200a-rt/src/embassy/adapter.rs)实现上游 0.10.0 的 `Executor::new()` 与 `run(&'static mut self, start: impl FnOnce(Spawner)) -> !`。适配器读取 `ql_rtos_task_get_current_ref`，拒绝空引用或已有的信号量句柄，用原子操作登记唯一自动入口线程。初始化成功后才传出本地 `Spawner`，自动入口模式下再次取用会核对当前线程。自动入口复用下述信号量与执行器，不能再手动初始化。见[完整写法](../hal/hal_api.md#embassy-异步入口)。
 * **Executor**：`embassy_executor::raw::Executor`（`!Sync`、`new()` 非 const → 放入 `UnsafeCell<MaybeUninit<Executor>>`
   静态单元，由 `init()` 写入；`init()` 同时直接调 `ql_rtos_semaphore_create` 建唤醒信号量
   （计数 0 → 上限 `0xFFFF_FFFE`），原始句柄存 `PenderSem` 并镜像到 `AtomicU32` 供 `__pender` 使用。
-  `ec200a-rt` **只依赖 `ec200a-sys`**：唤醒信号量、时钟与睡眠都直接走 `ec200a_sys::ffi`，
+  `ec200a-rt` 的底座调用只依赖 `ec200a-sys`。唤醒信号量、时钟与睡眠都直接走 `ec200a_sys::ffi`，
   不依赖 `ec200a-hal`（切断 `rt -> hal` 反向依赖）。
 * **pender**：`#[unsafe(export_name = "__pender")] fn pender(_: *mut ())` → 直接调 `ql_rtos_semaphore_release(handle)`
   （仅释放信号量，不重入 `poll()`；未初始化时安全跳过）。

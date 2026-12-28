@@ -16,9 +16,25 @@ cargo ec200a init ../my-board --name my-board
 
 - [模板](../../tools/ec200a-cli/template/)使用独立的 `[workspace]`、`Cargo.lock` 和 `.cargo/config.toml`，目标为 `armv7r-none-eabi`。将锁文件纳入自己的版本库，忽略 `target/` 和 `dist/`。
 - `Cargo.toml` 用本机绝对 `path` 依赖 `ec200a-rt` 和 `ec200a-hal`。团队共享时可改成相对路径，例如相邻仓库的 `../ec200a-rs/crates/ec200a-rt`。另行记录 SDK 提交号，Cargo 锁文件不固定本地路径的源码版本。
-- [运行时构建脚本](../../crates/ec200a-rt/build.rs)导出 `ec200a.ld`。应用的 `build.rs` 只对二进制传入 `-Tec200a.ld`。保留 `.keep` 锚点、`rust_main` 入口和 Release 配置，无需复制链接脚本、工具或原厂包。
+- [运行时构建脚本](../../crates/ec200a-rt/build.rs)导出 `ec200a.ld`。应用的 `build.rs` 只对二进制传入 `-Tec200a.ld`。保留模板里的 `#[ec200a_rt::entry]` 和 Release 配置。宏会生成 `.keep` 锚点和 `rust_main` 导出，无需手写 C 入口或复制链接脚本。
 - 模板的 `net` feature 默认关闭，首次生成独立锁文件时已解析 HAL 的可选网络依赖。需要网络时在工程的 `[features]` 下加 `default = ["net"]`，仍可使用 `--offline --locked`。这不会启用蜂窝控制或整机电源操作。
 - 在 `src/main.rs` 写业务代码。默认模板用 `#![no_std]`、固定缓冲和 [HAL prelude](../../crates/ec200a-hal/src/prelude.rs)，启用 `periph`，未安装 Rust 分配器。启动后通过 USB port 3 输出 `EC200A ready`，整行 `PING` 返回 `PONG`。整行 `BOOT` 会触发复位进入下载模式，勿用它测试连通性。
+
+### 选择入口与并发方式
+
+`ec200a-rt` 默认提供 `#[ec200a_rt::entry]`，无需额外配置。在[模板](../../tools/ec200a-cli/template/main.rs)的 `fn main() -> !` 中，调用 `serve(repl)` 前可以插入下面这段代码。保留 `_worker` 绑定，让线程在串口服务期间持续运行。
+
+```rust
+let _worker = spawn_task!(name = "worker", priority = 101, stack = 4096, || {
+    loop {
+        let _ = Task::sleep_ms(250);
+    }
+}).unwrap();
+```
+
+每个调用点只能启动一次。需要传入数据时用[带上下文的写法](../hal/hal_api.md#threadx-线程)。线程创建可能失败，产品代码应处理 `SpawnError`。
+
+要改用 Embassy，可直接参考[异步入口与完整串口服务](../../tools/tests/embassy_entry.rs)。为外部项目的 `ec200a-rt` 添加 `features = ["embassy"]`，HAL 的 features 改为 `["periph", "embassy"]`，并在 `[dependencies]` 中添加 `embassy-executor = "=0.10.0"`，不要选择其他平台执行器。在**独立项目目录**运行 `cargo generate-lockfile --offline`，然后回到 SDK 目录。异步入口写法及执行器约束见[HAL 指南](../hal/hal_api.md#embassy-异步入口)。
 
 ## 3. 修改后重建
 

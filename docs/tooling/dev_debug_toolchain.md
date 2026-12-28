@@ -18,7 +18,7 @@
 
 ### Windows 主机工具 ec200a-cli
 
-[核] [独立 Cargo 包](../../tools/ec200a-cli/) 提供 `init`、`new`、`build`、`flash`、`monitor`、`ramdump` 和 `gdb` 子命令。`workspace.exclude` 隔离固件的八个包，根工作区继续使用 `armv7r-none-eabi`。主机包自带 `[workspace]`、锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从根目录执行 `cargo ec200a` 会自动选用 `--target host-tuple`。直接传主机包清单给 Cargo 时需显式指定该目标。仓库内测试数据和主机缓存写入已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。外部项目测试使用仓库外的临时目录。
+[核] [独立 Cargo 包](../../tools/ec200a-cli/) 提供 `init`、`new`、`build`、`flash`、`monitor`、`ramdump` 和 `gdb` 子命令。`workspace.exclude` 将 CLI 与根工作区隔离。根工作区的三个固件库和五个示例使用 `armv7r-none-eabi`，`ec200a-macros` 由主机编译。主机包自带 `[workspace]`、锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从根目录执行 `cargo ec200a` 会自动选用 `--target host-tuple`。直接传主机包清单给 Cargo 时需显式指定该目标。仓库内测试数据和主机缓存写入已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。外部项目测试使用仓库外的临时目录。
 
 [核] Windows 主机使用 Rust/Cargo 1.97.1 和 `x86_64-pc-windows-gnu`。以下版本取自[独立锁文件](../../tools/ec200a-cli/Cargo.lock)，在本机用已有的 crates.io 缓存和 `--offline --locked` 构建。`build` 和 `flash --build` 共用 [Rust 构建入口](../../tools/ec200a-cli/src/build.rs)，通过独立参数调用 Cargo、objcopy 和 Python，不依赖 PowerShell。实际下载调用本机 SWDConsole，交互回放调用 GNU ARM GDB。
 
@@ -43,7 +43,7 @@ cargo --offline ec200a gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf d
 | 子命令 | [核] 实现范围 | 验收依据 |
 |---|---|---|
 | [init](../../tools/build/vendor_inputs.py) | 下载时检查长度及 SHA-256，保留内外 ZIP 的压缩流，重建本地参考包。从 QPYcom 只取指定引擎，另按需安装已校验的 Capstone wheel | [离线测试](../../tools/tests/test_vendor_inputs.py)覆盖缺失、损坏、保留已有文件、转换失败和真实缓存复用 |
-| [new / build](../../tools/ec200a-cli/src/project.rs) | [独立项目](quickstart.md)使用本地路径依赖和独立锁文件，调用 SDK 打包工具 | [外部集成测试](../../tools/ec200a-cli/tests/project.rs)覆盖中文路径、同名工程隔离、默认和自定义输出及预检 |
+| [new / build](../../tools/ec200a-cli/src/project.rs) | [独立项目](quickstart.md)使用本地路径依赖和独立锁文件，调用 SDK 打包工具 | [外部集成测试](../../tools/ec200a-cli/tests/project.rs)覆盖同步入口模板、Embassy 入口与 ThreadX 线程、中文路径、同名工程隔离、默认和自定义输出及预检 |
 | [flash](../../tools/ec200a-cli/src/flash.rs) | [计划解析](../../tools/ec200a-cli/src/flash/plan.rs) 核对原厂文件、APP 填充、13 项校验字与擦除区。隔离运行 SWDConsole | §1.3–1.4，下载与应用存活分别判定 |
 | [monitor](../../tools/ec200a-cli/src/monitor.rs) | 串口双向收发、接收时间戳和日志、重连与 Dump 提示 | [核] [实机自动选口、热复位重连、日志、Ctrl+C 和句柄释放](#accept-demo)。[未] `flash --monitor` 直接交接 |
 | [ramdump](../../tools/ec200a-cli/src/ymodem.rs) | 单个 `2C7C:6000`，单 C 握手、CRC16、重复帧和特殊长度，空终帧 ACK 后回读文件并写 `manifest.json` | §4.3.4，Windows 实机接收与自动复位 |
@@ -70,7 +70,9 @@ cargo test --offline --locked
 cargo test --offline --locked -- --include-ignored
 ```
 
-[核] 本次用 `ec200a-cli build` 重建五个应用并由 `five_dry_runs` 分别离线预检。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `33 / 42 / 36 / 45 / 41`，各含 `IRQ1`。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --offline --locked` 通过，根锁文件未变。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。
+[核] 本次用 `ec200a-cli build` 重建五个应用并由 `five_dry_runs` 分别离线预检。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `33 / 42 / 36 / 45 / 41`，各含 `IRQ1`。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --all-targets --offline --locked` 通过。根锁文件仅增加 `ec200a-macros` 本地包与 `ec200a-rt` 对它的依赖。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。
+
+[核] [独立项目测试](../../tools/ec200a-cli/tests/project.rs)从实际生成的同步模板比对首页 23 行代码。同步入口的原始镜像为 2,300 B，`app.bin` 为 1,166 B。[异步探针](../../tools/tests/embassy_entry.rs)使用 `embassy-executor` 0.10.0、自定义入口和执行器、异步 Port3 与一个 4 KiB 栈的 ThreadX 线程，原始镜像为 5,376 B，`app.bin` 为 2,846 B。两套独立工程分别通过 28 项镜像检查（含 IRQ1、SDK1 零分配与无 WFE/WFI）、23 项 ZIP 检查、22 项原包回环和离线预检。两套服务的功能不同，体积差不能单独归因于入口宏。[未] 未在实板运行新的宏入口。
 
 [核] Rust 主机回归包含 42 个单元测试和 7 个进程级测试（含私有样本）。测试覆盖监控分行、日志和重连、独立项目全链路、临时目录不可用时的回退与清理、超时与断线的区别、14 组设备清单和额外 ID、真实 Toolhelp 枚举、ConPTY 替身、跨片 VT 和回车、双就绪顺序、厂商超时退出 0、延迟 PONG 及断开、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
 

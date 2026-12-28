@@ -3,14 +3,9 @@
 
 use ec200a_hal::{download, prelude::*};
 
-// Keep the runtime's APP header and Thumb entry stubs in the final image.
-#[used]
-#[unsafe(link_section = ".keep")]
-static RT_ANCHOR: &u8 = &ec200a_rt::EC200A_RT_ANCHOR;
-
 // The runtime starts this task only after checking the BETA0905 hand-off.
-#[unsafe(no_mangle)]
-pub extern "C" fn rust_main(_arg: usize) -> ! {
+#[ec200a_rt::entry]
+fn main() -> ! {
     let p = Peripherals::take().unwrap();
     // SAFETY: sole REPL owner, task context, no RX callback installed.
     let rc = unsafe {
@@ -24,6 +19,10 @@ pub extern "C" fn rust_main(_arg: usize) -> ! {
     }
     let mut repl = Port3::new(p.port3);
     let _ = repl.write_all(b"EC200A ready\r\n");
+    serve(repl)
+}
+
+fn serve(mut repl: Port3<'_>) -> ! {
     let mut line = [0; 32];
     let mut used = 0;
     let mut buf = [0; 64];

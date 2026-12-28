@@ -47,11 +47,12 @@
 ## 目录结构
 
 ```
-Cargo.toml                  workspace（3 个核心 crate：ec200a-sys / ec200a-rt / ec200a-hal + 5 个 apps）
+Cargo.toml                  workspace（3 个核心 crate：ec200a-sys / ec200a-rt / ec200a-hal + 主机入口宏 + 5 个 apps）
 .cargo/config.toml          默认 target = armv7r-none-eabi
 crates/ec200a-sys/          OSLO 固定地址常量 + extern "C" FFI 声明（+ 绝对地址 stub：UART/RTOS 任务/
                             信号量/mutex/queue/flag/SIM/驻网/拨号/lwIP/时钟/复位/cache）+ 动态 resolver + 诊断保留区
-crates/ec200a-rt/           只依赖 ec200a-sys（严禁依赖 ec200a-hal）：link.ld（基址 0x07330000，
+crates/ec200a-macros/       仅主机编译的 entry 过程宏，只用标准 proc_macro。由 ec200a-rt 默认重导出
+crates/ec200a-rt/           底座调用只依赖 ec200a-sys（严禁依赖 ec200a-hal）：link.ld（基址 0x07330000，
                             RAM_END 0x07470000，__heap_start/__heap_end）、APP 头 3 指针、entry0/4/8、
                             .bss 清零、版本防呆（0x06B51BBC / 0x06ACB071）、panic_handler、heap_region()、
                             critical-section（CPSR 保存/恢复）、可选 feature `embassy`（ThreadX 信号量唤醒的
@@ -62,7 +63,7 @@ crates/ec200a-hal/          硬件/OS/网络抽象（默认只依赖 ec200a-sys�
                             eh02 / eio06 — 旧版 GPIO、延时、阻塞总线和字节流 Trait，详见 docs/hal/hal_api.md
                             port3 — USB port 3（TX 门控 0x06B32F54 + open/write/read）；
                             download — 软进下载（0x07C7F048=0x444B4E4F + cache flush + reset）；
-                            os — 零分配 OS 原语（Semaphore/Mutex<T>+MutexGuard/Queue<T: Copy>/Task/
+                            os — 零分配 OS 原语（Semaphore/Mutex<T>+MutexGuard/Queue<T: Copy>/Task/spawn_task!/
                               block_on/systicks；无 alloc、无 embassy-executor、无全局分配器）；
                             power-control — 仅整机复位和关机。cellular-control — 启用 net 及显式停拨确认、恢复与射频操作。两项默认独立关闭
                             net（feature `net`，启用 embedded-io 和 embassy-sync）— 4G 蜂窝管理 + lwIP Socket：
@@ -163,7 +164,7 @@ dist/<App>/                 构建产物（gitignore）
   主机下载与调试统一使用 `ec200a-cli`。`--probe-console` 会启动真实引擎，只能在确认无下载目标时显式使用。
   仅 `PING` 可周期探测，禁止自动重试 BOOT、下载或强杀正在擦写的进程。设备操作边界见[工具链 §1](docs/tooling/dev_debug_toolchain.md)。
 * **固件工具链 / edition** 使用 Rust **edition 2024**（workspace `resolver = "3"`，需 rustc ≥ 1.85，本机 1.97.1）。
-  裸机 target `armv7r-none-eabi` 没有 `libtest`/`std`，所以每个 crate 的 `[lib]`/`[[bin]]` 都显式
+  裸机 target `armv7r-none-eabi` 没有 `libtest`/`std`，所以每个固件 crate 的 `[lib]`/`[[bin]]` 都显式
   `test = false`（lib 另有 `doctest = false`、`bench = false`）——**不要删掉这些字段**，否则
   `cargo check --all-targets` / rust-analyzer 会报 `can't find crate for test`。
   `cargo check --all-targets`、`cargo build --release`、`cargo test` 都应静默成功；逻辑验证不靠
@@ -205,7 +206,8 @@ dist/<App>/                 构建产物（gitignore）
 * **Crate 拓扑**：workspace 只有 **3 个核心 crate** —— `ec200a-sys`、`ec200a-rt`、`ec200a-hal`
   （OS 原语与网络层分别是 `ec200a_hal::os`、`ec200a_hal::net` 模块，**不是独立 crate**；不要再拆分）。依赖方向：
   `ec200a-sys ← ec200a-rt`、`ec200a-sys ← ec200a-hal`、apps → `ec200a-hal`/`ec200a-rt`/`ec200a-sys`。
-  **`ec200a-rt` 只依赖 `ec200a-sys`，严禁 `rt -> hal` 反向依赖**；`ec200a-hal` 只依赖 `ec200a-sys`
+  运行时直接重导出 `entry`，仅在主机上编译 `ec200a-macros`，不引入第三方宏依赖。
+  **`ec200a-rt` 的底座调用只依赖 `ec200a-sys`，严禁 `rt -> hal` 反向依赖**；`ec200a-hal` 只依赖 `ec200a-sys`
   外加 feature 打开时的 `embedded-io`/`embedded-io-async`/`embassy-time`/`embedded-hal`/
   `embedded-hal-async`/`embassy-sync`，以及 `rng` 相关的 `rand_core`/`rand_pcg`。全部默认关闭。
   `embassy` 只有同时开 `net` 才编译 `net::async_io`。`eh02`/`eio06` 与新版 Trait 共用驱动，
@@ -213,6 +215,7 @@ dist/<App>/                 构建产物（gitignore）
 * **OS 原语**（`ec200a_hal::os`，只依赖 `ec200a-sys`，**禁 alloc / embassy-executor / 全局分配器**）：
   `Mutex` 是**非递归二值互斥**（OSA 与 `init=1,max=1` 信号量同核，超时/忙 = `-6711`），`MutexGuard`
   是 `!Send`，禁止跨 `.await`；`lock`/`lock_timeout(>0)` 禁 ISR（`-6737`），`try_lock`（ticks=0）可在 ISR；
+  `spawn_task!` 每个展开点使用一次性静态槽，在 IRQ 开启的任务上下文发布 `Send + 'static` 数据后调 `Task::spawn`。
   `Queue<T: Copy>` 依赖 IDA 核对过的值拷贝语义（`msg_size ≤ 256`，`(msg_size+4)*max_msgs`）；
   `block_on` 用局部 `Semaphore` + `RawWaker`（零堆），waker 生命周期仅在调用期内有效。
   `ec200a-rt` 的 embassy 模块**不依赖 `ec200a-hal`**：执行器唤醒信号量、`ql_rtos_get_systicks` 时钟与
