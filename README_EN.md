@@ -15,8 +15,10 @@ ec200a-rs is a `no_std` Rust SDK for the **EC200A-CNHA** module (ASR1803S, ARMv7
 | Rust drivers | [Use the same peripheral with two generations of drivers](docs/hal/hal_api.md#同一实例接入两版驱动). ARM compile tests cover `embedded-hal` 1.0 and 0.2. UART1 loopback passed with `embedded-io` and `embedded-io-async` 0.7 and 0.6. |
 | Embassy | The executor runs on ThreadX. Tests on the board cover timer wakeups, cross-thread `block_on` and asynchronous I/O. |
 | GPIO and buses | [GPIO/EXTI, PWM0, SPI0 and UART1](docs/hal/pinout_periph.md#55-汇总接线表) passed loopback tests. I²C0 has blocking and async APIs. Timing and acknowledgements from an external device still need testing. |
+| Pin ownership | UART2 hardware flow control reserves TX, RX, RTS and CTS. [Pin tokens](docs/hal/hal_api.md#pin-ownership) prevent SPI1 and PCM from using the same four pads at once. Hardware handshaking and PCM timing still need board tests. |
 | Measurement and power | Board tests cover both ADC channels, RTC timing, watchdog resets and power management sleep votes. Deep sleep current remains unmeasured. |
 | 4G networking | Tested network registration, data calls, TCP, UDP (including recovery after an oversized datagram) and a TLS 1.2 client with certificate and hostname verification. |
+| Cellular services | Use [`net`](docs/hal/hal_api.md#modem-services) for device and SIM identifiers, network time, SMS notifications, single-message reads and sends, and USB network status. Changing USB sharing settings requires `cellular-control`. |
 | Storage and diagnostics | Dual-slot nonvolatile storage supports 128 B, 512 B and 1 KiB records. The [two-stage panic recorder](docs/hal/hal_api.md#nv-v2-和显式-panic-转存) writes to RAM on panic. After a warm reset the application can explicitly save the record to storage. Both stages have been tested on hardware. |
 | RMII Ethernet | The optional [`eth` module](docs/hal/hal_api.md#rmii) provides YT8512H diagnostics and explicit network interface control. Tests are offline only. A live link still needs verification on the target board. |
 | Host CLI | Create, build and check a project in one command. Monitor serial output across resets, replay a dump in GDB or flash a full image on Windows. |
@@ -34,6 +36,8 @@ cargo ec200a init ../my-board --name my-board
 ```
 
 Once you see `BUILD PASS` and `DRY RUN PASS`, open `../my-board/src/main.rs` and try changing the `EC200A ready` startup message. Keep the SDK directory in place because the generated project uses local path dependencies.
+
+Both `init` and `new` accept [`--template`](docs/tooling/quickstart.md#templates). The default, `sync`, matches the preview below. Choose `embassy` for an async console with a ThreadX worker or `bringup-eth` for YT8512H diagnostics and a D2 current measurement window. The two new templates have only been tested offline.
 
 ### 2. Rebuild and check your changes
 
@@ -109,7 +113,7 @@ Select **Quectel USB REPL Port** (port 3, `MI_20`) at 115200 baud, 8N1, no flow 
 
 **Planned as boards and applications require (TODO)**
 
-- Verify YT8512H power, clocking, packet transfer and routing alongside 4G on the target board. Add [Audio/PCM and exclusive ownership of the UART2 flow-control pins](docs/abi/audio_pcm_abi.md), and test the existing SPI1 driver with the shared PCM pins free.
+- Verify YT8512H power, clocking, packet transfer and routing alongside 4G on the target board. Test UART2 handshaking and SPI1 loopback. Before adding [Audio/PCM](docs/abi/audio_pcm_abi.md), verify the external audio path and when callbacks stop after closing a stream.
 - Extend call event handling, SIM detection and SMS storage selection. Review package licensing and power-loss recovery before considering vendor FOTA.
 
 **Out of scope (Won't-Do)**
@@ -126,7 +130,7 @@ The [HAL roadmap](docs/hal/roadmap_and_gaps.md#qpy-gaps) explains the evidence, 
 Install the `armv7r-none-eabi` Rust target and cache dependencies before running the [public checks](.github/workflows/ci.yml) offline. They require no vendor package or private dump. For the full CLI suite, append `-- --include-ignored` to the `cargo test` command. Those extra tests require local firmware, artifacts for all five examples, a matching dump and ELF, and `arm-none-eabi-gdb` and `arm-none-eabi-readelf` on `PATH`. See the [HAL guide](docs/hal/hal_api.md) and [repository conventions](AGENTS.md).
 
 ```text
-cargo check --workspace --offline --locked
+cargo clippy --workspace --all-targets --offline --locked -- -D warnings
 cargo test --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --offline --locked
 python -B tools/tests/test_hal.py
 python -B tools/tests/test_vendor_inputs.py

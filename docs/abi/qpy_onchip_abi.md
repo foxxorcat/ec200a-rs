@@ -111,7 +111,7 @@
 | 已外 | `misc.PWM` | `0x073D335C` | `0x0735E4C0` | `__del__ open close` | HAL 的 `pwm` 仅开放 PWM0/1 |
 | 已外 | `misc.PWM_V2` | `0x073D3398` | `0x0735E548` | `__del__ open close` | 同上，未承诺 Python 参数兼容 |
 | 已片 | `misc.USB` | `0x073D3414` | `0x0735E6B8` | `__del__ getStatus setCallback` | pm 连接状态已有，事件待做 |
-| 已 | `misc.USBNET` | `0x073D34E4` | — | `set_worktype get_worktype get_status open close` | 五项均已接入，模式与开关仅显式调用 |
+| 已 | `misc.USBNET` | `0x073D34E4` | — | `set_worktype get_worktype get_status open close` | [核] 五项已接入。查询用 `net`，三项控制须开 `cellular-control` |
 | 片 | `osTimer` | `0x073D50A8` | `0x07363B3C` | `__del__ start stop delete_timer` | — |
 | 片 | `example` | `0x073D412C` | — | `__init__ exec` | — |
 | 已片 | `dial` | `0x073D3F84` | — | `__qpy_module_deinit__ setPDPContext getPDPContext start stop setAutoConnect getInfo setCallback setAsynMode getPdpRange getRange getApn setDnsserver useAttachApn getSpeed getAddressinfo getSiminfo` | PDP 启停、状态、自动连接已有，已接 #127 观察者 |
@@ -192,6 +192,8 @@
 ## 2. USBNET、端口与 PC 下游
 
 ### 2.1 五个方法的调用链
+
+[核] [HAL 接口边界](../hal/hal_api.md#modem-services)将只读 `snapshot()` 与共享、持久模式修改分开。两次查询各自返回结果，不能据此认定采样期间没有发生切换。
 
 [核] `misc.USBNET` 的字典只有 8 项，含 `__name__` 和两个整数常量。以下是原厂调用参数和跟踪入口，命令末尾均带 CR LF。
 

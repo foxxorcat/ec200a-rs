@@ -483,9 +483,9 @@ OSLO `0x06AD9DE0..0x06AD9E2C` 使用 PMIC 通道 76/78，按整数 `((raw × 130
 | RGMII 额外 | 79、80、82–84 | [核] 仅用 RMII 时全部悬空。EC200A-EL 为 RESERVED |
 | UART0（调试） | 11 (RX)、12 (TX) | `0xD4017000`；`printf` 输出；勿作它用 |
 | UART1 | 63 (TX)、66 (RX) | 与 GPIO44/45 共用；UART 页：GNSS 型号的 UART1 改用 26/27；Pin 页：63/66 在 GNSS 型号作 GNSS_TXD/RXD；`EC200ACN_LA` 不支持 GPIO44；EC200A-CNHA 不在例外名单 → 63/66 可用 [核：网页] |
-| UART2（主/AT） | 67 (TX)、68 (RX)、64 (CTS)、65 (RTS)、66 (DTR) | 手册：用于数据传输和 AT 命令通信；66 与 UART1 RX 同脚（二选一） |
+| UART2（主/AT） | 67 (TX)、68 (RX)、64 (CTS)、65 (RTS)、66 (DTR) | [核] 主串口兼作 AT。[HAL 流控](hal_api.md#pin-ownership)占用 67/68、65 输入和 64 输出。66 与 UART1 RX 同脚（二选一） |
 | SPI0 | 37 (CS)、38 (MOSI/DOUT)、39 (MISO/DIN)、40 (CLK) | 与 GPIO11/10/12/13 共用；手册默认开放的一路 |
-| SPI1 | 26 (CS)、27 (CLK)、25 (MOSI)、24 (MISO) | 与 GPIO2/1/4/3、PCM_SYNC/CLK/DIN/DOUT 共用；需复用配置 |
+| SPI1 | 26 (CS)、27 (CLK)、25 (MOSI)、24 (MISO) | [核] 与 GPIO2/1/4/3、PCM_SYNC/CLK/DOUT/DIN 共用。[`PcmPins::reserve`](hal_api.md#pin-ownership) 可排除并发占用，不切换 MFPR |
 | I2C0 | 41 (SCL)、42 (SDA) | OD；需外部 1.8 V 上拉；42 与 GPIO35 共用 |
 | USB | 69 (DP)、70 (DM)、71 (VBUS) | — |
 | (U)SIM | 10 (GND)、13 (DET)、14 (VDD)、15 (DATA)、16 (CLK)、17 (RST) | — |

@@ -4,6 +4,8 @@
 
 **[核] P0 至 P3 已完成离线实现与回归。** P2 的整机控制和受限蜂窝恢复分别由 `power-control` 和 `cellular-control` 显式开启，两项默认关闭。P3 包括同步和异步软件片选、512 B / 1 KiB 双槽记录，以及运行时可选的两阶段 Panic 摘要。[核] 2026-12-28，[外部工程 `accept-demo`](../tooling/dev_debug_toolchain.md#accept-demo) 在 BETA0905 EVB 验证了只读诊断、CID 1 激活后的同步 UDP、两档 NV v2 和一次 Panic 热复位转存。[未] P2 受控停拨、恢复、射频及整机操作和 P3 软件片选时序仍待单独验收。
 
+[核] v0.2 将示例里的身份分项查询、短信通知索引、编码选择、NITZ 文本检查和 USB 共享查询整理成 [`net` 接口](hal_api.md#modem-services)。修改 USB 共享需 `cellular-control`。P4 提供 [UART2 流控和 SPI1 / PCM 共脚约束](hal_api.md#pin-ownership)，新板可从 [`bringup-eth` 模板](../tooling/quickstart.md#bringup-eth)开始。[未] 模板的 MDIO、全局路由、持久配置和拔 USB 后 D2 电流须分项验收。
+
 | 分类 | [推] 范围与交付条件 |
 |---|---|
 | ① 近期封装 | 已实现 [APN 读取](#cellular)、[UDP 包边界](#udp)、[小区视图](#服务小区与邻区)、[只读 sys](#sys)。已提供[受控 PDP](../net/cellular_abi.md#recovery)、[软件 CS](#spi-device)、[分档 NV 和下次启动转存的崩溃摘要](#nv-扩容与跨复位记录)。射频与整机控制单独授权 |
@@ -31,11 +33,11 @@
 |---|---|
 | **RMII 以太网**　[核] `ethernet.YT8512H` 的 Q258…270 对应 #430…442。可选 [`eth`](hal_api.md#rmii) 已接入诊断和部分控制。PHYAD 固定 0，脚 75 时钟输入、119 复位、120 中断。[推] 另留脚 62，先核对完整 ID 和[底座就绪状态](#rmii-和-phy)。[未] 目标板电平和链路。 | **盲调注册或占用 SPI2**　[核] `InitTask` 受 6 B 配置门控，#430 在判空前访问 PHY，配置可写 NV。SPI2 对应 ql port 1，pad 4…7 与 EMAC 重叠。不靠注册试探，不把后级 `0x118/0x11A` 当作首级可用 ID。 |
 | **Audio / PCM**　[核] #311…317 仅见于 OSLO，面向[内部音轨](../abi/audio_pcm_abi.md)，关闭不等待底层事件处理完成，[写入长度向下取偶](#audio-与-pcm)。[未] 内部路径能否驱动外部 PCM、格式和回调排空。 | **PCM 与 SPI1 同占四脚**　[核] 24 DIN/MISO、25 DOUT/MOSI、26 SYNC/CS、27 CLK/CLK 共用。不能靠释放 Rust 借用推定已恢复复用，也不能把 PCM 导出当作原厂通话录音可用的证明。 |
-| **UART2 硬件流控**　[核] #42…48，已有 [`Uart2`](../../crates/ec200a-hal/src/peripherals.rs) 和 [`new_with_flow`](../../crates/ec200a-hal/src/uart.rs)，布尔开关不占流控脚。待补 RTS 65、CTS 64 的独占令牌，连同 TX 67、RX 68 验收。[未] AT 释放和背压时序。 | **UART0 通用串口**　[核] [调试口](#board) RX 11、TX 12，打开 port 0 会关底座日志，关闭时恢复。不分配通用令牌。UART2 的 DTR 66 也不能与 UART1 RX 同用。 |
+| **UART2 硬件流控**　[核] #42…48，[同步和异步构造](../../crates/ec200a-hal/src/uart.rs)独占 TX 67、RX 68、RTS 65、CTS 64，已开返回 −2 时拒绝接管。[未] AT 释放和背压时序。 | **UART0 通用串口**　[核] [调试口](#board) RX 11、TX 12，打开 port 0 会关底座日志，关闭时恢复。不分配通用令牌。UART2 的 DTR 66 也不能与 UART1 RX 同用。 |
 | **外接 WLAN**　[核] `network.ASR5803W` 和 #448…471 覆盖外接驱动与 AP 配置。先核对[脚 118、127、129…136](pinout_periph.md#41-按功能分组的模块脚)及 GPIO22/6/7 占用。[未] 实装器件、供电和唤醒时序。 | **片内 Wi-Fi 扫描**　[核] [本机注册表和冻结名](../abi/qpy_onchip_abi.md#11-重点存在性与官网差异)未见 `wifiScan`。外接 WLAN 不作为片内扫描接口。#454 指向 AP 密码查询，不提供通用凭据转储。 |
-| **SPI1 仅待验收**　[核] Q200…203 对应 #292…295，已有 [`Spi1`](../../crates/ec200a-hal/src/peripherals.rs)，ql port **2**，SSP1。[未] 目标板 25↔24 环回、26/27 片选与时钟时序，须先排除 PCM 占用。 | **CNHA 的 I²C1**　[核] #296…300 覆盖底层 I²C 族，第二控制器存在，CNHA 143/144 为 GRFC2/1。拒绝创建 I²C1 或探测射频引脚。[I²C0](#board) 用 41/42 和外部 1.8 V 上拉。 |
+| **SPI1 仅待验收**　[核] Q200…203 对应 #292…295，已有 [`Spi1` 和 `PcmPins`](../../crates/ec200a-hal/src/peripherals.rs)，ql port **2**，SSP1，双向借用冲突编译反例已通过。[未] 目标板 25↔24 环回、26/27 片选与时钟时序，须先排除 PCM 占用。 | **CNHA 的 I²C1**　[核] #296…300 覆盖底层 I²C 族，第二控制器存在，CNHA 143/144 为 GRFC2/1。拒绝创建 I²C1 或探测射频引脚。[I²C0](#board) 用 41/42 和外部 1.8 V 上拉。 |
 | **可移除存储**　[核] `uos.VfsSd`、`VfsEmmc` 已注册，#63…81 有 FAT 文件、目录、容量及设备选择导出。现有 [`fs`](../../crates/ec200a-hal/src/fs.rs) 提供文件操作。先核 SD 的 23、28…34 脚，23 与 GPIO47 共用。[未] 对应卷、挂载契约及热拔时序。 | **非真熵 `CryptoRng`**　[核] 原 APP 注册了 `urandom`。HAL 的 [`rng`](hal_api.md#rng-与熵源) 使用显式种子的 PCG32，可重复。[未] 硬件真熵来源。[推] 不实现 `CryptoRng`，不用于密钥或认证挑战。 |
-| **短信配置**　[核] [`net::sms`](../../crates/ec200a-hal/src/net/sms.rs) 已有就绪、SMSC/CPMS 查询、索引读删、PDU 解码和文本发送，另有事件。待评估 #222（Q176）的读删、写发、接收三组存储选择及恢复。#221（Q175）改中心号码时可能切字符集。[未] VoLTE 索引与异常恢复。 | **原始 PDU 直发和伪索引**　[核] [两种 QPY 发送方法](../abi/qpy_onchip_abi.md#32-发送路径布局与读删边界)最终都调 #218。#228 直接取字符串长度，[未] TPDU 长度语义。#227 取第三组已用数，不能充当最新短信索引。不自动重发或批量删除。 |
+| **短信配置**　[核] [`net::sms`](../../crates/ec200a-hal/src/net/sms.rs) 已有就绪、SMSC/CPMS 查询、索引读删、PDU 解码和文本发送。`sms_arrival()` 保留两类原始通知，`me_index()` 仅给出普通 ME 的候选索引。待评估 #222（Q176）的读删、写发、接收三组存储选择及恢复。#221（Q175）改中心号码时可能切字符集。[未] VoLTE 索引与异常恢复。 | **原始 PDU 直发和伪索引**　[核] [两种 QPY 发送方法](../abi/qpy_onchip_abi.md#32-发送路径布局与读删边界)最终都调 #218。#228 直接取字符串长度，[未] TPDU 长度语义。#227 取第三组已用数，不能充当最新短信索引。不自动重发或批量删除。 |
 | **语音与 CSD**　[核] QPY 注册 `voiceCall`、`csd`。OSLO 提供 #171…174、#176…180 及静音 #321，#176 仅 OSLO。CSD 有 #202…212、#214。先核通话事件 #178 与释放顺序。[未] 卡、运营商承载、VoLTE、音频路由及实际通话。 | **五项通话录音桩**　[核] `setAutoRecord`、`startRecord`、`stopRecord`、`startRecordStream`、`readRecordStream` 均走 [`NOT SUPPORT`](../abi/qpy_onchip_abi.md#11-重点存在性与官网差异)。不开放录音或用静音控制代替。 |
 | **SIM 进阶**　[核] [`Modem`](../../crates/ec200a-hal/src/net/cellular.rs) 已有 IMSI #148、ICCID #149、卡状态 #156，事件层已接 #161。待核本机号 #150、电话簿 #157/158/162、[DET #159/160](../abi/qpy_onchip_abi.md#43-cfunsim-检测和注册接口)。先读 #160，确认脚 13 的检测线与极性。[未] 卡座热插拔。 | **自动解锁或改卡**　[核] #151…155 是 PIN 操作，#159 会下发检测配置。禁止隐式操作或自动重试。#163…166 为仅 OSLO 的 eSIM 项，[未] 本机硬件与配置契约，不从普通 SIM 推定可用。 |
 | **PowerKey 与 USB 事件**　[核] 脚 21 的 #98 读状态，#99/100 为[单槽无参回调](../abi/qpy_onchip_abi.md#52-powerkey-的参数和执行环境)。USB 已有 #308 查询，待补 #309/310 单槽事件。[未] 撤销时在途回调的生命周期。 | **静默接管长按**　[核] 注册 PowerKey 回调会改变默认长按关机处理。不得在启动路径安装，也不把 USB 接入事件等同于网卡在线、AT 或 REPL 就绪。 |
@@ -219,9 +221,9 @@
 | 通道 | [核] 导出和物理冲突 | [推] 画板及 API 决策 |
 |---|---|---|
 | UART0 | #42…48 提供 open/close、DCB、读写和回调，#49/50 为 FIFO、扩展回调，#52 查 RX 长度。port 0 是调试口，RX 11、TX 12。open 特判关底座日志，close 恢复，另有 #332/333 日志开关 | 预留调试测试点，不做通用串口令牌，不接生产总线或回环 |
-| UART2 | `periph` 已有 `Uart2`，port 2 主 UART/AT，TX 67 GPIO14、RX 68 GPIO8。RTS 65 GPIO18 输入、CTS 64 GPIO19 输出。[流控配置和引脚复用](../abi/audio_pcm_abi.md)分开设置。DTR 66 与 UART1 RX 共脚。`new_with_flow` 只多接一个 bool，未占有流控脚 | 先明确 AT 归属，再用 `Uart::new_with_rts_cts(bus,tx,rx,rts,cts,baud)` 消耗额外令牌。禁用无流控脚的 flow=true 路径。[未] 当前板 AT 释放、流控方向实测与 DTR 行为 |
+| UART2 | `periph` 已有 `Uart2`，port 2 主 UART/AT，TX 67 GPIO14、RX 68 GPIO8。RTS 65 GPIO18 输入、CTS 64 GPIO19 输出。[流控配置和引脚复用](../abi/audio_pcm_abi.md)分开设置。DTR 66 与 UART1 RX 共脚。已移除仅凭布尔值启用流控的入口 | [核] `new_with_rts_cts` 和 `new_async_with_rts_cts` 要求四脚令牌。先完成 AT 通道交接。[未] 当前板 AT 释放、流控方向实测与 DTR 行为 |
 | I²C1 | #296 `0x06AD953A` 在检查端口前先索引 `0x06BF4134`，两项 `0xD4011000 / 0xD4010800`。port 1 写 pad 10/11。#297/298 读写族、#299/300 扩展写和延迟读。CNHA 手册脚 143/144 为 GRFC2/1，V1 表才列 I²C1 | 本 SKU 不发 I²C1 令牌，不探测 GRFC。用 I²C0 SCL 41、SDA 42 和外部 1.8 V 上拉。新 SKU 须先证实引出 |
-| SPI1 | `periph` 已有 `Spi1`。#292 `0x06AD9E74` 的 port **2** 转 `0x06ADC7E4`，SSP1 `0xD401B800`。port 1 另转 SSP2。#293…295 沿用全双工、写、读。26 CS / GPIO2 / PCM_SYNC，27 CLK / GPIO1 / PCM_CLK，25 MOSI / GPIO4 / PCM_DOUT，24 MISO / GPIO3 / PCM_DIN | 固定 SPI1 或外部 PCM，互斥消费四脚。不能用只释放 Rust 借用来保证 OSLO 还原复用。GNSS 衍生板还要复查 26/27 |
+| SPI1 | `periph` 已有 `Spi1`。#292 `0x06AD9E74` 的 port **2** 转 `0x06ADC7E4`，SSP1 `0xD401B800`。port 1 另转 SSP2。#293…295 沿用全双工、写、读。26 CS / GPIO2 / PCM_SYNC，27 CLK / GPIO1 / PCM_CLK，25 MOSI / GPIO4 / PCM_DOUT，24 MISO / GPIO3 / PCM_DIN | [核] `PcmPins::reserve` 与 SPI1 互斥消费四脚。不能用只释放 Rust 借用来保证 OSLO 还原复用。GNSS 衍生板还要复查 26/27 |
 
 [核] **UART1/2 的基址有运行期交叉证据。** #46 `0x06A55292` 在 `0x06A55298` 保存 port，`0x06A55308…530A` 按 `0x06C03C10 + 4*port` 取数，p3 `0x06839B4C` 也引用此表。A、B 的前三个字依次为 `0xD4017000 / 0xD4018000 / 0xD4036000`，对应 UART0/1/2。UART1 TX 63、RX 66 已有环回实测。USB Port3 是虚拟通道。[推] 只用导出驱动，不以基址表代替设备所有权。
 
@@ -239,7 +241,7 @@
 
 [核] [音轨与外接总线取证](../abi/audio_pcm_abi.md)区分 #311…317 与四线 PCM。#311 取三字配置，flags bit2 选择录音。#312 需整块缓冲，#313 写入按 `len & !1` 取偶。#314 播放关闭读取第二参数，发事件并释放外层对象，不等待底层处理结束。#315/316 控制音量，#317 播放回调收到内层音轨指针和事件字。录音和播放有各自任务。两份 DDR 快照均选择内置 codec。外接探测还涉及 I²C0 和系统配置写入。
 
-[核] 手册列出短帧主模式 8/16 kHz 组合，从模式标为开发中。[未] 当前底座驱动外部 PCM 四线的条件、完整流格式、回调撤销与排空、通话抢占和模拟音频脚路由。[推] 外接 codec 板先预留相应资源。拟设 `audio`，区分 `Capture`、`Playback` 句柄，拒绝奇长度，静态缓冲和回调在 close 确认排空后才能复用。外部 PCM 必须与 SPI1 共用同一组排他令牌。在生命周期查清前不发布安全回调接口。
+[核] 手册列出短帧主模式 8/16 kHz 组合，从模式标为开发中。[未] 当前底座驱动外部 PCM 四线的条件、完整流格式、回调撤销与排空、通话抢占和模拟音频脚路由。[推] 外接 codec 板先预留相应资源。拟设 `audio`，区分 `Capture`、`Playback` 句柄，拒绝奇长度，静态缓冲和回调在 close 确认排空后才能复用。外部 PCM 接口将接收已保留的 `PcmPins`。在生命周期查清前不发布安全回调接口。
 
 ## ③ 不封装的红线
 
@@ -287,7 +289,7 @@
 | 3A 软件 CS | [核] 两版 Trait 绑定、操作顺序、空操作、引脚与总线错误、异步取消及再次选通前排空 | 接一颗已知只读 ID 的 SPI 器件，逻辑分析仪同时看脚 37、软件 CS 和 SCK。跨 32/256/1024 B 分块确认整笔只有一次有效选通，失败后 CS 恢复高 |
 | 3B NV | [核] 版本与容量隔离、两档满载、坏头、断尾、超长、CRC、回退、同序冲突与写后验证，核对 ARM 函数栈帧 | [核] [独立键 `accp23`](hal_api.md#nv-v2-和显式-panic-转存) 两档满载 A:1 → B:2，四次保存含回读为 10.131…15.838 ms，同值未增长序号。[未] 余量、重启选槽及写前、写中、回读后断电恢复 |
 | 3C 崩溃摘要 | [核] 防重入、坏 CRC、写后数据不符、存储失败、确认前复位、转存时原记录改变、重复调用和代次上限。ARM 镜像通过 P1 和 IRQ1 | [核] 一次受控 Rust Panic 后 `PAN1` 第 1 代跨热复位保留。专用 A:1 回读成功后标记已消费，第二次查询无待处理记录。[未] NV 失败重试与确认前再次复位只做了主机模拟，不保证断电保留 |
-| 4A UART 与 I²C | 令牌冲突编译反例，CNHA 不构造 UART0 和 I²C1 | UART2 确认 AT 不占用后用匹配电平的对端验 TX/RX、RTS 输入背压和 CTS 输出。UART0 只保留日志。CNHA 不驱动 143/144，其他板有明确 I²C1 引脚证明后才接已知器件只读 ID |
-| 4B SPI1 与 PCM | [核] [共享引脚、录放队列和关闭行为](../abi/audio_pcm_abi.md)已核对。[推] 后续验证互斥令牌、偶长度和关闭后迟到回调 | [未] 分板或分配置。SPI1 先验 25↔24 再测 26/27。PCM 先量同步、位时钟和方向，再接 codec 做短帧录放，停流后确认无回调。无时序资料不接负载 |
+| 4A UART 与 I²C | [核] UART2 正向构造、流控脚复借反例与已开拒绝模拟通过。CNHA 不构造 UART0 和 I²C1 | [未] UART2 确认 AT 不占用后用匹配电平的对端验 TX/RX、RTS 输入背压和 CTS 输出。UART0 只保留日志。CNHA 不驱动 143/144，其他板有明确 I²C1 引脚证明后才接已知器件只读 ID |
+| 4B SPI1 与 PCM | [核] [共享引脚、录放队列和关闭行为](../abi/audio_pcm_abi.md)已核对。已验证四脚互斥。[推] 后续验证偶长度和关闭后迟到回调 | [未] 分板或分配置。SPI1 先验 25↔24 再测 26/27。PCM 先量同步、位时钟和方向，再接 codec 做短帧录放，停流后确认无回调。无时序资料不接负载 |
 | 4C RMII | [核] [主机模拟](../../tools/tests/eth_host.rs)覆盖禁用、指针、ID、忙和超时、注册与路由、主备校验。[ARM 探针](../../tools/tests/eth_entry.rs)保留控制路径，独立构建和预检 | [未] 核实启动配置后测电平、复位与 REF_CLK，解码 PHYAD 和 ID。隔离 LAN 验证中断、拔插、静态地址、双向收发及 4G/RNDIS 路由 |
 | 5 更新与其余红线 | 审核厂商包、SKU、分区、恢复协议与拒绝条件。负向编译和镜像检查防止引入禁用 API | 当前不做安装、擦写或空桩探测。厂商文档和救援链闭合后另立专项，在专用板验证正常升级、断电恢复、旧版拒绝与失败回退。其余红线无在线验收入口 |

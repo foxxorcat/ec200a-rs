@@ -12,14 +12,33 @@ cargo ec200a init ../my-board --name my-board
 
 Linux 和 macOS 会跳过 Windows 下载引擎。Windows 只想编译和预检时也可在 `init` 后加 `--no-flash-tools`，后续单独运行 `flash --dry-run` 也要加上同一选项。此模式仍需原厂固件 ZIP，仍校验镜像、包内容和擦除计划。要在 Windows 上执行真实下载，先用不带这个选项的 `cargo ec200a init` 补齐工具，再重新预检。
 
+<a id="templates"></a>
+
+### 选择工程模板
+
+[核] 创建工程时，`init` 和 `new` 都接受 `--template`，省略时使用 `sync`。`init` 会准备依赖、生成工程、编译并预检。`new` 只生成工程和独立锁文件，适合 SDK 已准备好的环境。未传项目目录的 `init` 只准备 SDK，不能指定模板。
+
+| 模板 | 适用场景 | 启动行为 |
+|---|---|---|
+| [`sync`](../../tools/ec200a-cli/template/main.rs) | 最小同步程序，和首页预览相同 | 打开 Port3，处理 `PING` 和软下载 |
+| [`embassy`](../../tools/ec200a-cli/template/embassy.rs) | 异步串口与独立 ThreadX 任务 | 用 `#[embassy_executor::main(...)]` 启动，`WORK` 读取 4 KiB 工作线程的计数 |
+| [`bringup-eth`](../../tools/ec200a-cli/template/bringup-eth/main.rs) | 新板 RMII 与电流测量 | 默认只开控制台，不拨号、不注册网卡、不写 NV、不改睡眠策略 |
+
+已准备好离线环境后，可选其中一条命令。第二条还需按[重建步骤](#3-修改后重建)对 `../board-test` 编译和预检。
+
+```text
+cargo --offline ec200a init ../async-board --template embassy --offline
+cargo --offline ec200a new ../board-test --template bringup-eth
+```
+
 ## 2. 编辑项目
 
 创建时选择尚不存在的目录。省略 `--name` 时沿用目录名。包名以 ASCII 字母或下划线开头，后续可用字母、数字、下划线和连字符。目录名本身可含中文和空格。
 
 - [模板](../../tools/ec200a-cli/template/)使用独立的 `[workspace]`、`Cargo.lock` 和 `.cargo/config.toml`，目标为 `armv7r-none-eabi`。将锁文件纳入自己的版本库，忽略 `target/` 和 `dist/`。
 - `Cargo.toml` 用本机绝对 `path` 依赖 `ec200a-rt` 和 `ec200a-hal`。团队共享时可改成相对路径，例如相邻仓库的 `../ec200a-rs/crates/ec200a-rt`。另行记录 SDK 提交号，Cargo 锁文件不固定本地路径的源码版本。
-- [运行时构建脚本](../../crates/ec200a-rt/build.rs)导出 `ec200a.ld`。应用的 `build.rs` 只对二进制传入 `-Tec200a.ld`。保留模板里的 `#[ec200a_rt::entry]` 和 Release 配置。宏会生成 `.keep` 锚点和 `rust_main` 导出，无需手写 C 入口或复制链接脚本。
-- 模板的 `net` feature 默认关闭，首次生成独立锁文件时已解析 HAL 的可选网络依赖。需要网络时在工程的 `[features]` 下加 `default = ["net"]`，仍可使用 `--offline --locked`。这不会启用蜂窝控制或整机电源操作。新板使用 YT8512H 时，可在 HAL 的 `features = ["periph"]` 中追加 `"eth"`，先读[被动快照与使用边界](../hal/hal_api.md#rmii)。注册可能写入持久配置。
+- [运行时构建脚本](../../crates/ec200a-rt/build.rs)导出 `ec200a.ld`。应用的 `build.rs` 只对二进制传入 `-Tec200a.ld`。保留模板的同步入口或 Embassy 入口及 Release 配置。宏会生成 `.keep` 锚点和 `rust_main` 导出，无需手写 C 入口或复制链接脚本。
+- `sync` 和 `embassy` 的 `net` feature 默认关闭，首次生成独立锁文件时已解析 HAL 的可选网络依赖。需要网络时在工程的 `[features]` 下加 `default = ["net"]`，仍可使用 `--offline --locked`。这不会启用蜂窝控制或整机电源操作。`bringup-eth` 已通过 HAL 的 `eth` 启用 `net`，先读[被动快照与使用边界](../hal/hal_api.md#rmii)。注册可能写入持久配置。
 - 在 `src/main.rs` 写业务代码。默认模板用 `#![no_std]`、固定缓冲和 [HAL prelude](../../crates/ec200a-hal/src/prelude.rs)，启用 `periph`，未安装 Rust 分配器。启动后通过 USB port 3 输出 `EC200A ready`，整行 `PING` 返回 `PONG`。整行 `BOOT` 会触发复位进入下载模式，勿用它测试连通性。
 
 ### 选择入口与并发方式
@@ -36,7 +55,7 @@ let _worker = spawn_task!(name = "worker", priority = 101, stack = 4096, || {
 
 每个调用点只能启动一次。需要传入数据时用[带上下文的写法](../hal/hal_api.md#threadx-线程)。线程创建可能失败，产品代码应处理 `SpawnError`。
 
-要改用 Embassy，可直接参考[异步入口与完整串口服务](../../tools/tests/embassy_entry.rs)。为外部项目的 `ec200a-rt` 添加 `features = ["embassy"]`，HAL 的 features 改为 `["periph", "embassy"]`，并在 `[dependencies]` 中添加 `embassy-executor = "=0.10.0"`，不要选择其他平台执行器。在**独立项目目录**运行 `cargo generate-lockfile --offline`，然后回到 SDK 目录。异步入口写法及执行器约束见[HAL 指南](../hal/hal_api.md#embassy-异步入口)。
+新工程直接选 `--template embassy`，参考[异步入口与完整串口服务](../../tools/ec200a-cli/template/embassy.rs)。迁移已有同步工程时，为 `ec200a-rt` 添加 `features = ["embassy"]`，为 HAL 增加 `"embassy"`，并在 `[dependencies]` 中添加 `embassy-executor = "=0.10.0"`，不要选择其他平台执行器。只在**独立项目目录**执行 `cargo generate-lockfile --offline`，然后回到 SDK 目录。异步入口写法及执行器约束见[HAL 指南](../hal/hal_api.md#embassy-异步入口)。
 
 ## 3. 修改后重建
 
@@ -55,6 +74,27 @@ cargo --offline ec200a flash --project ../my-board --build --dry-run
 | `check.txt` | 通用 ABI、软下载路径、LZMA、IRQ1 和 SDK1 零分配及无 WFE/WFI 检查均通过 |
 | `verify.txt` | ZIP 内容、APP 窗口、FBF 大小和描述符通过 |
 | `verify_orig_roundtrip.txt` | BETA0002 原厂镜像回环通过 |
+
+<a id="bringup-eth"></a>
+
+## 新板首次检查与 D2 测流
+
+[核] 下面是 `bringup-eth` 的命令契约。[未] 模板尚未上板。请先核对 [RMII 接线和电源域](../abi/eth_pm_abi.md#rmii-pins)。一次发送一条完整命令，等待回包。出现错误就停止，保留现场。涉及确认的命令须等提示出现后，在 30 秒内另发匹配的 `CONFIRM` 行。其他非空行、超时或损坏的命令会使旧确认失效。不要批量粘贴。
+
+| 步骤 | REPL 命令 | 观察与副作用 |
+|---|---|---|
+| 1. 基础检查 | `PING`、`SYS`、`PM`、`ADC` | 核对运行状态、开关机原因、堆余量、睡眠阻塞位和 ADC0/1。先确认 ADC 输入在允许电压范围内。 |
+| 2. 检查启动条件 | `ETH SNAP`、`ETH CFG` | 前者只读 RAM。后者校验两份启动配置。若关闭，先核实器件和供电再考虑第 3 步。 |
+| 3. 按需更改下次启动 | `ETH ENABLE` → `ETH ENABLE CONFIRM` 或 `ETH DISABLE` → `ETH DISABLE CONFIRM` | **写 NV**。先备份配置，保证供电。不会自动复位。若启用状态改变，另行重启后回到第 2 步。 |
+| 4. 只读 PHY | `ETH PROBE` | 底座和 EMAC 就绪才提交有界 MDIO 读。预期 PHYAD 0、`0000:0128`，记录 BMCR 和 BMSR。ID 不符禁止注册。 |
+| 5. 建立接口 | `ETH REGISTER <mac> <ip> <mask> <gateway>` → `ETH REGISTER CONFIRM` | **注册本身也可能多次写 NV**。只在隔离网段使用本板唯一的单播 MAC（六组两位十六进制，冒号分隔）和有效 IPv4，网关须与主机同网段且地址不同。已注册时跳过。 |
+| 6. 检查和选路 | `ETH STATUS`、`ETH DHCP` 或 `ETH STATIC <ip> <mask> <gateway>`，按需 `ETH DEFAULT <ipv4>` → `ETH DEFAULT CONFIRM` | 状态查询可能读清中断位或等待底座。DHCP 和静态设址无需二次确认，立即改变当前网络，先停止业务。默认出口按接口本机 IPv4 选择，会影响 4G 和全局 DNS。 |
+
+[推] D2 测流应另开测试窗口，停用网络业务和其他负载，使用独立稳定的 VBAT 供电。断电接好串流跳线上的电流表，核对量程和峰值压降，再上电连接 USB。记录 `PM` 初值及 PHY 供电状态。
+
+1. [核] 依次请求 `PM SLEEP_PREP` 和 `PM SLEEP_PREP CONFIRM`。模板要求 USB 在线、自动睡眠关闭、QSCLK 阻塞且无其他投票。只管理本任务创建的临时票。
+2. [核] 等待拔线提示后在 10 秒内断开 USB，保持 VBAT。若 USB 仍连接，取消窗口。通过检查后开启自动睡眠、释放临时票，留出约 60 秒静默测流窗口，再尝试恢复原禁睡状态。
+3. [推] 从提示起至少等 70 秒再接回 USB，用 `PM` 核对结果和策略。同步记录电流曲线。[未] D2 返回计数只能辅助观察，不能证明持续深睡、唤醒时刻或具体电流。详见[睡眠投票](../hal/hal_api.md#低功耗观测和投票)。
 
 ## 离线准备
 

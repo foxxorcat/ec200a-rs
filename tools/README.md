@@ -27,7 +27,8 @@ python -B tools/tests/check_docs.py
 ```
 
 - [test_hal.py](tests/test_hal.py) 编译 [ARM 契约](tests/hal_contracts.rs)、[线程宏模拟](tests/task_host.rs)、[主机外设测试](tests/hal_host.rs)和[以太网模拟](tests/eth_host.rs)，并调用可独立运行的 [test_proxy.py](tests/test_proxy.py)。[UDP 替身](tests/udp_mock.rs)由两套主机测试共用。
-- [CLI 集成测试](ec200a-cli/tests/project.rs)在仓库外构建[同步模板](ec200a-cli/template/main.rs)、[Embassy 与 ThreadX 探针](tests/embassy_entry.rs)和 [RMII 探针](tests/eth_entry.rs)，对三套 ARM 镜像做完整检查、打包和离线预检。
+- [CLI 集成测试](ec200a-cli/tests/project.rs)在仓库外构建[三种原样模板](../docs/tooling/quickstart.md#templates)，另验 [Embassy 与 ThreadX 探针](tests/embassy_entry.rs)和 [RMII 探针](tests/eth_entry.rs)。均做完整镜像检查、打包和离线预检。
+- [feature_matrix.py](tests/feature_matrix.py) 用 Cargo 元数据枚举 HAL 的有效 feature 闭包。先运行 `python -B tools/tests/feature_matrix.py --list` 查看清单，去掉 `--list` 执行完整检查。默认两路 Clippy、单路 Rustdoc，每个任务每 60 组轮换独立目标目录。耗时较长，公开 CI 仅运行关键组合及全开配置。
 - [test_vendor_inputs.py](tests/test_vendor_inputs.py) 默认使用临时样本。将 `EC200A_VENDOR_CACHE` 指向含[原厂下载包](../vendor/README.md)的目录可额外验证真实缓存及复用，全程禁止网络回退。
 - [check_docs.py](tests/check_docs.py) 检查仓库内的 Markdown 相对链接和锚点。CLI 集成测试的工具与产物要求见[开发与测试](../README.md#开发与测试)。
 

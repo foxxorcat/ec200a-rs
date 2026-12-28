@@ -15,8 +15,10 @@ ec200a-rs 是面向 **EC200A-CNHA（ASR1803S，ARMv7-R）** 的 `no_std` Rust �
 | Rust 驱动生态 | [同一外设可接入两版驱动](docs/hal/hal_api.md#同一实例接入两版驱动)。`embedded-hal` 1.0 / 0.2 通过 ARM 编译测试，`embedded-io` 和 `embedded-io-async` 0.7 / 0.6 均通过 UART1 环回。 |
 | Embassy 异步 | 在 ThreadX 上运行执行器，已验证定时唤醒、跨线程 `block_on` 和异步收发。 |
 | GPIO 与总线 | [GPIO/EXTI、PWM0、SPI0、UART1](docs/hal/pinout_periph.md#55-汇总接线表) 通过环回测试。I²C0 提供同步和异步接口，外接从机应答与时序待验证。 |
+| 引脚互斥 | UART2 硬件流控独占 TX、RX、RTS 和 CTS。SPI1 与 PCM 共用四脚，由[引脚令牌](docs/hal/hal_api.md#pin-ownership)约束。已通过编译测试，实板握手与 PCM 时序待验。 |
 | 采样与电源 | 已测双通道 ADC、RTC 走时、软件看门狗（WDT）停喂复位及电源管理（PM）睡眠投票。深睡电流待测。 |
 | 4G 网络 | 已验证驻网、拨号、TCP、UDP 数据报收发与超长包清理，以及带证书和主机名校验的 TLS 1.2 客户端。 |
+| 蜂窝与短信 | [`net`](docs/hal/hal_api.md#modem-services) 提供设备与 SIM 标识、网络时间、短信到达通知、单条读发和 USB 网络状态。修改 USB 共享配置另需 `cellular-control`。 |
 | 存储与故障记录 | 双槽 NV 支持 128 B、512 B、1 KiB。已验证[两阶段 Panic 记录](docs/hal/hal_api.md#nv-v2-和显式-panic-转存)，故障时写 RAM，热复位后由应用显式转存到 NV。 |
 | RMII 以太网 | 可选的 [`eth` 模块](docs/hal/hal_api.md#rmii)提供 YT8512H 诊断和显式网卡控制。已通过离线测试，目标板链路待验。 |
 | 主机 CLI | 一条命令新建、编译并预检独立工程。提供串口监控、复位重连和 GDB 回放。全包烧录仅支持 Windows。 |
@@ -34,6 +36,8 @@ cargo ec200a init ../my-board --name my-board
 ```
 
 看到 `BUILD PASS` 和 `DRY RUN PASS` 即可打开 `../my-board/src/main.rs`，试着修改启动消息 `EC200A ready`。项目通过本地路径依赖 SDK，请保留仓库目录。
+
+`init` 和 `new` 都支持 [`--template`](docs/tooling/quickstart.md#templates)。默认 `sync` 是下方的同步示例。选 `embassy` 可直接使用异步串口与 ThreadX 工作线程，选 `bringup-eth` 可检查新板的 YT8512H 并准备 D2 测流。后两种模板目前只完成了离线验证。
 
 ### 2. 修改后重新编译并预检
 
@@ -109,7 +113,7 @@ fn main() -> ! {
 
 **计划按需支持（TODO）**
 
-- 在目标板验证 YT8512H 的供电、时钟、收发和与 4G 共存时的路由。按需接入 [Audio/PCM 并补齐 UART2 流控引脚管理](docs/abi/audio_pcm_abi.md)。SPI1 已有驱动，需在与 PCM 共用的引脚空闲时做实板验证。
+- 在目标板验证 YT8512H 的供电、时钟、收发和与 4G 共存时的路由。实测 UART2 流控与 SPI1 环回。接入 [Audio/PCM](docs/abi/audio_pcm_abi.md) 前需确认外部音频路由和关闭后回调何时结束。
 - 按应用需求补充通话事件、SIM 检测和短信存储选择。评估厂商 FOTA 前，先确认授权包范围和断电恢复方案。
 
 **明确不做（Won't-Do）**
@@ -126,7 +130,7 @@ fn main() -> ! {
 准备好 Rust 的 `armv7r-none-eabi` 目标和依赖缓存即可运行以下[公开检查](.github/workflows/ci.yml)，无需原厂包或私有 Dump。完整 CLI 回归另加 `-- --include-ignored`，需本地固件、五个示例的构建产物、配对的 Dump 和 ELF，以及 PATH 中的 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。详见 [HAL 接口与测试方法](docs/hal/hal_api.md)和[仓库开发约定](AGENTS.md)。
 
 ```text
-cargo check --workspace --offline --locked
+cargo clippy --workspace --all-targets --offline --locked -- -D warnings
 cargo test --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --offline --locked
 python -B tools/tests/test_hal.py
 python -B tools/tests/test_vendor_inputs.py
