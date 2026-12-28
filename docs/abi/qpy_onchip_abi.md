@@ -37,7 +37,7 @@
 
 ### 1.2 原生方法总表
 
-整表为 [核] 注册名，归档列为对照 [HAL 源码](../../crates/ec200a-hal/src/lib.rs) 后的工程判断。**已** 表示 HAL 有相应能力，**片** 表示不加新外设即可研究或测试，含 VM 纯软件及需要 SIM、USB、网络服务的项目，**外** 表示完整功能验收要外设、接线或测量仪器。混合行在末列划界。登记不保证可用，标为桩的方法见上表。路径下的类型和子模块在父行列出，无显式方法的子类型不重复列行。构造列给出非空 make_new 代码地址。
+整表为 [核] 注册名，归档列为对照 [HAL 源码](../../crates/ec200a-hal/src/lib.rs) 后的工程判断。**已** 表示 HAL 有相应能力，**片** 表示不加新外设即可研究或测试，含 VM 纯软件及需要 SIM、USB、网络服务的项目，**外** 表示完整功能验收要外设、接线或测量仪器。混合行在末列划界。登记不保证可用，标为桩的方法见上表。待封装、仅待验收和主动排除的能力见 [HAL 差距表](../hal/roadmap_and_gaps.md#qpy-gaps)。路径下的类型和子模块在父行列出，无显式方法的子类型不重复列行。构造列给出非空 make_new 代码地址。
 
 | 归档 | 注册路径 | 对象地址 | 构造 | 显式函数、方法和子项 | 范围 |
 |---|---|---|---|---|---|
@@ -105,17 +105,17 @@
 | 已片 | `usocket` | `0x073D5C24` | — | `__init__ getaddrinfo inet_pton inet_ntop`<br>子项 `socket` | IPv4、TCP 监听、UDP、DNS 已有，扩展选项另验 |
 | 已片 | `usocket.socket` | `0x073D5DAC` | `0x07365B38` | `__del__ close bind listen accept connect send sendall sendto recv recvfrom setsockopt getsockopt settimeout setblocking makefile fileno getsocketsta getsendacksize read readinto readline write` | IPv4、TCP 监听、UDP 已有，扩展选项另验 |
 | 片外 | `misc` | `0x073D4A78` | — | `replEnable replUpdatePassswd net_light antennaSecRXOffCtrl fast_extint`<br>子项 `Power ADC PowerKey PWM PWM_V2 USB USBNET` | 系统开关、灯及引脚功能 |
-| 已片 | `misc.Power` | `0x073D2FEC` | — | `powerRestart powerDown powerOnReason powerDownReason getVbatt` | 读 VBAT 和原因码，未开放软关机 |
+| 已片 | `misc.Power` | `0x073D2FEC` | — | `powerRestart powerDown powerOnReason powerDownReason getVbatt` | 读 VBAT 和原因码，整机复位和关机需显式开启 `power-control` |
 | 已外 | `misc.ADC` | `0x073D2F20` | `0x0735E0EC` | `open read close` | mV 已有，校准需已知输入 |
 | 片 | `misc.PowerKey` | `0x073D3078` | `0x0735E20C` | `__del__ powerKeyEventRegister` | 需板载按键 |
-| 外 | `misc.PWM` | `0x073D335C` | `0x0735E4C0` | `__del__ open close` | — |
-| 外 | `misc.PWM_V2` | `0x073D3398` | `0x0735E548` | `__del__ open close` | — |
+| 已外 | `misc.PWM` | `0x073D335C` | `0x0735E4C0` | `__del__ open close` | HAL 的 `pwm` 仅开放 PWM0/1 |
+| 已外 | `misc.PWM_V2` | `0x073D3398` | `0x0735E548` | `__del__ open close` | 同上，未承诺 Python 参数兼容 |
 | 已片 | `misc.USB` | `0x073D3414` | `0x0735E6B8` | `__del__ getStatus setCallback` | pm 连接状态已有，事件待做 |
 | 已 | `misc.USBNET` | `0x073D34E4` | — | `set_worktype get_worktype get_status open close` | 五项均已接入，模式与开关仅显式调用 |
 | 片 | `osTimer` | `0x073D50A8` | `0x07363B3C` | `__del__ start stop delete_timer` | — |
 | 片 | `example` | `0x073D412C` | — | `__init__ exec` | — |
 | 已片 | `dial` | `0x073D3F84` | — | `__qpy_module_deinit__ setPDPContext getPDPContext start stop setAutoConnect getInfo setCallback setAsynMode getPdpRange getRange getApn setDnsserver useAttachApn getSpeed getAddressinfo getSiminfo` | PDP 启停、状态、自动连接已有，已接 #127 观察者 |
-| 已片 | `modem` | `0x073D4044` | — | `getDevSN getDevImei getDevModel getDevFwVersion getDevProductId` | IMEI 已有，SN、版本等可补 |
+| 已片 | `modem` | `0x073D4044` | — | `getDevSN getDevImei getDevModel getDevFwVersion getDevProductId` | IMEI、SN、型号和版本已有，产品 ID 仅返回厂商名 |
 | 已片 | `utime` | `0x073D61D0` | — | `localtime mktime localtime_ex mktime_ex time sleep sleep_ms sleep_us ticks_ms ticks_us ticks_cpu ticks_add ticks_diff setTimeZone getTimeZone nitzSwitch setTimeZoneEx getTimeZoneEx` | 延时与 NITZ 查询已有，未开放时区和 NITZ 开关写入 |
 | 已片 | `time` | `0x073D61D0` | — | `localtime mktime localtime_ex mktime_ex time sleep sleep_ms sleep_us ticks_ms ticks_us ticks_cpu ticks_add ticks_diff setTimeZone getTimeZone nitzSwitch setTimeZoneEx getTimeZoneEx` | 同 utime |
 | 片 | `utils` | `0x073D5F90` | — | —<br>子项 `crc32` | — |
@@ -124,7 +124,7 @@
 | 片外 | `voiceCall` | `0x073D64F8` | — | `__qpy_module_deinit__ setAutoAnswer callStart callAnswer callEnd startDtmf setFw setCallback setAutoRecord startRecord stopRecord startRecordStream readRecordStream setWaittime setAutoCancel getAutoCancelStatus mute` | 信令可测，通话音频需硬件，五项桩 |
 | 已片 | `sim` | `0x073D535C` | — | `getImsi getIccid verifyPin changePin unblockPin enablePin disablePin getStatus getPhonebookStatus readPhonebook writePhonebook setSimDet getSimDet setCallback __qpy_module_deinit__ getPhoneNumber` | IMSI、ICCID、卡状态与插拔事件已有 |
 | 已片 | `pm` | `0x073D46F4` | — | `create_wakelock delete_wakelock wakelock_lock wakelock_unlock get_wakelock_num autosleep` | 睡眠锁和 autosleep 已有 |
-| 已片 | `net` | `0x073D4E1C` | — | `__qpy_module_deinit__ csqQueryPoll getState getConfig setConfig nitzTime operatorName getNetMode getSignal getCellInfo getCellInfos getCi getLac getMnc getMcc setModemFun getModemFun setCallback setApn getApn getServingCi getServingLac getServingMnc getServingMcc` | 注册、CSQ、信号、读 APN、运营商、小区、NITZ、注册事件已有 |
+| 已片 | `net` | `0x073D4E1C` | — | `__qpy_module_deinit__ csqQueryPoll getState getConfig setConfig nitzTime operatorName getNetMode getSignal getCellInfo getCellInfos getCi getLac getMnc getMcc setModemFun getModemFun setCallback setApn getApn getServingCi getServingLac getServingMnc getServingMcc` | 注册、CSQ、信号、读 APN、运营商、小区、NITZ、注册事件已有。CFUN 需显式开启 `cellular-control` |
 | 片 | `cellLocator_qpy` | `0x073D35B0` | — | `encodeCellLocreq getCellLocreq` | — |
 | 外 | `ethernet` | `0x073D40CC` | — | —<br>子项 `YT8512H` | YT8512H |
 | 外 | `ethernet.YT8512H` | `0x073D6F58` | `0x07368620` | `__del__ set_addr set_dns set_up set_down dhcp ipconfig set_default_network_card set_default_NIC status speed node config` | YT8512H |
@@ -398,7 +398,7 @@ OSLO 0x06596302   event 0x33
 - [核] `EVENTS` 显示注册成功数、各自返回码、四类计数和最近 12 条记录，最新在前。NW 仅记录 1、2 的 state、LAC、CID、RAT，未读取未定字段。`SMS WATCH` 启用实时通知，`SMS WATCH OFF` 停止打印，均不切换 OSLO 回调。普通事件保存 type、storage 与原 u16，VoLTE 保存完整 4 B 存储名和原 u16，事件号原样输出。包括 `0xFFFF` 在内的异常索引只记录，读删接口拒绝 `0xFFFF`。收件任务不读、不发、不删。
 - [核] `8b0c1b6` 真机四类注册 `rc=0,0,0,0 dropped=0`，收到 `PDP cid=1 status=1`、LTE `rat=7` 注册和 §3.3 的两条普通短信事件。[未] SIM 回调注册成功暂不能证明插拔通知。
 
-### 4.5 可顺带补齐的 modem 查询
+### 4.5 modem 查询与产品 ID
 
 [核] 以下四个接口都是 `int fn(char *out,u32 cap)`。原 APP 通过 `0x0738F500/514/53C/550` 调用，上层均先清 64 B。拷贝长度不含末尾 NUL，调用者应预清并为终止符留空间。官网列出的 `getDevMAC` 不在本机的方法表。
 

@@ -519,6 +519,8 @@ OSLO `0x06AD9DE0..0x06AD9E2C` 使用 PMIC 通道 76/78，按整数 `((raw × 130
   **不是 1.8 V 域**。1 kΩ 环回请从**模块脚/测试点飞线**，并确认这些网络没有外部驱动 [核：EVB 原理图 + 调研]。
 - [核] **脚 62 有两条改写路径**。除 UART 辅助配置外，`emac_init` 调 `0x06856202`，在 `0x0685622E` 写 `0xD401E0DC + 4 × 23 = 0xD401E138`，值为 `0x1040`。即使原理图只接 11 根 RMII 线，仍须计入此项。[未] 额外写入的具体电路用途。
 - [核] EMAC 初始化写 pad 0–7、12–18、23，复位另写 pad 20。SPI2（ql port 1，pad 4–7）与之重叠。SPI0（pad 33–36）、SPI1（pad 25–28）、UART1（pad 53/54）、UART2 TX/RX（pad 51/52）、I²C0（pad 49/50）无直接冲突。规划的 GPIO28/29（脚 1/2）、GPIO9/30（脚 3/4）与 ADC0/1（脚 45/44）也不重叠。详见[EMAC 初始化与 MFPR 表](../abi/eth_pm_abi.md#31-初始化与-mfpr-写入)。
+- [核] **RMII 装板前**核对[启动条件](../abi/eth_pm_abi.md#emac-boot)和[两级探测](../abi/eth_pm_abi.md#phy-id)。`InitTask` 读 `quec_sgmii_config_params.bin`，enable 非零才尝试初始化。#430 在判空前访问 PHY，禁止试调探测。PHYAD 固定 0，首级只放行 `0x00000128` 或 `(id & 0xFF0) == 0x20`，稳定的 `0x118/0x11A` 会超时。EMAC 与 MDIO 命令地址分别是 `0xD4281800`、`0xD42819A0`。
+- [核] **供电与复位**见[电源与时序](../abi/eth_pm_abi.md#rmii-power)。`0x11/0x12` 是 PMIC LDO4 寄存器号。脚 119 为 1.8 V，延时 `0x068561EC` 为 CPU 忙等。[未] 数据域实际电平和复位脉宽须在目标板测量。
 
 ---
 

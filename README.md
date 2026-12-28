@@ -6,7 +6,7 @@
 
 **适用底座为 BETA0002 发布包中的 BETA0905。** 地址、结构体和调用约定均按该版本核对。打包需要两份原厂 ZIP。[从移远下载 BETA0002](https://www.quectel.com.cn/wp-content/uploads/2026/03/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip)，另从获授权的渠道取得 BETA0001，按[文件名与 SHA-256](vendor/README.md) 核对后原样放入 `vendor/`。BETA0001 仅提供打包布局，禁止使用其中的 BETA0606 镜像。
 
-[首次构建](#首次构建) · [5 分钟新建独立项目](docs/tooling/quickstart.md) · [选择示例](#选择示例) · [主机工具](#主机工具) · [串口命令](#串口命令) · [开发与验证](#开发与验证) · [文档索引](#文档索引)
+[首次构建](#首次构建) · [5 分钟新建独立项目](docs/tooling/quickstart.md) · [选择示例](#选择示例) · [主机工具](#主机工具) · [串口命令](#串口命令) · [开发与验证](#开发与验证) · [HAL 路线图](#hal-路线图) · [文档索引](#文档索引)
 
 ## 首次构建
 
@@ -144,6 +144,17 @@ cargo test --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --off
 python -B tools/test_hal.py
 ```
 
+## HAL 路线图
+
+[QuecPython 与 HAL 差距详表](docs/hal/roadmap_and_gaps.md#qpy-gaps)逐项列出 APP 绑定、OSLO 导出和引脚冲突。[核] 表示有源码或 ABI 证据，[推] 表示封装决策，[未] 表示尚待核验。仅有导出不保证当前板可用。
+
+| TODO · 按需补齐 | Won't-Do · 本版明确排除 |
+|---|---|
+| [核] `ethernet.YT8512H` 有 13 项导出。Audio/PCM 的 #311…317 仅见于 OSLO。[未] 目标板的 PHY 电平与外部 PCM 路由 | [推] 不盲调 #430 探测 PHY，不让 SPI2 抢 RMII，也不开放调试 UART0 和 CNHA 的 I²C1（GRFC） |
+| [核] UART2 已有流控开关，待补 RTS/CTS 独占。SPI1 已实现，[未] 脚 24…27 与 PCM 互斥条件下的实板验收 | [推] 不并用 SPI1 与 PCM，不抢网络灯 PWM2，不封装 RTC 闹钟、#140 硬件版本和 #192/193 网络信息空桩 |
+| [核] 短信读发、ICCID/IMSI 已有。[推] 按需补短信存储选择、通话事件、SIM 检测和电话簿 | [推] 不封装通话录音桩、不自动解锁 SIM。原厂 C HTTP/MQTT 缺完整命名导出，协议由应用层处理 |
+| [核] 厂商 FOTA 有更新路径。[未] 授权包适用范围、单 APP 安装与断电回滚 | [推] 不开放裸 NOR 自刷，不把 QPY 冻结库当作底座接口，不给可重复的 PCG32 标记 `CryptoRng` |
+
 ## 文档索引
 
 [全部文档及查阅顺序](docs/README.md)
@@ -162,3 +173,7 @@ python -B tools/test_hal.py
 本项目原创代码和文档采用 `MIT OR Apache-2.0`，可任选 [MIT](LICENSE-MIT) 或 [Apache License 2.0](LICENSE-APACHE)。依赖及第三方材料仍适用各自条款。示例的公共根证书来源、MPL-2.0 告知和指纹见[信任根说明](docs/net/tls_abi.md#demo-roots)。
 
 公开发布前须排除私有开发副本中的两份原厂 ZIP、`SWDConsole.exe`、带原厂镜像的构建产物及包含它们的历史。下载链接仅供取得原件，不授予再分发权。原包内的 Beta 声明限功能验证，禁止用于批量生产。
+
+## AI 协作致谢
+
+感谢 **Gemini** 与 **GPT** 在项目架构设计、逆向核验、代码实现和文档审计过程中提供的协同辅助。
