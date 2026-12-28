@@ -13,6 +13,7 @@
 
 - [内存地图](abi/memory_map.md)、[启动交接和 RTOS](abi/boot_abi.md)、[USB port 3 与诊断记录](abi/usb_port3.md)按上电到应用接管的顺序说明运行条件。
 - [OSLO 能力](abi/oslo_capabilities.md)、[QuecPython 片内接口](abi/qpy_onchip_abi.md)、[以太网、低功耗与文件系统](abi/eth_pm_abi.md)记录各服务的调用前提与边界。
+- [音频、PCM 和 UART2 流控](abi/audio_pcm_abi.md)区分内部音频队列与外接总线，核对 SPI1 复用和 RTS/CTS 方向。
 - 接入 FFI 时同时核对[导出表说明](abi/oslo_exports.md)、[导出地址 CSV](abi/oslo_exports.csv) 和 [ql 符号 CSV](abi/ql_symbols.csv)。
 
 ## 网络

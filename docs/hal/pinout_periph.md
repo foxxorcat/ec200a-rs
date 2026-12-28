@@ -79,8 +79,8 @@ QuecPython Pin 页 `#label_pinmap` 按模组分表：`EC200A/UC200A` 列 **30 �
 | GPIO13 | 39 | 35 | SPI0 MISO/DIN | 避开（SPI0） |
 | GPIO14 | 67 | 52 | MAIN_TXD（UART2 TX） | 避开（UART2） |
 | GPIO15 | 13 | 19 | USIM_DET | 避开（SIM） |
-| GPIO18 | 65 | 31 | MAIN_RTS（UART2 流控） | 避开（UART2） |
-| GPIO19 | 64 | 32 | MAIN_CTS（UART2 流控） | 避开（UART2） |
+| GPIO18 | 65 | 31 | MAIN_RTS（UART2 流控，模组输入） | 避开（UART2） |
+| GPIO19 | 64 | 32 | MAIN_CTS（UART2 流控，模组输出） | 避开（UART2） |
 | GPIO20 | 139 | 99 | 手册硬件 GPIO8；EVB(EC200U) `BT_EN` | **可用**（EVB 注意） |
 | GPIO22 | 127 | 24 | WLAN_PWR_EN | 避开（WLAN） |
 | GPIO27 | 28 | 37 | SD_DATA3；**ExtInt 唯一走普通 IRQ 的 GPIO**（app 对其它 GPIO 走 wakeup 路径） | 避开（SD） |
@@ -226,8 +226,8 @@ RMII 日志 `TX D0(GPIO6) MFPR=0xD401E0F4` 可验证；**不二次查表**）[�
 | QuecPython/app | app→ql | ql 端口 | 硬件 | base | pinmux（pad/脚） | 物理脚 | 说明 |
 |---|---|---|---|---|---|---|---|
 | `UART.UART0`(0) | 0→0 | `ql_uart` 0 | UART0（调试） | **0xD4017000** | pad29/30 → 脚11/12，mux=1 | RX 11 / TX 12 | `printf` 输出；`ql_uart_open(0)` 特判关 debug log，close 恢复；**勿环回** |
-| `UART.UART1`(1) | 1→1 | `ql_uart` 1 | UART1（“BT PORT”；手册称第三 UART“UART2”） | [未] | pad53/54 → 脚66/63，mux=1 | TX 63 / RX 66 | 无 RTS/CTS；与 GPIO44/45、GNSS 复用；**推荐环回** |
-| `UART.UART2`(2) | 2→2 | `ql_uart` 2 | UART2（主 UART/AT） | [未] | pad51/52 → 脚68/67；flow pad31/32 → 脚65/64，mux=1 | TX 67 / RX 68；RTS 65 / CTS 64；DTR 66 | 手册：用于数据传输和 AT 命令通信；**勿环回** |
+| `UART.UART1`(1) | 1→1 | `ql_uart` 1 | UART1（“BT PORT”；手册称第三 UART“UART2”） | `0xD4018000` [核] | pad53/54 → 脚66/63，mux=1 | TX 63 / RX 66 | 无 RTS/CTS；与 GPIO44/45、GNSS 复用；**推荐环回** |
+| `UART.UART2`(2) | 2→2 | `ql_uart` 2 | UART2（主 UART/AT） | `0xD4036000` [核] | pad51/52 → 脚68/67；flow pad31/32 → 脚65/64，mux=1 | TX 67 / RX 68；RTS 65 输入 / CTS 64 输出；DTR 66 | 手册：用于数据传输和 AT 命令通信；**勿环回** |
 | `UART.UART3`(3) | 3→3 | `ql_uart` 3 | 虚拟 USB CDC | — | 无 | USB | 非物理 UART；`ql_uart_open(3)` 只分配 4 KB 缓冲 |
 | `SPI.SPI0`(0) | 0→0 | `ql_spi` 0 | SSP0 | **0xD401B000** | pad33–36（0x1081/0x9081） | CLK 40 / CS 37 / MISO 39 / MOSI 38 | **推荐环回** |
 | `SPI.SPI1`(1) | 1→2 | `ql_spi` 2 | SSP1 | **0xD401B800** | pad25–28（0x1082/0x9082） | CLK 27 / CS 26 / MOSI 25 / MISO 24 | 与 PCM/GPIO1–4 共用；备选 |
@@ -237,8 +237,7 @@ RMII 日志 `TX D0(GPIO6) MFPR=0xD401E0F4` 可验证；**不二次查表**）[�
 | （字面量 1；无常量） | 1→1 | `ql_i2c` 1 | TWSI1 | **0xD4010800** | pad10/11 | 本机不可用（143/144=GRFC）[推] | `machine.I2C` 无 `I2C1` 常量 |
 | bus 2/3 | — | — | — | — | — | — | `i2c init fail` |
 
-> `UART0/1/2` 的 base：仅 UART0 由 `0x683D76C` 的 DLL/LCR/FCR 写入与 `0x69FB7F0` 字面量确认 = `0xD4017000`；
-> UART1/UART2 base 的 p3 驱动基址表（BSS `0x6C03C10`）初始化点未定位 → **[未]**。
+> [核] p3 `0x0683AE6C` 按端口号分支，`0x0683AE76` 取基址表 `0x06C03C10`。`0x0683AEF8`、`0x0683AEE0`、`0x0683AED0` 分别写入上表的 UART0/1/2 基址，两份 DDR 快照均一致。流控方向以模组为准，见[音频与 UART2 取证](../abi/audio_pcm_abi.md)。
 > `SPI` 端口顺序注意：`ql_spi_init` 的 port0/1/2 分别是 SSP0/SSP2/SSP1，app 表 `0x73E7F74` 把
 > `SPI0→ql0`、`SPI1→ql2`、`SPI2→ql1` 映射好 [核]。
 
@@ -263,7 +262,7 @@ RMII 日志 `TX D0(GPIO6) MFPR=0xD401E0F4` 可验证；**不二次查表**）[�
 | `ql_uart_close` | `0x06A54D85` | `void ql_uart_close(u32 port)` | 释放缓冲/清 ctx；port0 恢复 debug log |
 | `ql_uart_set_dcbconfig` | `0x06A54E73` | `int ql_uart_set_dcbconfig(u32 port, const u8 *dcb8)` | 0/-4/-6(NULL)/-7；port3 直接 0；flow 仅 port2 生效 |
 | `ql_uart_get_dcbconfig` | `0x06A54F1D` | `int ql_uart_get_dcbconfig(u32 port, u8 *out8)` | 读回 8 B DCB |
-| `ql_uart_write` | `0x06A55293` | `int ql_uart_write(u32 port, const void *buf, u32 len)` | 可等待内部信号量，返回入 TX 环字节数。错误 -4/-8/-9/-12（flow=1 且 CTS 未就绪） |
+| `ql_uart_write` | `0x06A55293` | `int ql_uart_write(u32 port, const void *buf, u32 len)` | 可等待内部信号量，返回入 TX 环字节数。错误 -4/-8/-9/-12。−12 的门控来自另一份配置模板，见下文 |
 | `ql_uart_read` | `0x06A5552B` | `int ql_uart_read(u32 port, void *buf, u32 len)` | 0=空；>0 读出字节；-4/-11（未 open/参数错） |
 | `ql_uart_get_rx_data_len` | `0x06A55639` | `int ql_uart_get_rx_data_len(u32 port)` | RX 环可读字节；未 open 0 |
 | `ql_uart_disable_rx` | `0x06A55769` | `void ql_uart_disable_rx(u32 port, u32 en)` | `en=1` 时 TX 完成后把 RX 脚 MFPR 切回 GPIO（port1→pin53、port2→pin51） |
@@ -276,6 +275,8 @@ RMII 日志 `TX D0(GPIO6) MFPR=0xD401E0F4` 可验证；**不二次查表**）[�
 **DCB 8 字节布局**（app→OSLO）[核]：`+0 u32 baud`；`+4 u8 databits_code`（0=5,1=6,2=7,3=8）；
 `+5 u8 stop_code`（0=1,1=2）；`+6 u8 parity`（0=NONE,1=EVEN,2=ODD）；`+7 u8 flow`（0/1）。
 OSLO 内部另有 28 B/端口配置（`0x6C03C1C+28*port`：`+4` baud、`+8` databits、`+9` stop、`+10` parity、`+13` flow 等）[核]。
+
+[核] port 2 仅在 #42 首次打开且 `flow != 0` 时配置 pad31/32。#44 从 DCB 的 `+7` 更新 `0x06C03C61`，重新配置时向 `0xD4036010` 写 `0x2A`（开）或 `0x08`（关），不会补做引脚复用。#46 检查的却是 `0x06AF3D60 + 24×port + 13`。UART2 对应 `0x06AF3D9D`，仅值为 1 才检查寄存器 `+0x18` bit4 并可能返回 −12。原镜像和两份快照中该字节均为 0。[推] 不应以 DCB 读回或是否返回 −12 代替握手实测。
 
 **[核]** `ql_uart_open` 分配 4 KiB 环。写入量表示已入环的字节数，读取时空环返回 0。
 `ql_uart_close` 不释放其它端口。UART0 调试日志与 `printf` 共用 `0xD4017000` [核]。
@@ -654,7 +655,7 @@ Pin 42 (I2C_SDA) ──[4.7 kΩ]── VDD_EXT (Pin 7, 1.8 V)
 
 ## 6. 未决项
 
-1. **UART1/UART2 base**：p3 驱动基址表（BSS `0x6C03C10`）初始化点未定位；仅 UART0=0xD4017000 确认 [未]。
+1. **UART2 背压**　[未] 分别测试首次打开和已开返回 −2 的路径，测量 64/65 电平、收发暂停和恢复、关闭后的 MFPR 状态。
 2. **UART1 共用风险**　[核] 当前 EVB 与底座组合已通过环回。[未] BT/GNSS 等后台启用后是否长期占用 UART1。
 3. **AT 通道归属**：`[0x6BF467C]` 不是 AT 通道号（静态值 `0x06B02EE6` → 字符串 `AT+QXGMIICFG="enable",0\r\n`；
    `sub_6AB14A6(const char *cmd,…)` 首参是命令串）；OSLO AT 引擎→`ql_uart` 的调用点未闭合；
