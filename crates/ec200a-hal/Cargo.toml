@@ -35,6 +35,8 @@ default = []
 # Separate opt-ins for whole-module power and shared cellular link control.
 power-control = []
 cellular-control = ["net"]
+# Experimental BETA0905 RMII diagnostics and explicit network control.
+eth = ["net"]
 pwm = ["periph"]
 eh02 = ["periph", "dep:embedded-hal-02"]
 eio06 = ["dep:embedded-io-06", "dep:embedded-io-async-06"]

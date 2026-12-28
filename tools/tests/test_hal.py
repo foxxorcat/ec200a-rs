@@ -81,11 +81,13 @@ def control_contracts():
     # Compile each symbol separately so a missing module or a wrong error code
     # cannot mask a privilege leak. Also test net + power without cellular.
     for features in [(), ('power-control',), ('cellular-control',), ('net',),
-                     ('net', 'power-control')]:
+                     ('net', 'power-control'), ('eth',)]:
         cmd = arm_compiler(*features)
         checks = [('sys::' + name, None if 'power-control' in features else 'E0425')
                   for name in ('reboot', 'power_down')]
-        if 'cellular-control' in features or 'net' in features:
+        if any(name in features for name in ('cellular-control', 'net', 'eth')):
+            checks.extend(('net::eth::' + name, None if 'eth' in features else 'E0433')
+                          for name in ('snapshot', 'EthNetif::take'))
             checks.extend(('net::cellular::Modem::' + name,
                            None if 'cellular-control' in features else 'E0599')
                           for name in ('stop_data_call_confirmed', 'recover_ipv4',
@@ -144,6 +146,10 @@ def main():
     subprocess.run(['rustc', '--edition=2024', '--test', HERE / 'task_host.rs', '-o', task],
                    cwd=ROOT, check=True)
     subprocess.run([task], cwd=ROOT, check=True, timeout=30)
+    eth = OUT / ('eth_host.exe' if sys.platform == 'win32' else 'eth_host')
+    subprocess.run(['rustc', '--edition=2024', '--test', HERE / 'eth_host.rs', '-o', eth],
+                   cwd=ROOT, check=True)
+    subprocess.run([eth, '--test-threads=1'], cwd=ROOT, check=True, timeout=30)
     test_proxy.main()
 
 

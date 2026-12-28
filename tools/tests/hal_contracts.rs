@@ -289,3 +289,24 @@ pub fn recovery(modem: &ec200a_hal::net::cellular::Modem) {
         },
     );
 }
+
+pub fn ethernet_contract(
+    ip: ec200a_hal::net::eth::StaticIpv4,
+) -> Result<(), ec200a_hal::net::eth::Error> {
+    use ec200a_hal::net::eth::{self, EthNetif};
+    let _ = eth::snapshot()?;
+    let mut eth = EthNetif::take()?;
+    let _ = eth.boot_config()?;
+    let _: bool = eth.set_boot_enabled(true)?;
+    let _: u32 = eth.probe()?.id;
+    let _: u16 = eth.read_interrupt_status()?;
+    eth.register([2, 0, 0, 0, 0, 1], ip)?;
+    eth.set_static(ip)?;
+    eth.set_up(true)?;
+    let _: bool = eth.status()?.link;
+    let dns = eth.ip_config()?.dns;
+    eth.set_dns(dns)?;
+    let current = eth.dhcp()?;
+    eth.set_default(current.address.ip)?;
+    eth.set_up(false)
+}

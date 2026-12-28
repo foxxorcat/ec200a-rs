@@ -745,3 +745,51 @@ pub const MBEDTLS_CTR_DRBG_RANDOM: usize = 0x06AC_2773;
 pub const MBEDTLS_SSL_CONF_MAX_VERSION: usize = 0x06A7_9FEB;
 pub const MBEDTLS_SSL_CONF_MIN_VERSION: usize = 0x06A7_9FF3;
 pub const MBEDTLS_X509_CRT_PARSE_DER: usize = 0x06AC_8335;
+
+/// BETA0905 RMII driver, see `docs/abi/eth_pm_abi.md` §§1–4. The HAL checks
+/// the firmware, object chain and live clock before accessing the MDIO port.
+pub mod eth {
+    pub const CONFIG: usize = 0x06CE_6430;
+    pub const HOST: usize = 0x06D8_C284;
+    pub const REGISTERED: usize = 0x06BF_41B8;
+    pub const TCPIP_QUEUE: usize = 0x06B3_4708;
+    pub const LIST: usize = 0x06B5_1F4C;
+    pub const DEFAULT: usize = 0x06B5_1F50;
+    pub const CLOCK: usize = 0xD428_2960;
+    pub const EMAC: u32 = 0xD428_1800;
+    pub const COMMAND: usize = EMAC as usize + 0x1A0;
+    pub const DATA: usize = EMAC as usize + 0x1A4;
+    pub const READ_FN: u32 = 0x0685_6365;
+    pub const WRITE_FN: u32 = 0x0685_639B;
+
+    // Thumb pointers. The six-byte writer is internal, not a resolver export.
+    pub const WRITE_CONFIG: usize = 0x06A5_18F3;
+    pub const REGISTER: usize = 0x06AD_B0DF;
+    pub const SET_ADDR: usize = 0x06AD_AE81;
+    pub const SET_DNS: usize = 0x06AD_AF35;
+    pub const UP: usize = 0x06AD_AF9D;
+    pub const DOWN: usize = 0x06AD_AFA7;
+    pub const DHCP: usize = 0x06AD_AFB1;
+    pub const SET_DEFAULT: usize = 0x06AD_B201;
+    pub const STATUS: usize = 0x06AD_B3DF;
+    pub const PROBES: &[(usize, u32)] = &[
+        (super::RESOLVER_SLOT_ADDR, super::RESOLVER_EXPECT),
+        (0x06A5_1C90, CONFIG as u32),
+        (0x06A5_1C94, HOST as u32),
+        (0x0685_6364, 0xF001_6A00),
+        (0x0685_6C28, 0xF884_2002),
+        (0x0685_7020, 0x48EC_6204),
+        (0x06A5_18F0, 0xB510_BD10),
+        (0x06A5_1900, 0xA0E5_4601),
+        (0x06A5_1C98, 0x6365_7571),
+        (0x06AD_B0DC, 0xE92D_4770),
+        (0x06AE_6CD8, 0x6840_4838),
+        (0x06AD_AE80, 0x4604_B5FE),
+        (0x06AD_AF34, 0x4604_B57C),
+        (0x06AD_AF9C, 0x2200_49CA),
+        (0x06AD_AFA4, 0x49C9_B4EA),
+        (0x06AD_AFB0, 0x41F0_E92D),
+        (0x06AD_B200, 0xF04F_B5F8),
+        (0x06AD_B3DC, 0xB510_BD10),
+    ];
+}

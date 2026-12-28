@@ -12,6 +12,7 @@
 | `periph` | `Peripherals`、GPIO、Delay、SPI、I²C、UART、`Port3`、ADC、RTC、WDT、PM、FS、NV | `embedded_hal` 1.0.0、`embedded_io` 0.7.1 |
 | `power-control` | 仅 `sys::reboot`、`sys::power_down`，不启用网络 | 不新增依赖 |
 | `cellular-control` | 启用 `net`，提供停拨确认、射频模式与受限 IPv4 恢复，不启用整机电源操作 | 复用 `net` 依赖 |
+| `eth` | 启用 `net`，提供实验性 [YT8512H 诊断和显式控制](#rmii)。不自动注册、写配置或切路由 | 复用 `net` 依赖 |
 | `pwm` | 自动启用 `periph`，开放 PWM0 和 PWM1，独占引脚并共享时钟门控 | 不新增依赖 |
 | `net` | 蜂窝、事件、短信、网络管理、同步 TCP/UDP 和 DNS | `embedded_io` 0.7.1，保留 `net::embedded_io` |
 | `periph + embassy` | EXTI 等待、异步总线和串口 | 另有 `embedded_hal_async` 1.0.0、`embedded_io_async` 0.7.0 |
@@ -241,6 +242,36 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 
 [核] 仅 `cellular-control` 开放 `Modem::{stop_data_call_confirmed,recover_ipv4,radio_state,set_cfun}`。单一控制任务独占 CID，先处理 RNDIS 和既有 socket。#124 返回 0 后仍要回查 #126。`stop_data_call_confirmed` 超时返回 `Error::Timeout`。在恢复流程中包装为 `RecoveryError::Control(Error::Timeout)`，不继续重拨。每次恢复尝试包含一次停拨确认、退避、一次显式 IPv4 重拨及状态校验。`RecoveryPolicy` 要求 1…8 次和有限的等待参数。没有后台任务。底座调用可能阻塞，详见[蜂窝恢复契约](../net/cellular_abi.md#recovery)。[未] #123 与 #143 对冷启动配置的影响，不把它们当作临时 RAM 开关。
 
+<a id="rmii"></a>
+
+### RMII 以太网与 YT8512H
+
+[核] 在 `ec200a-hal` 的 `features` 中加入 `"eth"`，通过 [`net::eth`](../../crates/ec200a-hal/src/net/eth.rs) 访问。默认关闭，仅带入 `net`，无新依赖。限 BETA0905，先完成运行时交接。首板在普通任务、IRQ 开启、时钟稳定时从下面的读取开始。不要同时运行其他 EMAC 控制、AT 配置或电源切换任务。
+
+```rust
+use ec200a_hal::net::eth::{self, EthNetif};
+
+fn inspect() -> Result<(eth::Snapshot, Option<eth::Phy>), eth::Error> {
+    let state = eth::snapshot()?;
+    if state.enable != 1 || state.init_state != 2 || state.phy == 0 {
+        return Ok((state, None));
+    }
+    let mut eth = EthNetif::take()?;
+    Ok((state, Some(eth.probe()?)))
+}
+```
+
+| 操作 | [核] 调用边界与可观察结果 |
+|---|---|
+| `snapshot()`、`ip_config()` | 被动读取 RAM。前者先验底座指纹，再两次核对使能、MDIO、PHY、基址、初始化和注册字段。后者需要已注册，复制地址、掩码、网关和两项 DNS。快照不能锁住 OSLO 的后续变化。 |
+| `EthNetif::take()`、`probe()` | 独占 HAL 句柄，丢弃时只释放令牌。每笔读前核对对象范围、双向指针、PHYAD 0、回调、EMAC 基址和时钟。向 MDIO 控制器提交读命令，不发 PHY 写命令。忙或轮询超限返回 `MdioBusy` 或 `MdioTimeout`。按序读 2、3、0、1，返回合并 ID、BMCR、BMSR。BMSR 可带锁存位。 |
+| `read_interrupt_status()`、`status()` | 前者另读寄存器 `0x13`，后者调用底座诊断，区分端口、管理 UP 和缓存 link。两者都可能消费中断状态。后者可能无界等待，不能用于定期探测。 |
+| `boot_config()`、`set_boot_enabled(bool)` | 前者直接检查主、备记录头、长度、CRC 和内容，绕开底座自动修复。两份均缺返回 `None`。后者是**显式 NV 写入**，回读两份，未改变返回 `false`。生效需重新启动，不主动复位。失败可能只写完一份，停止并核查。 |
+| `register(mac, StaticIpv4)`、`set_static`、`set_dns`、`set_up` | 控制操作前由应用调用 `net::init()`，HAL 另查 TCP/IP 队列和网卡签名。注册前再次查 PHY，要求现场和缓存 ID 均为 `0x00000128`，拒绝无效 MAC、IP 与网关相同及重复注册。**注册本身也可能改写 NV**。静态设址会停 DHCP。禁止从 TCP/IP 回调中等待自身。 |
+| `dhcp()`、`set_default(ip)` | DHCP 客户端会清旧地址，返回的地址快照不能证明续租或连通性。切换默认出口要求唯一、已启用且有链路的 ETH 或蜂窝 IPv4，会影响全局路由、DNS 和共享蜂窝连接。回读默认指针不能证明内部 AT 成功。 |
+
+[推] 上电前核对[接线、时钟及复位条件](../abi/eth_pm_abi.md#rmii-pins)。板级自行保留脚 62 和 RMII 引脚。首次读不到就绪对象时先检查供电、启动配置和 PHYAD，禁止用注册试探。持久操作只在有备份、供电稳定且允许中断业务的维护窗口执行。[未] 当前实板样本未启用 EMAC。新板的 MDIO 时序、寄存器读清、链路、租约、掉电恢复和 4G 共存均待验证，见[验收计划](roadmap_and_gaps.md#rmii-和-phy)。
+
 ## 文件、配置与其他边界
 
 | 入口 | 返回值与注意事项 |
@@ -348,15 +379,17 @@ cargo doc -p ec200a-hal --all-features --no-deps --offline --locked
 python -B tools/tests/test_hal.py
 ```
 
-[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/tests/hal_contracts.rs)，同步、异步入口与线程宏均在 `#![forbid(unsafe_code)]` 下通过。另要求 44 个反例分别触发指定的错误。入口宏覆盖 9 种非法签名或属性用法，线程宏拒绝隐式捕获、借用局部变量和传递非 `Send` 数据。其余 32 项包括 v2 超容量不可构造。默认、仅 `net` 或仅 `cellular-control` 时，整机复位和关机均不可用。仅 `net` 或 `net + power-control` 均不能调用四种蜂窝控制方法。正向测试单独验证 `cellular-control` 和 `power-control`。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。另用编译反例拒绝 #140 硬件版本查询和 SN 直接 Debug 输出。
+[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/tests/hal_contracts.rs)，同步、异步入口与线程宏均在 `#![forbid(unsafe_code)]` 下通过。另要求 56 个反例分别触发指定的错误。入口宏覆盖 9 种非法签名或属性用法，线程宏拒绝隐式捕获、借用局部变量和传递非 `Send` 数据。其余 44 项包括 v2 超容量不可构造、缺少 `eth` 时禁止访问 `snapshot` 和 `EthNetif`，以及单开 `eth` 时禁止整机控制和受控蜂窝恢复。默认、仅 `net` 或仅 `cellular-control` 时，整机复位和关机均不可用。仅 `net` 或 `net + power-control` 均不能调用四种蜂窝控制方法。正向测试单独验证 `cellular-control` 和 `power-control`。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。另用编译反例拒绝 #140 硬件版本查询和 SN 直接 Debug 输出。
 
-[核] [线程测试](../../tools/tests/task_host.rs)用真实 `Task` 和模拟 FFI 验证并发争用、抢占、迟到回调、创建失败、参数校验与析构，共 4 项。主机用[外设模拟](../../tools/tests/hal_host.rs) 执行 41 个测试，覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/tests/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
+[核] [线程测试](../../tools/tests/task_host.rs)用真实 `Task` 和模拟 FFI 验证并发争用、抢占、迟到回调、创建失败、参数校验与析构，共 4 项。另有[以太网测试](../../tools/tests/eth_host.rs) 5 项，交叉核对两份 CSV 的 13 个符号和 HAL 使用的 8 个入口，验证底座指纹、空对象拦截、MDIO 超时、网卡注册及路由选择、配置双份回读。主机用[外设模拟](../../tools/tests/hal_host.rs) 执行 41 个测试，覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/tests/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
+
+[核] 增加 `eth` 后验证默认、仅 `eth`、异步外设与执行器、网络与控制组合，以及全部 feature 的 Clippy 和 Rustdoc。下述 1,000 组统计仅适用于增加 `eth` 之前的版本。
 
 [核] 控制权限拆分时使用 Rust 1.97.1，按 feature 依赖闭包去重后的 **1,000 组配置** 均通过 HAL Clippy 与 Rustdoc 的 `-D warnings`。组合是 5 种外设状态（关、periph、eh02、pwm、eh02+pwm）× 2 种 power-control × 5 种网络状态（关、net、tls、cellular-control、tls + cellular-control）× 2 种 embassy × 2 种 eio06 × 5 种随机数状态（关、rng、两个旧版本各自单开、两者同时开）。Rustdoc 使用 `--no-deps`。四路并行时有一次搜索索引分配失败，保留已通过的 496 组，原失败配置和其余 503 组均单路生成文档。两类检查分别对照清单核验，无重复或遗漏。全开配置另通过 ARM release 构建。`ec200a-rt` 另通过全 feature Clippy 和 Rustdoc。Windows 主机链接器仍输出 `corrupt .drectve at end of def file` 警告。
 
-[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `ec200a-cli build`。下表为 LZMA 压缩后的 `app.bin` 字节数。以 `1b94cf7` 留样为基线，五套 `app.bin` 逐字节相同。入口宏随运行时提供。工作区 Release 仅对主机宏包关闭调试信息并剥离符号，ARM 端仍保留调试信息。Cargo 的依赖标识可能改变 ARM 函数排序，逐字节比对限于当前工具链与构建配置。根锁文件只增加本地宏包及其依赖关系，CLI 锁文件不变。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。主机 CLI 离线运行 `--include-ignored`，42 个单元测试、6 个离线集成测试和 1 个外部项目测试通过。历史 32 MiB Dump 使用同版归档 ELF，187 线程、7/7 处 OSLO CFI、线程 1/184/186/187 回放通过。该样本用于回归旧布局，未包含新增 Rust Panic。
+[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `ec200a-cli build`。下表为 LZMA 压缩后的 `app.bin` 字节数。以 `d3b2a72` 留样为基线，五套 `app.bin` 逐字节相同。入口宏随运行时提供。工作区 Release 仅对主机宏包关闭调试信息并剥离符号，ARM 端仍保留调试信息。Cargo 的依赖标识可能改变 ARM 函数排序，逐字节比对限于当前工具链与构建配置。根锁文件不变，CLI 为 Unix 信号处理直引已锁定的 `libc`。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。主机 CLI 离线运行 `--include-ignored`，42 个单元测试和 9 个集成测试通过，含合成快照、外部项目和双语模板预览。历史 32 MiB Dump 使用同版归档 ELF，187 线程、7/7 处 OSLO CFI、线程 1/184/186/187 回放通过。该样本用于回归旧布局，未包含新增 Rust Panic。
 
-| 应用 | `1b94cf7` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 两版 `app.bin` 的 SHA-256 |
+| 应用 | `d3b2a72` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 两版 `app.bin` 的 SHA-256 |
 |---|---:|---:|---:|---:|---|
 | bringup | 1,507 | 1,507 | 0 | 33 | `c1d16daf33532a3fbae4dc7f467d595a07b4f78b66c7acaf3b4c62c7aaf620e3` |
 | embassy_demo | 6,847 | 6,847 | 0 | 42 | `f005736e964354f79da9a5950139f275e93c554d42ac4ced0c099efbae9095eb` |
