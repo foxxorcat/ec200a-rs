@@ -4,7 +4,7 @@
 
 在 **EC200A-CNHA（ASR1803S，ARMv7-R）** 上用 Rust 编写 `no_std` 应用。原厂 OSLO 负责启动、ThreadX、蜂窝协议栈和 lwIP，Rust 接管 APP 入口。仓库提供三个底层 crate、五个可运行的示例，以及 Windows 主机工具 `ec200a-cli`。
 
-**适用底座为 BETA0002 发布包中的 BETA0905。** 地址、结构体和调用约定均按该版本核对。打包需要两份原厂 ZIP。[从移远下载 BETA0002](https://www.quectel.com.cn/wp-content/uploads/2026/03/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip)，另从获授权的渠道取得 BETA0001，按[文件名与 SHA-256](vendor/README.md) 核对后原样放入 `vendor/`。BETA0001 仅提供打包布局，禁止使用其中的 BETA0606 镜像。
+**适用底座为 BETA0002 发布包中的 BETA0905。** 地址、结构体和调用约定均按该版本核对。打包需要移远提供的 [BETA0002](https://www.quectel.com.cn/wp-content/uploads/2026/03/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip) 和 [BETA0001](https://developer.quectel.com/wp-content/uploads/2024/09/QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip)。按[原厂文件名与 SHA-256](vendor/README.md#固件包) 核对后原样放入 `vendor/`。BETA0001 仅提供打包布局，禁止使用其中的 BETA0606 镜像。
 
 [首次构建](#首次构建) · [5 分钟新建独立项目](docs/tooling/quickstart.md) · [选择示例](#选择示例) · [主机工具](#主机工具) · [串口命令](#串口命令) · [开发与验证](#开发与验证) · [HAL 路线图](#hal-路线图) · [文档索引](#文档索引)
 
@@ -56,7 +56,7 @@ pwsh -NoProfile -File tools/build.ps1 -App bringup
 
 ## 主机工具
 
-[ec200a-cli](tools/ec200a-cli/) 是独立的 Windows Cargo 包，拥有自己的锁文件。根工作区通过 `workspace.exclude` 隔离主机依赖。若将仓库放在另一个 Cargo workspace 内，外层配置可能干扰独立 CLI 构建。以下示例沿用刚构建的 `bringup`，只做预检。预检也需要下载引擎。请从有权使用的 QPYcom 发行包取得 `SWDConsole.exe`，放在 `tools/swdconsole/`，并核对[版本与 SHA-256](docs/tooling/dev_debug_toolchain.md) §1.1。
+[ec200a-cli](tools/ec200a-cli/) 是独立的 Windows Cargo 包，拥有自己的锁文件。根工作区通过 `workspace.exclude` 隔离主机依赖。若将仓库放在另一个 Cargo workspace 内，外层配置可能干扰独立 CLI 构建。以下示例沿用刚构建的 `bringup`，只做预检。预检也需要下载引擎。请从 [QPYcom 4.2.0](vendor/README.md#主机工具) 取得 `SWDConsole.exe`，放在 `tools/swdconsole/`，并核对[版本与 SHA-256](docs/tooling/dev_debug_toolchain.md) §1.1。
 
 ```powershell
 # 仅首次缺少主机依赖缓存时需要联网执行下一行
@@ -161,7 +161,7 @@ python -B tools/test_hal.py
 
 | 主题 | 文档 |
 |---|---|
-| 开发环境与调试 | [主机工具、全包擦写边界、原厂 Dump 和 GDB 回放](docs/tooling/dev_debug_toolchain.md) · [原厂文件与摘要](vendor/README.md) |
+| 开发环境与调试 | [主机工具、全包擦写边界、原厂 Dump 和 GDB 回放](docs/tooling/dev_debug_toolchain.md) · [原厂固件、QPYcom、QFlash 与校验值](vendor/README.md) |
 | 启动与内存 | [OSLO 交接和运行时](docs/abi/boot_abi.md) · [Flash 与 RAM 布局](docs/abi/memory_map.md) · [USB port 3](docs/abi/usb_port3.md) |
 | HAL 开发 | [Trait 对照、错误处理、借用边界与离线回归](docs/hal/hal_api.md) |
 | 片内能力与外设 | [片上外设、低功耗、选脚与验收](docs/hal/power_and_onchip_periph.md) · [QuecPython 模块、USB、短信和 NV](docs/abi/qpy_onchip_abi.md) · [引脚与总线](docs/hal/pinout_periph.md) · [RMII、低功耗与文件系统](docs/abi/eth_pm_abi.md) |

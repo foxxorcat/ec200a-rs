@@ -79,6 +79,8 @@ Pop-Location
 
 ### 1.1 本机引擎和实际参数
 
+[原厂工具下载清单](../../vendor/README.md#主机工具)列出移远产品页上的 QPYcom 与 QFlash。以下实测和摘要仅针对表中本地样本，未核验远端 ZIP 的当前内容。
+
 | 位置 | [核] 本机证据 | [推] 适用性 |
 |---|---|---|
 | `QPYcom_V4.2.0/exes/blf_tools/SWDConsole.exe` | x86，7,515,648 B，SHA-256 前 16 位 `13fc957a9d93305a`。有 BLF、FBF 两种用法及 WTPTP 设备、传输、烧录、成功、失败字符串 | 第一候选。此处 SWDConsole 做 USB 下载，名称不能用于判断 ARM SWD 调试支持 |
