@@ -1,6 +1,8 @@
 # ec200a-rs
 
-ec200a-rs 是面向 **EC200A-CNHA（ASR1803S，ARMv7-R）** 的 `no_std` Rust 开发套件，适配 **BETA0905** 底座。它提供硬件抽象层（HAL）、运行时和 Windows 命令行工具 `ec200a-cli`。你可以从 `#[ec200a_rt::entry]` 标记的 `main` 开始编写 4G 应用，沿用原厂 OSLO 的 ThreadX 和蜂窝协议栈。
+简体中文 · [English](README_EN.md)
+
+ec200a-rs 是面向 **EC200A-CNHA（ASR1803S，ARMv7-R）** 的 `no_std` Rust 开发套件，适配 **BETA0905** 底座。它提供硬件抽象层（HAL）、运行时和主机命令行工具 `ec200a-cli`。你可以从 `#[ec200a_rt::entry]` 标记的 `main` 开始编写 4G 应用，沿用原厂 OSLO 的 ThreadX 和蜂窝协议栈。
 
 > 本项目为非官方独立开源项目，与移远通信（Quectel）和 ASR 无关联，不分发原厂固件或下载工具。刷机可能导致数据丢失或设备变砖，接线错误可能损坏硬件。请自行确认授权并承担风险。
 
@@ -16,15 +18,16 @@ ec200a-rs 是面向 **EC200A-CNHA（ASR1803S，ARMv7-R）** 的 `no_std` Rust �
 | 采样与电源 | 已测双通道 ADC、RTC 走时、软件看门狗（WDT）停喂复位及电源管理（PM）睡眠投票。深睡电流待测。 |
 | 4G 网络 | 已验证驻网、拨号、TCP、UDP 数据报收发与超长包清理，以及带证书和主机名校验的 TLS 1.2 客户端。 |
 | 存储与故障记录 | 双槽 NV 支持 128 B、512 B、1 KiB。已验证[两阶段 Panic 记录](docs/hal/hal_api.md#nv-v2-和显式-panic-转存)，故障时写 RAM，热复位后由应用显式转存到 NV。 |
-| 主机 CLI | 一条命令新建、编译并预检独立工程。支持全包烧录、串口监控与复位重连、离线 GDB 回放。 |
+| RMII 以太网 | 可选的 [`eth` 模块](docs/hal/hal_api.md#rmii)提供 YT8512H 诊断和显式网卡控制。已通过离线测试，目标板链路待验。 |
+| 主机 CLI | 一条命令新建、编译并预检独立工程。提供串口监控、复位重连和 GDB 回放。全包烧录仅支持 Windows。 |
 
 ## 快速开始
 
-在 Windows x64 上用 rustup 安装稳定版 Rust，备好主机链接器和 64 位 Python 3，确保 `cargo` 和 `python` 在 PATH 中。以下命令都在 **SDK 仓库根目录**运行。前两步无需连接模组。
+Windows x64、Linux 和 macOS 均有主机 CLI。用 rustup 安装稳定版 Rust，准备主机链接器和 64 位 Python 3。确保 `cargo` 和 `python`（Linux、macOS 用 `python3`）在 PATH 中。以下命令都在 **SDK 仓库根目录**运行。前两步无需连接模组。
 
 ### 1. 新建独立项目
 
-选择一个尚不存在的目录。`init` 会按需联网准备工具链和[原厂材料](vendor/README.md)，然后生成项目、编译并预检。离线环境见[缓存准备](docs/tooling/quickstart.md#离线准备)。
+选择一个尚不存在的目录。`init` 会按需联网准备工具链和[原厂材料](vendor/README.md)，然后生成项目、编译并预检。Linux 和 macOS 自动跳过 Windows 下载引擎。离线环境见[缓存准备](docs/tooling/quickstart.md#离线准备)。
 
 ```text
 cargo ec200a init ../my-board --name my-board
@@ -106,7 +109,7 @@ fn main() -> ! {
 
 **计划按需支持（TODO）**
 
-- 根据目标板接入 RMII 以太网（YT8512H）和 Audio/PCM，补齐 UART2 硬件流控引脚的独占管理。SPI1 已有驱动，需在与 PCM 共用的引脚空闲时做实板验证。
+- 在目标板验证 YT8512H 的供电、时钟、收发和与 4G 共存时的路由。按需接入 [Audio/PCM 并补齐 UART2 流控引脚管理](docs/abi/audio_pcm_abi.md)。SPI1 已有驱动，需在与 PCM 共用的引脚空闲时做实板验证。
 - 按应用需求补充通话事件、SIM 检测和短信存储选择。评估厂商 FOTA 前，先确认授权包范围和断电恢复方案。
 
 **明确不做（Won't-Do）**
@@ -120,7 +123,7 @@ fn main() -> ! {
 
 [ec200a-sys](crates/ec200a-sys/) 对接底座 ABI，[ec200a-rt](crates/ec200a-rt/) 提供运行时，[ec200a-hal](crates/ec200a-hal/) 封装外设与网络。三个 crate 均为 `no_std`、零 `alloc`。[入口宏](crates/ec200a-macros/)只在主机编译时运行。[示例](apps/)中只有 `embassy_demo` 安装应用层分配器。主机 CLI 和离线测试位于 [tools/](tools/README.md)。
 
-离线测试前准备好依赖缓存。CLI 集成测试还需要五个示例的构建产物，以及 PATH 中的 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。详见 [HAL 接口与测试方法](docs/hal/hal_api.md)和[仓库开发约定](AGENTS.md)。
+准备好 Rust 的 `armv7r-none-eabi` 目标和依赖缓存即可运行以下[公开检查](.github/workflows/ci.yml)，无需原厂包或私有 Dump。完整 CLI 回归另加 `-- --include-ignored`，需本地固件、五个示例的构建产物、配对的 Dump 和 ELF，以及 PATH 中的 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。详见 [HAL 接口与测试方法](docs/hal/hal_api.md)和[仓库开发约定](AGENTS.md)。
 
 ```text
 cargo check --workspace --offline --locked
@@ -139,7 +142,7 @@ python -B tools/tests/check_docs.py
 | 开发环境与调试 | [主机工具、全包擦写边界、原厂 Dump 和 GDB 回放](docs/tooling/dev_debug_toolchain.md) · [原厂固件、QPYcom、QFlash 与校验值](vendor/README.md) |
 | 启动与内存 | [OSLO 交接和运行时](docs/abi/boot_abi.md) · [Flash 与 RAM 布局](docs/abi/memory_map.md) · [USB port 3](docs/abi/usb_port3.md) |
 | HAL 开发 | [Trait 对照、错误处理、借用边界与离线回归](docs/hal/hal_api.md) |
-| 片内能力与外设 | [片上外设、低功耗、选脚与验收](docs/hal/power_and_onchip_periph.md) · [QuecPython 模块、USB、短信和 NV](docs/abi/qpy_onchip_abi.md) · [引脚与总线](docs/hal/pinout_periph.md) · [RMII、低功耗与文件系统](docs/abi/eth_pm_abi.md) |
+| 片内能力与外设 | [片上外设、低功耗、选脚与验收](docs/hal/power_and_onchip_periph.md) · [QuecPython 模块、USB、短信和 NV](docs/abi/qpy_onchip_abi.md) · [引脚与总线](docs/hal/pinout_periph.md) · [RMII、低功耗与文件系统](docs/abi/eth_pm_abi.md) · [音频、PCM 与 UART2](docs/abi/audio_pcm_abi.md) |
 | 网络 | [蜂窝信号](docs/net/cellular_abi.md) · [PDP、lwIP 和异步调度](docs/net/net_abi.md) · [TLS](docs/net/tls_abi.md) · [RNDIS、转发与防火墙](docs/net/net_firewall_abi.md) |
 | OSLO 接口 | [能力评估](docs/abi/oslo_capabilities.md) · [导出表说明](docs/abi/oslo_exports.md) · [导出 CSV](docs/abi/oslo_exports.csv) · [ql 系列符号表](docs/abi/ql_symbols.csv) |
 

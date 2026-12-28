@@ -1,0 +1,59 @@
+name: Public checks
+on: [push, pull_request]
+
+permissions:
+  contents: read
+
+jobs:
+  sdk:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: '1'
+      RUSTDOCFLAGS: -D warnings
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install Rust targets and fetch locked dependencies
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target armv7r-none-eabi
+          rustup default stable
+          cargo fetch --locked
+          cargo fetch --locked --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple
+      - name: Firmware workspace
+        run: |
+          cargo fmt --all --check
+          cargo check --workspace --all-targets --locked
+          cargo test --workspace --locked
+      - name: HAL, runtime and entry macro
+        run: |
+          check_api() {
+            cargo clippy --locked -p ec200a-hal -p ec200a-rt -p ec200a-macros "$@" -- -D warnings
+            cargo doc --locked --no-deps -p ec200a-hal -p ec200a-rt -p ec200a-macros "$@"
+          }
+          check_api
+          check_api --features ec200a-hal/eth
+          check_api --features ec200a-hal/periph,ec200a-hal/embassy,ec200a-rt/embassy
+          check_api --all-features
+      - name: ARM contracts, host mocks, bootstrap fixtures and links
+        run: |
+          python -B tools/tests/test_hal.py
+          python -B tools/tests/test_vendor_inputs.py
+          python -B tools/tests/check_docs.py
+      - name: Native CLI without firmware, GDB or private captures
+        working-directory: tools/ec200a-cli
+        run: |
+          cargo fmt --all --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked

@@ -9,8 +9,8 @@ cargo --offline ec200a flash --app bringup --dry-run
 
 | 目录 | 职责 |
 |---|---|
-| [ec200a-cli/](ec200a-cli/) | Windows 主机 CLI、独立项目模板和集成测试。[构建入口](ec200a-cli/src/build.rs)负责定位 SDK、调用 Cargo 和调度脚本。 |
-| [build/](build/) | `init` 调用 [vendor_inputs.py](build/vendor_inputs.py) 准备原厂输入。`build` 依次执行 [压缩](build/lzma_alone.py)、[镜像与 IRQ1 检查](build/check_image.py)、[打包](build/pack_zip.py)和[独立校验](build/verify_zip.py)，包含原包回环。 |
+| [ec200a-cli/](ec200a-cli/) | Windows、Linux 和 macOS 主机 CLI、独立项目模板和集成测试。[构建入口](ec200a-cli/src/build.rs)负责定位 SDK、调用 Cargo 和调度脚本。 |
+| [build/](build/) | `init` 调用 [vendor_inputs.py](build/vendor_inputs.py) 准备原厂输入。Linux、macOS 自动跳过下载引擎，Windows 可指定 `--no-flash-tools`。`build` 依次执行 [压缩](build/lzma_alone.py)、[镜像与 IRQ1 检查](build/check_image.py)、[打包](build/pack_zip.py)和[独立校验](build/verify_zip.py)，包含原包回环。 |
 | [tests/](tests/) | ARM 编译契约与反例、Rust 主机模拟、原厂输入测试和文档链接检查。 |
 | [ida/](ida/README.md) | 独立复核 ABI 和导出表，查询本地 IDA 数据库，检查 OBM 装载参数。构建和测试均不依赖 IDA。 |
 
@@ -18,14 +18,16 @@ cargo --offline ec200a flash --app bringup --dry-run
 
 ## 离线检查
 
+[公开 CI](../.github/workflows/ci.yml) 在 Ubuntu 和 Windows 上检查 SDK 与主机 CLI。默认测试使用模拟输入。下述外部工程和私有回放测试需先备齐本地材料，在 `tools/ec200a-cli/` 运行 `cargo test --offline --locked -- --include-ignored`。
+
 ```text
 python -B tools/tests/test_hal.py
 python -B tools/tests/test_vendor_inputs.py
 python -B tools/tests/check_docs.py
 ```
 
-- [test_hal.py](tests/test_hal.py) 编译 [ARM 契约](tests/hal_contracts.rs)、[线程宏模拟](tests/task_host.rs)和[主机外设测试](tests/hal_host.rs)，并调用可独立运行的 [test_proxy.py](tests/test_proxy.py)。[UDP 替身](tests/udp_mock.rs)由两套主机测试共用。
-- [CLI 集成测试](ec200a-cli/tests/project.rs)在仓库外构建[同步模板](ec200a-cli/template/main.rs)和[Embassy 与 ThreadX 探针](tests/embassy_entry.rs)，对两套 ARM 镜像做完整检查、打包和离线预检。
+- [test_hal.py](tests/test_hal.py) 编译 [ARM 契约](tests/hal_contracts.rs)、[线程宏模拟](tests/task_host.rs)、[主机外设测试](tests/hal_host.rs)和[以太网模拟](tests/eth_host.rs)，并调用可独立运行的 [test_proxy.py](tests/test_proxy.py)。[UDP 替身](tests/udp_mock.rs)由两套主机测试共用。
+- [CLI 集成测试](ec200a-cli/tests/project.rs)在仓库外构建[同步模板](ec200a-cli/template/main.rs)、[Embassy 与 ThreadX 探针](tests/embassy_entry.rs)和 [RMII 探针](tests/eth_entry.rs)，对三套 ARM 镜像做完整检查、打包和离线预检。
 - [test_vendor_inputs.py](tests/test_vendor_inputs.py) 默认使用临时样本。将 `EC200A_VENDOR_CACHE` 指向含[原厂下载包](../vendor/README.md)的目录可额外验证真实缓存及复用，全程禁止网络回退。
 - [check_docs.py](tests/check_docs.py) 检查仓库内的 Markdown 相对链接和锚点。CLI 集成测试的工具与产物要求见[开发与测试](../README.md#开发与测试)。
 

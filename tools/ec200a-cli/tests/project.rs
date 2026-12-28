@@ -18,7 +18,32 @@ fn invoke(dir: &Path, args: &[&str], success: bool) -> String {
     out
 }
 
+fn template() -> String {
+    include_str!("../template/main.rs").replace("\r\n", "\n")
+}
+
+// Keep both previews covered even in the public, vendor-free job.
 #[test]
+fn readme_previews_match_template() {
+    let sdk = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .unwrap();
+    let source = template();
+    let preview = source.split_once("\nfn serve(").unwrap().0;
+    for name in ["README.md", "README_EN.md"] {
+        let readme = fs::read_to_string(sdk.join(name))
+            .unwrap()
+            .replace("\r\n", "\n");
+        assert!(
+            readme.contains(&format!("```rust\n{preview}```")),
+            "{name} template preview differs"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires initialized SDK including the firmware ZIP"]
 fn external_project_offline() {
     let sdk = Path::new(env!("CARGO_MANIFEST_DIR"))
         .ancestors()
@@ -44,6 +69,8 @@ fn external_project_offline() {
     let dir = "独立 board";
     let project = base.join(dir);
     let init = ["init", "--offline", dir, "--name", "board-demo"];
+    let portable = invoke(base, &["init", "--offline", "--no-flash-tools"], true);
+    assert!(portable.contains("SDK ready"));
     let first = invoke(base, &init, true);
     assert!(first.contains("DRY RUN PASS app=board-demo"));
     assert!(!first.contains("Starting SWDConsole"));
@@ -53,14 +80,7 @@ fn external_project_offline() {
     let source = fs::read_to_string(project.join("src/main.rs"))
         .unwrap()
         .replace("\r\n", "\n");
-    let preview = source.split_once("\nfn serve(").unwrap().0;
-    let readme = fs::read_to_string(sdk.join("README.md"))
-        .unwrap()
-        .replace("\r\n", "\n");
-    assert!(
-        readme.contains(&format!("```rust\n{preview}```")),
-        "README template preview differs"
-    );
+    assert_eq!(source, template());
     assert!(project.join("Cargo.lock").is_file());
     assert!(project.join(".cargo/config.toml").is_file());
     for path in ["vendor", "tools", "link.ld", "ec200a.ld"] {
@@ -169,6 +189,25 @@ fn external_project_offline() {
     assert!(report.contains("DRY RUN PASS app=board-demo"));
     assert!(!report.contains("Starting SWDConsole"));
     check_image(&other.join("dist/board-demo"), "embassy + ThreadX");
+    // Keep the optional RMII path independent of the async executor. The
+    // original template already locks net dependencies. No hardware access.
+    let manifest = project.join("Cargo.toml");
+    let text = fs::read_to_string(&manifest)
+        .unwrap()
+        .replace(r#"["periph"]"#, r#"["periph", "eth"]"#);
+    fs::write(manifest, text).unwrap();
+    fs::write(
+        project.join("src/main.rs"),
+        include_bytes!("../../tests/eth_entry.rs"),
+    )
+    .unwrap();
+    let report = invoke(
+        &project,
+        &["flash", "--project", ".", "--build", "--dry-run"],
+        true,
+    );
+    assert!(report.contains("DRY RUN PASS app=board-demo"));
+    check_image(&dist, "RMII");
     let location = tmp.path().to_owned();
     tmp.close().unwrap();
     assert!(!location.exists());
@@ -200,4 +239,16 @@ fn check_image(dist: &Path, mode: &str) {
             report.lines().find(|l| l.starts_with("RESULT:")).unwrap()
         );
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn windows_only_download_is_rejected_before_project_access() {
+    let tmp = tempfile::tempdir().unwrap();
+    let output = invoke(
+        tmp.path(),
+        &["flash", "--project", "does-not-exist", "--build"],
+        false,
+    );
+    assert!(output.contains("only runs on Windows") && output.contains("--dry-run"));
 }

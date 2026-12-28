@@ -1,6 +1,6 @@
 # EC200A-CNHA 开发与调试工具链评估
 
-本报告针对 BETA0002 包内的 BETA0905 OSLO。两份原厂 Dump 对应 `4721b65` 的 `net_demo`，刷后周期 PING 验收使用 `f77ecf0` 的 `periph_demo`。RNDIS 验收见 [网络 ABI](../net/net_abi.md) 和 [网络管理与防火墙](../net/net_firewall_abi.md)。Windows 主机统一使用 `ec200a-cli`。§1.4 记录全包下载和刷前刷后对照，§4.3.4 给出两次原厂 Dump 的实测数据，§3.5.2 核对 ThreadX 任务与源码回溯。
+本报告针对 BETA0002 包内的 BETA0905 OSLO。两份原厂 Dump 对应 `4721b65` 的 `net_demo`，刷后周期 PING 验收使用 `f77ecf0` 的 `periph_demo`。RNDIS 验收见 [网络 ABI](../net/net_abi.md) 和 [网络管理与防火墙](../net/net_firewall_abi.md)。主机统一使用 `ec200a-cli`，本报告中的真机验收均在 Windows 上完成。§1.4 记录全包下载和刷前刷后对照，§4.3.4 给出两次原厂 Dump 的实测数据，§3.5.2 核对 ThreadX 任务与源码回溯。
 
 **[核]** 表示本机原始字节、反汇编、源码、手册或标明来源的日志与离线试验直接支持。**[推]** 表示由这些证据推导的工程判断和拟议方案。**[未]** 表示缺少器件资料、运行态数据或实机验证。固定地址均限本版，区间右端不含，Thumb 函数按指令地址列出。
 
@@ -16,7 +16,9 @@
 
 ## 1. 命令行刷机与 APP 增量边界
 
-### Windows 主机工具 ec200a-cli
+<a id="windows-主机工具-ec200a-cli"></a>
+
+### 主机工具 ec200a-cli
 
 [核] [独立 Cargo 包](../../tools/ec200a-cli/) 提供 `init`、`new`、`build`、`flash`、`monitor`、`ramdump` 和 `gdb` 子命令。`workspace.exclude` 将 CLI 与根工作区隔离。根工作区的三个固件库和五个示例使用 `armv7r-none-eabi`，`ec200a-macros` 由主机编译。主机包自带 `[workspace]`、锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从根目录执行 `cargo ec200a` 会自动选用 `--target host-tuple`。直接传主机包清单给 Cargo 时需显式指定该目标。仓库内测试数据和主机缓存写入已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。外部项目测试使用仓库外的临时目录。
 
@@ -28,8 +30,29 @@
 | `zip` 9.9.0、`crc32fast` 1.5.6、`sha2` 0.11.2 | Store 和 Deflate 读取，成员 CRC32 与包、引擎、镜像和 CFI 指纹的 SHA-256。`zip` 关闭默认功能，仅选 `deflate-flate2-zlib-rs` |
 | `serde` 1.0.229、`serde_json` 1.0.154 | 由文件记录和校验结果序列化 `manifest.json`。保留成功与失败字段及 RTI 的 `expected: null` |
 | `serialport` 4.10.1、`windows-sys` 0.52.0 | 串口及超时、[SetupAPI 与 Toolhelp](../../tools/ec200a-cli/src/windows.rs) 实例及进程筛选、[ConPTY](../../tools/ec200a-cli/src/flash/conpty.rs) 与子进程。使用支持伪控制台的 Windows 10 1809 或更新版本 |
-| `anstyle-parse` 1.0.1 | 跨块解析 VT 输出，过滤 CSI、OSC 等控制序列，按 CR、LF 和光标定位拆行 |
+| `libc` 0.2.192（Unix） | 复用锁文件已有包，用 `sigaction` 安装和恢复监控的 SIGINT 处理器。仅增加 CLI 的直接依赖关系 |
+| `anstyle-parse` 1.0.1（Windows） | 跨块解析 VT 输出，过滤 CSI、OSC 等控制序列，按 CR、LF 和光标定位拆行 |
 | `tempfile` 3.27.0 | 创建独占刷机暂存目录、GDB 临时命令文件与 CFI 所在目录以及测试目录 |
+
+#### 主机平台与端口选择
+
+| 命令 | Windows | Linux / macOS |
+|---|---|---|
+| `init`、`new`、`build` | 默认准备 Windows 下载工具，可用 `init --no-flash-tools` 跳过 | `init` 自动跳过 QPYcom 与 SWDConsole。调用 `python3` 和不带 `.exe` 后缀的 LLVM 或 GNU ARM 工具 |
+| `flash --dry-run` | 默认同时校验引擎。加 `--no-flash-tools` 时只检查固件和擦除计划 | 自动跳过引擎。两种预检均保留参考包、FBF、BLF、APP、摘要、目录写入和清理检查 |
+| 真实 `flash`、`--probe-console`、下载后直接交接 `--monitor` | [Windows 下载路径](../../tools/ec200a-cli/src/flash/windows.rs)使用 SWDConsole 和 ConPTY | 官方引擎仅支持 Windows。在构建、检查固件或访问设备之前拒绝真实下载 |
+| `monitor`、`ramdump` | SetupAPI 选择 `COMx` | [Unix 端口发现](../../tools/ec200a-cli/src/unix.rs)只看系统已经提供的 USB 串口节点。需要相应的驱动和访问权限 |
+| `gdb` | 只读 RSP、自动启动 GNU ARM GDB | 同一协议。需要启动外部调试器时可设 `EC200A_GDB` 指向支持 ARM 的 GDB，如 `gdb-multiarch`。独立 RSP 服务不依赖外部 GDB |
+
+[核] [串口适配](../../tools/ec200a-cli/src/platform.rs)使用 `serialport` 4.10.1。Linux 关闭 `libudev`，从 `/sys/class/tty` 查找 USB 或 USB-serial 接口，读取十六进制 `bInterfaceNumber` 和 `busnum`、`devpath`。macOS 通过 IOKit 读取 `bInterfaceNumber`、`locationID` 等属性，自动枚举采用 `/dev/cu.*`，排除重复的 `/dev/tty.*`。系统可能报告数据接口号或缺省属性。自动监控只接受唯一的 `2C7C:6005`、接口号 `0x20` 和可识别的父设备。重连比对 USB 位置及可用的 USB 序列号，不打印该标识。
+
+[核] 自动选口缺少依据时，可在核实端口归属后指定 `monitor --port /dev/ttyUSB3` 或 `monitor --port /dev/cu.usbmodem123`。示例路径需替换，显式选口固定使用该路径，不会跟踪改名。监控在检测到 `2C7C:6000` 时暂停连接，`ramdump --port` 也必须与枚举到的 `2C7C:6000` 匹配。若系统没有加载相应的串口驱动，工具无法识别仅有 USB 设备、没有串口节点的模组。SIGINT 处理器只设置原子退出标志，串口由监控循环释放。
+
+[核] 本地 WSL Debian（x86_64）在临时 SDK 中通过 CLI 全目标检查、Clippy `-D warnings`、26 项单测和 3 项集成测试，包含 SIGINT 退出标志和标准输入输出上的 GDB 回放。另在含空格和中文的目录执行 `new`，以已有 Windows 构建的 `bringup` 验证 Linux 包预检。离线缓存缺少 `unescaper`。仅在临时副本中从 `serialport` 4.10.1 的清单移除这一依赖，其唯一使用点受已关闭的 `libudev` 限制。未修改其源码。此结果不覆盖 CLI 原锁文件的 Linux 构建，[公开 CI](../../.github/workflows/ci.yml) 使用仓库锁文件。
+
+[核] 另用同一 Linux CLI 构建仓库外 `sample-demo`，Rust nightly 从本地源码生成 `armv7r-none-eabi` 的 `core` 与 `alloc`。Linux 上执行交叉编译、objcopy、压缩、打包和离线预检。因缺本机 Linux Capstone，镜像检查通过 `EC200A_PYTHON` 适配到 Windows Python、Capstone 和 LLVM nm。通过 28 项镜像检查、23 项 ZIP 检查、22 项原包回环和 `--dry-run`。[未] 尚未在完整原生 Linux 环境跑通从 `init` 到交付包的全流程。
+
+[未] Linux 和 macOS 的 USB 枚举、真实串口收发、异常重连及 Dump 采集尚未实板验证。macOS 目前仅核对依赖源码和 API，未在该系统编译。后续验收应分别记录实际节点、接口号、自动选口、重连、Ctrl+C 退出后独占打开及 Dump 完整性。
 
 **首次使用。** 在仓库根运行 `cargo ec200a init`。可追加 `../my-board --name my-board` 创建并预检独立工程。详见[快速开始](quickstart.md)。离线初始化同时指定 `cargo --offline` 和 `init --offline`，可用 `--cache-dir` 提供[原始下载材料](../../vendor/README.md)。
 
@@ -42,9 +65,9 @@ cargo --offline ec200a gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf d
 
 | 子命令 | [核] 实现范围 | 验收依据 |
 |---|---|---|
-| [init](../../tools/build/vendor_inputs.py) | 下载时检查长度及 SHA-256，保留内外 ZIP 的压缩流，重建本地参考包。从 QPYcom 只取指定引擎，另按需安装已校验的 Capstone wheel | [离线测试](../../tools/tests/test_vendor_inputs.py)覆盖缺失、损坏、保留已有文件、转换失败和真实缓存复用 |
+| [init](../../tools/build/vendor_inputs.py) | 下载时检查长度及 SHA-256，保留内外 ZIP 的压缩流，重建本地参考包。Windows 默认从 QPYcom 只取指定引擎，按需安装本机 Capstone wheel | [离线测试](../../tools/tests/test_vendor_inputs.py)覆盖缺失、损坏、保留已有文件、转换失败和真实缓存复用 |
 | [new / build](../../tools/ec200a-cli/src/project.rs) | [独立项目](quickstart.md)使用本地路径依赖和独立锁文件，调用 SDK 打包工具 | [外部集成测试](../../tools/ec200a-cli/tests/project.rs)覆盖同步入口模板、Embassy 入口与 ThreadX 线程、中文路径、同名工程隔离、默认和自定义输出及预检 |
-| [flash](../../tools/ec200a-cli/src/flash.rs) | [计划解析](../../tools/ec200a-cli/src/flash/plan.rs) 核对原厂文件、APP 填充、13 项校验字与擦除区。隔离运行 SWDConsole | §1.3–1.4，下载与应用存活分别判定 |
+| [flash](../../tools/ec200a-cli/src/flash.rs) | [计划解析](../../tools/ec200a-cli/src/flash/plan.rs) 核对原厂文件、APP 填充、13 项校验字与擦除区。实际下载只在 Windows 隔离运行 SWDConsole | §1.3–1.4，下载与应用存活分别判定 |
 | [monitor](../../tools/ec200a-cli/src/monitor.rs) | 串口双向收发、接收时间戳和日志、重连与 Dump 提示 | [核] [实机自动选口、热复位重连、日志、Ctrl+C 和句柄释放](#accept-demo)。[未] `flash --monitor` 直接交接 |
 | [ramdump](../../tools/ec200a-cli/src/ymodem.rs) | 单个 `2C7C:6000`，单 C 握手、CRC16、重复帧和特殊长度，空终帧 ACK 后回读文件并写 `manifest.json` | §4.3.4，Windows 实机接收与自动复位 |
 | [gdb](../../tools/ec200a-cli/src/gdb.rs) | [只读 RSP](../../tools/ec200a-cli/src/rsp.rs)、[EE/ThreadX](../../tools/ec200a-cli/src/dump.rs) 与 [CFI](../../tools/ec200a-cli/src/cfi.rs) | §3.5.2，两份实机样本的离线回放 |
@@ -59,7 +82,9 @@ RX 实时输出，CR、LF、CRLF 统一显示为换行，时间戳为 UTC 时分
 
 [核] 普通下载仅在两条就绪标志顺序正确、无失败提示、父设备和串口复核一致、引擎存活且未超过 `min(15, timeout)` 秒时尝试一次切换。短写不重试。超时即使退出码为 0 也判失败。`--probe-console --timeout 3` 是另一个会**实际启动引擎**的诊断入口，其前提和限制见 §1.4。
 
-**离线回归。** 先按[独立项目指南](quickstart.md)准备交叉编译和打包工具。先完成五应用构建再运行 CLI 测试，避免 GDB 占用待更新的 ELF。备齐五个 `dist/<App>`、本地参考包和 SWDConsole，PATH 需要 `arm-none-eabi-gdb` 与 `arm-none-eabi-readelf`。标准测试跳过私有样本。以下 `real_net_demo` 测试只在有本机样本时执行，默认查找 `tools/scratch/real_ramdump_20261227`，也可用 `EC200A_TEST_RAMDUMP` 指定配对的 `rust_ramdump_20261227` 绝对路径。历史样本测试优先取 `EC200A_TEST_ELF`，其次查找本机归档 `dist/net_demo-4721b65/net_demo.elf`，最后尝试当前 `dist/net_demo/net_demo.elf`。所有路径都要通过原有 DDR 字节比对。重建前请把配对 ELF 另存到不同的 `dist/` 子目录。示例见 §3.5.2。
+**公开回归。** [GitHub Actions](../../.github/workflows/ci.yml) 在 Ubuntu 与 Windows 上安装 Rust 和 Python、获取锁定依赖，检查工作区和主机 CLI，运行 ARM 契约、主机模拟、初始化样例和文档检查。默认 `cargo test` 使用[合成样本](../../tools/ec200a-cli/tests/common/mod.rs)，覆盖 YModem、ThreadX 解析和独立 RSP 进程。另核对中英文首页预览与模板。无需厂商 ZIP、构建产物、外部 GDB、串口或私有 Dump。该工作流不会执行 `init` 或真实下载。
+
+**扩展离线回归。** `--include-ignored` 还会启用固件、外部工程和私有样本测试。先按[独立项目指南](quickstart.md)准备环境，Windows 默认需要 SWDConsole。先完成五应用构建再运行扩展测试，避免 GDB 占用待更新的 ELF。备齐五个 `dist/<App>` 和本地参考包，PATH 需要 `arm-none-eabi-gdb` 与 `arm-none-eabi-readelf`。缺少私有 Dump 时可用 `-- --include-ignored --skip real_net_demo`。以下 `real_net_demo` 测试只在有本机样本时执行，默认查找 `tools/scratch/real_ramdump_20261227`，也可用 `EC200A_TEST_RAMDUMP` 指定配对的 `rust_ramdump_20261227` 绝对路径。历史样本测试优先取 `EC200A_TEST_ELF`，其次查找本机归档 `dist/net_demo-4721b65/net_demo.elf`，最后尝试当前 `dist/net_demo/net_demo.elf`。所有路径都要通过原有 DDR 字节比对。重建前请把配对 ELF 另存到不同的 `dist/` 子目录。示例见 §3.5.2。
 
 在 `tools/ec200a-cli/` 目录执行以下命令。
 
@@ -70,11 +95,11 @@ cargo test --offline --locked
 cargo test --offline --locked -- --include-ignored
 ```
 
-[核] 本次用 `ec200a-cli build` 重建五个应用并由 `five_dry_runs` 分别离线预检。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `33 / 42 / 36 / 45 / 41`，各含 `IRQ1`。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --all-targets --offline --locked` 通过。根锁文件仅增加 `ec200a-macros` 本地包与 `ec200a-rt` 对它的依赖。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。
+[核] 本次用 `ec200a-cli build` 重建五个应用并由 `five_dry_runs` 分别离线预检。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `33 / 42 / 36 / 45 / 41`，各含 `IRQ1`。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --all-targets --offline --locked` 通过。相对 `d3b2a72`，根锁文件不变，CLI 锁文件只将已锁定的 `libc` 列为直接依赖。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。
 
-[核] [独立项目测试](../../tools/ec200a-cli/tests/project.rs)从实际生成的同步模板比对首页 23 行代码。同步入口的原始镜像为 2,300 B，`app.bin` 为 1,166 B。[异步探针](../../tools/tests/embassy_entry.rs)使用 `embassy-executor` 0.10.0、自定义入口和执行器、异步 Port3 与一个 4 KiB 栈的 ThreadX 线程，原始镜像为 5,376 B，`app.bin` 为 2,846 B。两套独立工程分别通过 28 项镜像检查（含 IRQ1、SDK1 零分配与无 WFE/WFI）、23 项 ZIP 检查、22 项原包回环和离线预检。两套服务的功能不同，体积差不能单独归因于入口宏。[未] 未在实板运行新的宏入口。
+[核] [独立项目测试](../../tools/ec200a-cli/tests/project.rs)核对生成源码与模板，公开测试比对中英文首页的 23 行代码。同步入口的原始镜像为 2,300 B，`app.bin` 为 1,166 B。[异步探针](../../tools/tests/embassy_entry.rs)使用 `embassy-executor` 0.10.0、自定义入口和执行器、异步 Port3 与一个 4 KiB 栈的 ThreadX 线程，原始镜像为 5,376 B，`app.bin` 为 2,846 B。[以太网探针](../../tools/tests/eth_entry.rs)单独启用 `periph + eth`，保留控制入口地址供静态检查，原始镜像 12,724 B，`app.bin` 为 5,763 B。三套独立镜像分别通过 28 项镜像检查（含 IRQ1、SDK1 零分配与无 WFE/WFI）、23 项 ZIP 检查、22 项原包回环和离线预检。三套镜像保留的功能不同，体积差不能单独归因于入口宏。[未] 未在实板运行新的宏入口。
 
-[核] Rust 主机回归包含 42 个单元测试和 7 个进程级测试（含私有样本）。测试覆盖监控分行、日志和重连、独立项目全链路、临时目录不可用时的回退与清理、超时与断线的区别、14 组设备清单和额外 ID、真实 Toolhelp 枚举、ConPTY 替身、跨片 VT 和回车、双就绪顺序、厂商超时退出 0、延迟 PONG 及断开、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
+[核] Windows 主机回归包含 42 个单元测试和 9 个集成测试（含私有样本和外部工程）。默认执行其中 40 个单元测试、中英文模板预览和合成快照进程测试。测试覆盖监控分行、日志和重连、独立项目全链路、临时目录不可用时的回退与清理、超时与断线的区别、14 组设备清单和额外 ID、真实 Toolhelp 枚举、ConPTY 替身、跨片 VT 和回车、双就绪顺序、厂商超时退出 0、延迟 PONG 及断开、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
 
 [核] 在不含 `.ps1` 或厂商文件的 SDK 副本中，`init --offline --cache-dir` 从缓存准备参考包、引擎和 Python 环境，一次生成并预检通过 `sdk-check`。再次初始化复用已校验的输入。独立项目 `board-demo` 在仓库外含中文及空格的目录中通过 28 项镜像检查、23 项 ZIP 检查和 22 项原包回环。`app.bin` 为 1,168 B。模板同时使用 `embedded_io::Write::write_all` 和下载路径里的原始 `port3::write_all`，检查器依照 `enter_download` 直接调用的目标进行 D2、D3、W1 核对。当 LTO 将常量移入被调函数，检查提示串原始字节、指针加偏移、`33 - offset`、端口 3 及 UART 写入桩。IRQ1 与五应用共用，SDK1 复用零分配与无 WFE/WFI 断言。[未] 未将该最小镜像直接刷入实板。下文实测使用从模板扩展的 `accept-demo`。
 
@@ -187,7 +212,7 @@ cargo --offline ec200a flash --app periph_demo --build --dry-run --timeout 180
 
 [核] 上述 `net_demo` 基线和时间线位于本机 `tools/scratch/rust_accept_20261227/` 的 `before.json`、`conpty_probe/`、`conpty/`，含敏感信息，不提交。
 
-**[核] `f9142b8` 周期 PING 已通过真实下载后的启动验收。** [wait_repl / ping_repl](../../tools/ec200a-cli/src/flash.rs) 清一次输入缓冲，保持同一句柄，立即发送 PING，此后间隔至少 1 秒，最长 30 秒。只认可完整 `PONG` 或 `PING: PONG` 行。成功报告次数与耗时，超时附最近 512 B 的转义摘要，断线或短写立即报错。禁止重试下载和 BOOT。模拟延迟、分片、伪前缀、断开和超时的测试也通过。
+**[核] `f9142b8` 周期 PING 已通过真实下载后的启动验收。** [wait_repl / ping_repl](../../tools/ec200a-cli/src/flash/windows.rs) 清一次输入缓冲，保持同一句柄，立即发送 PING，此后间隔至少 1 秒，最长 30 秒。只认可完整 `PONG` 或 `PING: PONG` 行。成功报告次数与耗时，超时附最近 512 B 的转义摘要，断线或短写立即报错。禁止重试下载和 BOOT。模拟延迟、分片、伪前缀、断开和超时的测试也通过。
 
 [核] 2026-12-27（UTC+8）在 `f77ecf0` 确认 `f9142b8` 为祖先，按 §1 离线锁定构建 Windows release。ec200a-cli.exe 的 SHA-256 为 `58174f2ea639bd7174bdcb569717c9e9a43d2d7ba9730713549be4ab659ab04c`。只执行一次 `ec200a-cli.exe flash --app periph_demo --repl-port COM19 --ping`。ZIP 为 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_periph_demo.zip`，15,704,451 B，SHA-256 为 `7cdf667b46119c0e9ffc264f9df3ae80a3fd4f36c67c3f9b34560b887abd7e93`。ZIP、FBF、20,787 B 的 `app.bin`、SDK 本地引擎和 13 项 FBF 描述均通过检查，沿用原厂 BLF 和擦写计划。
 
@@ -972,7 +997,7 @@ cargo --offline ec200a ramdump --wait 60 --timeout 15 --block-timeout 4 --out to
 
 | 优先级 | 交付范围 | 验收条件与停止条件 |
 |---|---|---|
-| P0 已验收 | Rust CLI 主机回归 | 42 个单元测试、7 个集成测试通过，私有样本用两份真机采集分别验证。见 §1、§3.5 |
+| P0 已验收 | Rust CLI 主机回归 | Windows 共 42 个单元测试、8 个集成测试通过，私有样本用两份真机采集分别验证。见 §1、§3.5 |
 | P0 已验收 | 本板原厂 Dump 与多线程回放 | §4.3.4 的 21 个文件、自动复位、联网和三项回读均核对。§3.5.2 列出 187 个任务，完成断言和三个 APP 线程回溯 |
 | P0 已验收 | 本板 `net_demo` 全包烧录 | §1.4 记录单次切换、下载成功、重枚举以及独立复核。测试槽保留不构成分区安全承诺 |
 | P0 已验收 | 本板 `periph_demo` 下载后自动就绪探测 | §1.4 的第 2 次 PING 发送后成功，探测窗口内用时 1,193 ms，CLI 退出 0。失败仍须保留尾部输出和现场，禁止自动重刷 |

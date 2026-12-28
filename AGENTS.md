@@ -6,8 +6,8 @@
 ## 5 条铁律
 
 1. **禁止根目录散落过程文档。**
-   仓库根目录只允许：`AGENTS.md`、`README.md`、`LICENSE-MIT`、`LICENSE-APACHE`、`Cargo.toml`、`Cargo.lock`、`.gitignore`、`.gitattributes`、
-   `.cargo/`、`crates/`、`apps/`、`tools/`、`docs/`、`vendor/`、`dist/`。
+   仓库根目录只允许：`AGENTS.md`、`README.md`、`README_EN.md`、`LICENSE-MIT`、`LICENSE-APACHE`、`Cargo.toml`、`Cargo.lock`、`.gitignore`、`.gitattributes`、
+   `.cargo/`、`.github/`、`crates/`、`apps/`、`tools/`、`docs/`、`vendor/`、`dist/`。
    调研笔记、实验记录、临时报告一律不要放根目录；需要长期保留的结论写进 `docs/` 对应主题文件。
 
 2. **禁止数字前缀临时脚本。**
@@ -111,7 +111,7 @@ apps/periph_demo/           零分配强类型/异步外设验证（Peripherals:
                             环回各串 1 kΩ，GPIO28/PWM0(脚1)→GPIO29(脚2)、UART1 63/66、SPI0 38/39。
                             I2C 41/42 需外部 1.8 V 上拉
 tools/README.md             工具目录与离线检查命令
-tools/ec200a-cli/           Windows 独立主机包，init / new / build / flash / monitor / ramdump / gdb，独立锁文件
+tools/ec200a-cli/           Windows / Linux / macOS 独立主机包（真实下载仅 Windows），init / new / build / flash / monitor / ramdump / gdb，独立锁文件
   src/build.rs              构建入口（Cargo → objcopy → LZMA → check → pack → verify → 回环）
                             内置应用用 --app，独立项目用 --project / --manifest-path 和可选 --out-dir
 tools/build/                CLI 调度的 Python 脚本
@@ -151,14 +151,14 @@ dist/<App>/                 构建产物（gitignore）
 
 * **主机 CLI** 在 `tools/ec200a-cli/` 内使用独立的 `Cargo.toml`、`Cargo.lock` 和 `.cargo/config.toml`。
   保持根 `workspace.exclude`，固件依赖图和目标与主机工具隔离。主机通用能力使用成熟 crate，
-  依赖变动一起提交主机锁文件。`windows-sys` 仅用于设备、进程检查、监控 Ctrl+C 和 ConPTY 子进程，串口使用 `serialport`。
+  依赖变动一起提交主机锁文件。`windows-sys` 仅用于设备、进程检查、监控 Ctrl+C 和 ConPTY 子进程，Unix 用 `libc` 安装和恢复 SIGINT 处理器。串口使用 `serialport`。
   在该目录中，若缺少缓存，先在联网环境执行 `cargo fetch --target host-tuple --locked`。从仓库根运行
   主机 Cargo 构建和测试时显式传 `--manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple`。
   先按[独立项目指南](docs/tooling/quickstart.md)准备固件构建工具和离线缓存，再构建五套 dist，备好 GNU ARM GDB/readelf。
   使用外部项目时由 `ec200a-rt` 导出 `ec200a.ld`，外部检查保留通用 ABI、IRQ1、软下载和零分配断言。不要并行重建 GDB 在用的 ELF。
   在主机包目录运行 `cargo fmt --check`、
   `cargo clippy --all-targets --offline --locked -- -D warnings` 和 `cargo test --offline --locked`。
-  私有样本测试加 `-- --include-ignored`，`EC200A_TEST_RAMDUMP` 和 `EC200A_TEST_ELF` 可指定配对样本和 ELF 的绝对路径。
+  完整本地测试（含五应用、独立项目和私有样本）加 `-- --include-ignored`，`EC200A_TEST_RAMDUMP` 和 `EC200A_TEST_ELF` 可指定配对样本和 ELF 的绝对路径。
   重建前将配对 ELF 另存至 `dist/` 其他子目录。历史样本默认先找 `dist/net_demo-4721b65/net_demo.elf`。
   测试使用模拟串口、主机进程、离线回放与 `flash --dry-run`，不操作模组。构建缓存 `tools/ec200a-cli/target/` 已忽略。
   主机下载与调试统一使用 `ec200a-cli`。`--probe-console` 会启动真实引擎，只能在确认无下载目标时显式使用。
@@ -210,6 +210,7 @@ dist/<App>/                 构建产物（gitignore）
   **`ec200a-rt` 的底座调用只依赖 `ec200a-sys`，严禁 `rt -> hal` 反向依赖**；`ec200a-hal` 只依赖 `ec200a-sys`
   外加 feature 打开时的 `embedded-io`/`embedded-io-async`/`embassy-time`/`embedded-hal`/
   `embedded-hal-async`/`embassy-sync`，以及 `rng` 相关的 `rand_core`/`rand_pcg`。全部默认关闭。
+  `eth` 默认关闭，仅启用 `net`。遵守 [RMII 诊断和持久化边界](docs/hal/hal_api.md#rmii)。
   `embassy` 只有同时开 `net` 才编译 `net::async_io`。`eh02`/`eio06` 与新版 Trait 共用驱动，
   HAL 不暴露 `nb` 串口接口。`rng` 仅用于非安全场景，禁止给 PCG32 标记 `CryptoRng`。
 * **OS 原语**（`ec200a_hal::os`，只依赖 `ec200a-sys`，**禁 alloc / embassy-executor / 全局分配器**）：
