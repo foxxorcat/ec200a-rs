@@ -1,5 +1,9 @@
 //! Host-only SDK orchestration. No shell, USB, serial or vendor process.
-use crate::{create, platform, project::Project, root, sha256};
+use crate::{
+    create, platform,
+    project::{self, Project},
+    root, sha256,
+};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     env, fs,
@@ -17,6 +21,9 @@ pub struct Init {
     dir: Option<PathBuf>,
     #[arg(long, requires = "dir")]
     name: Option<String>,
+    /// Starter firmware when creating a project (default: sync).
+    #[arg(long, value_enum, requires = "dir")]
+    template: Option<project::Template>,
     /// Never download SDK inputs, Python packages, Rust targets or crate sources.
     #[arg(long)]
     offline: bool,
@@ -144,12 +151,11 @@ pub fn init(a: Init) -> Result<()> {
     if let Some(path) = a.dir {
         // Fixed arguments: initialization must never dispatch a live flash.
         let exe = env::current_exe()?;
-        let mut new = Command::new(&exe);
-        new.env("CARGO_NET_OFFLINE", "true").arg("new").arg(&path);
-        if let Some(name) = a.name {
-            new.arg("--name").arg(name);
-        }
-        run(&mut new)?;
+        project::new(project::New {
+            dir: path.clone(),
+            name: a.name,
+            template: a.template.unwrap_or_default(),
+        })?;
         let mut check = Command::new(&exe);
         check
             .env("CARGO_NET_OFFLINE", "true")

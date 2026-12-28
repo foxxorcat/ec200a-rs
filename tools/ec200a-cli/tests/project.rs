@@ -208,6 +208,39 @@ fn external_project_offline() {
     );
     assert!(report.contains("DRY RUN PASS app=board-demo"));
     check_image(&dist, "RMII");
+    // Exercise the shipped starter files unmodified. Keep these tests serial
+    // to avoid racing init's vendor inputs or competing for ARM linker memory.
+    for (mode, command) in [("sync", "new"), ("embassy", "new"), ("bringup-eth", "init")] {
+        let folder = format!("独立 {mode}");
+        let mut args = vec![command, &folder, "--name", "board-demo", "--template", mode];
+        if command == "init" {
+            args.extend(["--offline", "--no-flash-tools"]);
+        }
+        let created = invoke(base, &args, true);
+        let project = base.join(&folder);
+        let lock = fs::read(project.join("Cargo.lock")).unwrap();
+        if command == "new" {
+            let build = invoke(&project, &["build", "--project", "."], true);
+            assert!(build.contains("BUILD PASS  app=board-demo"));
+        } else {
+            assert!(created.contains("DRY RUN PASS app=board-demo"));
+        }
+        let report = invoke(&project, &["flash", "--project", ".", "--dry-run"], true);
+        assert!(report.contains("DRY RUN PASS app=board-demo"));
+        assert!(!report.contains("Starting SWDConsole"));
+        assert_eq!(lock, fs::read(project.join("Cargo.lock")).unwrap());
+        let src = project.join("src/main.rs");
+        let expected: &[u8] = match mode {
+            "embassy" => include_bytes!("../template/embassy.rs"),
+            "bringup-eth" => include_bytes!("../template/bringup-eth/main.rs"),
+            _ => include_bytes!("../template/main.rs"),
+        };
+        assert_eq!(fs::read(src).unwrap(), expected);
+        check_image(
+            &project.join("dist/board-demo"),
+            &format!("template {mode}"),
+        );
+    }
     let location = tmp.path().to_owned();
     tmp.close().unwrap();
     assert!(!location.exists());

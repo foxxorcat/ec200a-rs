@@ -8,13 +8,67 @@ use std::{
     process::Command,
 };
 
+#[derive(Clone, Copy, Default, clap::ValueEnum)]
+pub enum Template {
+    /// Minimal synchronous Port3 console.
+    #[default]
+    Sync,
+    /// Async Port3 console and one ThreadX worker.
+    Embassy,
+    /// YT8512H diagnostics, explicit provisioning and a sleep measurement window.
+    BringupEth,
+}
+
+impl Template {
+    fn manifest(self, name: &str, rt: &str, hal: &str) -> String {
+        let (rt_features, hal_features, extra) = match self {
+            Self::Sync => ("", "", ""),
+            Self::Embassy => (
+                r#", features = ["embassy"]"#,
+                r#", "embassy""#,
+                "embassy-executor = \"=0.10.0\"\n",
+            ),
+            Self::BringupEth => ("", r#", "eth""#, ""),
+        };
+        include_str!("../template/Cargo.toml.in")
+            .replace("@NAME@", name)
+            .replace("@RT_FEATURES@", rt_features)
+            .replace("@HAL_FEATURES@", hal_features)
+            .replace("@EXTRA@", extra)
+            .replace("@RT@", rt)
+            .replace("@HAL@", hal)
+    }
+
+    fn write_sources(self, src: &Path) -> Result<()> {
+        let main: &[u8] = match self {
+            Self::Sync => include_bytes!("../template/main.rs"),
+            Self::Embassy => include_bytes!("../template/embassy.rs"),
+            Self::BringupEth => {
+                create(
+                    &src.join("commands.rs"),
+                    include_bytes!("../template/bringup-eth/commands.rs"),
+                )?;
+                create(
+                    &src.join("sleep.rs"),
+                    include_bytes!("../template/bringup-eth/sleep.rs"),
+                )?;
+                include_bytes!("../template/bringup-eth/main.rs")
+            }
+        };
+        create(&src.join("main.rs"), main)
+    }
+}
+
 #[derive(clap::Args)]
 pub struct New {
     /// A new directory. Existing files are never replaced.
-    dir: PathBuf,
+    pub(crate) dir: PathBuf,
     /// Package and binary name (default: directory name).
     #[arg(long)]
-    name: Option<String>,
+    pub(crate) name: Option<String>,
+    /// Starter firmware for the new project.
+    #[arg(long, value_enum, default_value = "sync")]
+    pub(crate) template: Template,
 }
 
 fn validate(name: &str) -> Result<()> {
@@ -62,10 +116,10 @@ pub fn new(options: New) -> Result<()> {
                 .replace(std::path::MAIN_SEPARATOR, "/"),
         )?)
     };
-    let manifest = include_str!("../template/Cargo.toml.in")
-        .replace("@NAME@", name)
-        .replace("@RT@", &dependency("ec200a-rt")?)
-        .replace("@HAL@", &dependency("ec200a-hal")?);
+    let manifest =
+        options
+            .template
+            .manifest(name, &dependency("ec200a-rt")?, &dependency("ec200a-hal")?);
     fs::create_dir(tmp.join("src"))?;
     fs::create_dir(tmp.join(".cargo"))?;
     create(&tmp.join("Cargo.toml"), manifest.as_bytes())?;
@@ -78,10 +132,7 @@ pub fn new(options: New) -> Result<()> {
         &tmp.join("build.rs"),
         include_bytes!("../template/build.rs"),
     )?;
-    create(
-        &tmp.join("src/main.rs"),
-        include_bytes!("../template/main.rs"),
-    )?;
+    options.template.write_sources(&tmp.join("src"))?;
     ensure!(
         Command::new("cargo")
             .current_dir(tmp)
@@ -235,6 +286,28 @@ impl Project {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn templates_only_enable_the_required_features() {
+        for (template, executor, ethernet) in [
+            (Template::default(), false, false),
+            (Template::Embassy, true, false),
+            (Template::BringupEth, false, true),
+        ] {
+            let cargo = template.manifest("sample", "rt", "hal");
+            assert!(!cargo.contains('@'));
+            assert_eq!(cargo.contains("embassy-executor = \"=0.10.0\""), executor);
+            assert_eq!(cargo.matches("\"embassy\"").count(), 2 * executor as usize);
+            assert_eq!(cargo.contains("\"eth\""), ethernet);
+            assert!(!cargo.contains("power-control") && !cargo.contains("cellular-control"));
+            let out = crate::scratch(&crate::root().unwrap(), "template-").unwrap();
+            template.write_sources(out.path()).unwrap();
+            assert!(out.path().join("main.rs").is_file());
+            for path in ["commands.rs", "sleep.rs"] {
+                assert_eq!(out.path().join(path).is_file(), ethernet);
+            }
+        }
+    }
+
     #[test]
     fn binary_names_cannot_escape_or_overwrite_the_roundtrip() {
         for name in [

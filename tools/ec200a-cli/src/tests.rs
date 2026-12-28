@@ -12,6 +12,10 @@ fn reject_ambiguous_flags_and_timeouts() {
         ))
     };
     for bad in [
+        "init --template bringup-eth",
+        "init project --template typo",
+        "new project --template typo",
+        "new project --template embassy --template sync",
         "flash --app --dry-run",
         "flash --app net_demo --dryrun",
         "flash --app net_demo --dry-run --dry-run",
@@ -46,6 +50,10 @@ fn reject_ambiguous_flags_and_timeouts() {
     };
     assert!(a.dry_run);
     assert!(parse("init --offline --no-flash-tools").is_ok());
+    for template in ["sync", "embassy", "bringup-eth"] {
+        assert!(parse(&format!("init --offline project --template {template}")).is_ok());
+        assert!(parse(&format!("new project --template {template}")).is_ok());
+    }
     assert!(parse("flash --app net_demo --dry-run --no-flash-tools").is_ok());
     assert_eq!(a.timeout, 180);
     assert!(parse("gdb --session --stdio").is_ok());

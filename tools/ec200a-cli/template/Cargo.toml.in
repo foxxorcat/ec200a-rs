@@ -20,8 +20,8 @@ bench = false
 net = ["ec200a-hal/net"]
 
 [dependencies]
-ec200a-rt = { path = @RT@ }
-ec200a-hal = { path = @HAL@, features = ["periph"] }
+@EXTRA@ec200a-rt = { path = @RT@@RT_FEATURES@ }
+ec200a-hal = { path = @HAL@, features = ["periph"@HAL_FEATURES@] }
 
 [profile.release]
 opt-level = "z"
@@ -29,3 +29,10 @@ lto = true
 panic = "abort"
 codegen-units = 1
 debug = 2
+
+# Keep proc-macro linker command lines short on Windows with long Unicode paths.
+[profile.dev.build-override]
+codegen-units = 1
+
+[profile.release.build-override]
+codegen-units = 1
