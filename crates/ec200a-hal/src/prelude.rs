@@ -13,7 +13,7 @@ pub use crate::{
     uart::Uart,
 };
 pub use crate::{
-    os::{Mutex, Queue, Semaphore, Task, block_on, systicks},
+    os::{Mutex, Queue, Semaphore, SpawnError, Task, block_on, spawn_task, systicks},
     port3,
 };
 #[cfg(feature = "periph")]

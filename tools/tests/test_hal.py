@@ -16,16 +16,65 @@ def arm_compiler(*features, all_features=False):
     args = ['--features', ','.join(features)] if features else []
     if all_features:
         args = ['--all-features']
+    runtime = ['-p', 'ec200a-rt'] if all_features else []
     lines = subprocess.check_output(
-        ['cargo', 'check', '--offline', '--locked', '-p', 'ec200a-hal',
+        ['cargo', 'check', '--offline', '--locked', '-p', 'ec200a-hal', *runtime,
          '--no-default-features', *args, '--message-format=json'], cwd=ROOT).splitlines()
-    lib, = [Path(p) for item in map(json.loads, lines)
-            if item['reason'] == 'compiler-artifact' and item['target']['name'] == 'ec200a_hal'
-            for p in item['filenames'] if p.endswith('.rmeta')]
-    return ['rustc', '--edition=2024', '--target=armv7r-none-eabi', '--crate-type=lib',
-            '--emit=metadata', '--out-dir', OUT, '-L', f'dependency={lib.parent}',
-            '-L', f'dependency={lib.parents[3] / "debug" / "deps"}',
-            '--extern', f'ec200a_hal={lib}']
+    artifacts = [obj for obj in map(json.loads, lines) if obj['reason'] == 'compiler-artifact']
+
+    def metadata(name):
+        path, = [Path(p) for item in artifacts if item['target']['name'] == name
+                 for p in item['filenames'] if p.endswith('.rmeta')]
+        return path
+
+    lib = metadata('ec200a_hal')
+    cmd = ['rustc', '--edition=2024', '--target=armv7r-none-eabi', '--crate-type=lib',
+           '--emit=metadata', '--out-dir', OUT, '-L', f'dependency={lib.parent}',
+           '-L', f'dependency={lib.parents[3] / "debug" / "deps"}',
+           '--extern', f'ec200a_hal={lib}']
+    if all_features:
+        for name in ['ec200a_rt', 'embassy_executor']:
+            cmd += ['--extern', f'{name}={metadata(name)}']
+    return cmd
+
+
+def macro_contracts(cmd):
+    for case in ('sync_entry', 'async_entry'):
+        subprocess.run([*cmd, '--cfg', case, HERE / 'hal_contracts.rs'], check=True, cwd=ROOT)
+        print(f'PASS: {case} + spawn_task ARM', flush=True)
+
+    private = 'expects a private, safe Rust fn'
+    cases = [
+        ('async', 'async fn main() {}', 'cannot wrap async fn'),
+        ('parameter', 'fn main(_: usize) -> ! { loop {} }', 'no parameters or generics'),
+        ('generic', 'fn main<T>() -> ! { loop {} }', 'no parameters or generics'),
+        ('unit', 'fn main() {}', 'explicit -> !'),
+        ('return', 'fn main() -> u32 { 0 }', 'explicit -> !'),
+        ('unsafe', 'unsafe fn main() -> ! { loop {} }', private),
+        ('abi', 'extern "C" fn main() -> ! { loop {} }', private),
+        ('public', 'pub fn main() -> ! { loop {} }', private),
+        ('attribute', 'fn main() -> ! { loop {} }', 'takes no arguments'),
+    ]
+    for case, item, expected in cases:
+        attr = 'entry(extra)' if case == 'attribute' else 'entry'
+        reject(cmd, case, f'#[ec200a_rt::{attr}] {item}', expected)
+    task = 'ec200a_hal::spawn_task!(name = "worker", priority = 100, stack = 4096, '
+    for case, body, expected in [
+        ('implicit_capture', '|| { let _ = n; }', 'E0434'),
+        ('borrowed', "context = &n, |_v: &'static u32| {}", 'E0597'),
+        ('non_send', 'context = &n as *const u32, |_v: *const u32| {}', 'E0277'),
+    ]:
+        reject(cmd, case, 'pub fn check(n: u32) { let _ = ' + task + body + '); }', expected)
+
+
+def reject(cmd, case, item, expected):
+    proc = subprocess.run([*cmd, '--error-format=json', '-'], cwd=ROOT, stderr=subprocess.PIPE,
+                          input=f'#![no_std]\n{item}'.encode())
+    errors = [d for d in map(json.loads, proc.stderr.splitlines()) if d['level'] == 'error']
+    if not proc.returncode or not any(expected in d['message'] or
+                                     (d.get('code') or {}).get('code') == expected for d in errors):
+        raise RuntimeError(f'{case} expected {expected}, got {proc.stderr!r}')
+    print(f'PASS: {case} rejected ({expected})', flush=True)
 
 
 def control_contracts():
@@ -53,7 +102,9 @@ def control_contracts():
 
 
 def contracts():
-    cmd = [*arm_compiler(all_features=True), HERE / 'hal_contracts.rs']
+    compiler = arm_compiler(all_features=True)
+    macro_contracts(compiler)
+    cmd = [*compiler, HERE / 'hal_contracts.rs']
     subprocess.run(cmd, check=True, cwd=ROOT)
     for case, expected in [('drop_async_listener', 'E0505'), ('drop_sync_listener', 'E0505'),
                            ('release_port3', 'E0505'), ('reuse_uart_rx', 'E0499'),
@@ -89,6 +140,10 @@ def main():
                     *deps, HERE / 'hal_host.rs', '-o', exe],
                    cwd=ROOT, check=True)
     subprocess.run([exe, '--test-threads=1'], cwd=ROOT, check=True, timeout=30)
+    task = OUT / ('task_host.exe' if sys.platform == 'win32' else 'task_host')
+    subprocess.run(['rustc', '--edition=2024', '--test', HERE / 'task_host.rs', '-o', task],
+                   cwd=ROOT, check=True)
+    subprocess.run([task], cwd=ROOT, check=True, timeout=30)
     test_proxy.main()
 
 

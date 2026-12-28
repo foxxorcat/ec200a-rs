@@ -1,5 +1,6 @@
 //! Compile with the actual bare-metal library via tools/tests/test_hal.py.
 #![no_std]
+#![forbid(unsafe_code)]
 use ec200a_hal::{
     delay::Delay,
     embedded_hal as hal,
@@ -16,6 +17,38 @@ use ec200a_hal::{
     spi::Spi,
     uart::{Uart, UartRx, UartTx},
 };
+
+#[cfg(sync_entry)]
+#[ec200a_rt::entry]
+fn main() -> ! {
+    loop {
+        let _ = ec200a_hal::os::Task::sleep_ms(1000);
+    }
+}
+
+#[cfg(async_entry)]
+#[embassy_executor::main(entry = "ec200a_rt::entry", executor = "ec200a_rt::embassy::Executor")]
+async fn main(spawner: embassy_executor::Spawner) {
+    let spawner: ec200a_rt::embassy::Spawner = spawner;
+    spawner.spawn(worker().unwrap());
+}
+
+#[cfg(async_entry)]
+#[ec200a_rt::embassy::task]
+async fn worker() {}
+
+pub fn thread_contract(period: u32) -> Result<ec200a_hal::os::Task, ec200a_hal::os::SpawnError> {
+    use ec200a_hal::prelude::*;
+    spawn_task!(
+        name = "worker",
+        priority = 101,
+        stack = 4096,
+        context = period,
+        |ms: u32| {
+            let _ = Task::sleep_ms(ms);
+        }
+    )
+}
 
 pub fn prelude_contract() {
     use ec200a_hal::prelude::*;

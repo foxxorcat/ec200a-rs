@@ -45,13 +45,16 @@ pub mod error;
 pub mod mutex;
 pub mod queue;
 pub mod semaphore;
+mod spawn;
 pub mod task;
 
+pub use crate::spawn_task;
 pub use block_on::block_on;
 pub use error::Error;
 pub use mutex::{Mutex, MutexGuard};
 pub use queue::Queue;
 pub use semaphore::Semaphore;
+pub use spawn::{SpawnError, TaskSlot};
 pub use task::Task;
 
 /// Wait forever for `wait`/`lock`/`send`/`recv` (milliseconds argument):
