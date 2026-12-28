@@ -6,6 +6,7 @@ license.workspace = true
 description = "EC200A runtime: APP header, entry shims, .bss init, base guard, panic handler"
 
 [dependencies]
+ec200a-macros = { path = "../ec200a-macros" }
 ec200a-sys = { path = "../ec200a-sys" }
 # critical-section: ARMv7-R implementation lives in this crate (CPSR IRQ save/restore,
 # nesting-safe).  `restore-state-u32` selects RawRestoreState = u32 (saved CPSR).

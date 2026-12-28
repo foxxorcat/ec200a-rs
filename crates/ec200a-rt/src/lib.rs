@@ -13,9 +13,9 @@
 //! * task creation for the application entry symbol `rust_main`,
 //! * the `panic_handler` (never calls into OSLO).
 //!
-//! The application crate provides the global symbol
-//! `extern "C" fn rust_main(arg: usize)`; the Thumb task stub
-//! `rust_task_stub` jumps to it.
+//! Use `#[ec200a_rt::entry]` on `fn main() -> !`, or supply the
+//! legacy `extern "C" fn rust_main(arg: usize)` symbol and link anchor.
+//! The Thumb task stub `rust_task_stub` jumps to that symbol in either case.
 //!
 //! Entry contract (verified):
 //! * `[app+0]` — tail-jumped from OSLO `quec_init` (`bx`, lr = Thumb
@@ -30,6 +30,8 @@
 //! application's `build.rs` as `-Tec200a.ld` via this crate's link search path.
 
 #![no_std]
+
+pub use ec200a_macros::entry;
 
 #[cfg(feature = "crash")]
 pub mod crash;

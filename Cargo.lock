@@ -119,10 +119,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ec200a-macros"
+version = "0.1.0"
+
+[[package]]
 name = "ec200a-rt"
 version = "0.1.0"
 dependencies = [
  "critical-section",
+ "ec200a-macros",
  "ec200a-sys",
  "embassy-executor",
  "embassy-time-driver",

@@ -53,6 +53,11 @@
 //! unsafe { ec200a_rt::embassy::run() };               // never returns
 //! ```
 //!
+//! For `#[embassy_executor::main]` specify
+//! `entry = "ec200a_rt::entry", executor = "ec200a_rt::embassy::Executor"`.
+//! It supplies the spawner and runs this same semaphore loop. Do not mix the
+//! automatic entry and manual initialization paths.
+//!
 //! `#[embassy_executor::task]` functions and `embassy_time::Timer` need
 //! `embassy-executor` and `embassy-time` (with `tick-hz-1_000`) in the
 //! application crate.
@@ -64,9 +69,12 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use core::task::Waker;
 
 use critical_section::Mutex as CsMutex;
-use embassy_executor::Spawner;
-use embassy_executor::raw::Executor;
+use embassy_executor::raw::Executor as RawExecutor;
+pub use embassy_executor::{Spawner, task};
 use embassy_time_driver::Driver;
+
+mod adapter;
+pub use adapter::Executor;
 
 use ec200a_sys::ffi::{
     ql_rtos_get_systicks, ql_rtos_semaphore_create, ql_rtos_semaphore_release,
@@ -253,7 +261,7 @@ pub fn next_deadline() -> u64 {
 /// `raw::Executor` is `!Sync` and its constructor is not `const`; we place it in
 /// a `MaybeUninit` cell initialised once by [`init`] and only ever touch it
 /// from the application task (single executor thread).
-struct ExecutorCell(UnsafeCell<MaybeUninit<Executor>>);
+struct ExecutorCell(UnsafeCell<MaybeUninit<RawExecutor>>);
 // SAFETY: initialised once before use by `init()`; `poll()`/`spawner()` are
 // only called from the application task; `__pender` never touches the cell.
 unsafe impl Sync for ExecutorCell {}
@@ -301,7 +309,7 @@ fn pender(_context: *mut ()) {
     }
 }
 
-fn executor() -> &'static Executor {
+fn executor() -> &'static RawExecutor {
     // SAFETY: `init()` wrote the `Executor` into the cell before any use.
     unsafe { &*(*EXECUTOR.0.get()).as_ptr() }
 }
@@ -313,6 +321,7 @@ fn executor() -> &'static Executor {
 /// with "at max"). Returns zero or the semaphore creation error.
 /// # Safety
 /// Call once from the application task before spawning or calling [`run`].
+/// Never mix manual initialization with the `embassy_executor::main` adapter.
 pub unsafe fn init() -> i32 {
     let mut handle: *mut u8 = null_mut();
     let rc = unsafe { ql_rtos_semaphore_create(&mut handle, 0) };
@@ -329,15 +338,17 @@ pub unsafe fn init() -> i32 {
     ARMED_WAIT.store(u64::MAX, Ordering::Release);
     PEND_SEM.store(handle as u32, Ordering::Release);
     unsafe {
-        (*EXECUTOR.0.get()).write(Executor::new(null_mut()));
+        (*EXECUTOR.0.get()).write(RawExecutor::new(null_mut()));
     }
     0
 }
 
 /// A `Spawner` for the application executor (use it to spawn
-/// `#[embassy_executor::task]` tasks).
+/// `#[embassy_executor::task]` tasks). Only on the initializing thread after
+/// successful `init`. For another thread pass `Spawner::make_send()` instead.
 #[inline]
 pub fn spawner() -> Spawner {
+    adapter::check_owner();
     executor().spawner()
 }
 
