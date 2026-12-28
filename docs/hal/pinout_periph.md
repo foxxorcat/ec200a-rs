@@ -42,7 +42,7 @@
 | SPI | 硬件 SSP + DMA（非 bit-bang）。`ql_spi` port 0..2：port0=SSP0@`0xD401B000`（CS37/CLK40/MOSI38/MISO39）；port2=SSP1@`0xD401B800`（CS26/CLK27/MOSI25/MISO24）；port1=SSP2@`0xD401C000`（pad4-7，本机未引出，与 RMII pad 重叠）。**app `SPI0→ql0`、`SPI1→ql2`、`SPI2→ql1`**（表 `0x73E7F74` 0→0,1→2,2→1）；`SPI3` 失败 [核] |
 | I2C | `ql_i2c` 仅 port 0/1：I2C0=base `0xD4011000`，**SCL 脚41/SDA 脚42**；I2C1=base `0xD4010800`（pad10/11；本机 143/144=GRFC，**不可用**）。app `I2C0(0)→ql0`、字面量 `1→ql1`；`bus 2/3` 必 `i2c init fail`；无 `I2C1` 常量。**必须外部 1.8 V 上拉**（手册参考 4.7 kΩ×2 到 1.8 V）[核]/[推] |
 | 环回首选 | **GPIO**：`Pin.GPIO28`（脚1，输出）→1 kΩ→`Pin.GPIO29`（脚2，输入+ExtInt）；**UART**：`UART1` 脚63(TX)→1 kΩ→脚66(RX)；**SPI**：`SPI0` 脚38(MOSI)→1 kΩ→脚39(MISO)（CS37/CLK40）；**I2C**：脚41/42 + 4.7 kΩ×2 到 `VDD_EXT`(1.8 V)。全部 1.8 V 域 |
-| 必须避开 | RMII/RGMII 73–84、119–122；UART0 11/12；UART2 64–68；UART1 63/66（若用 UART1 环回）；SPI0 37–40；SPI1 24–27；I2C 41/42；USB 69–71；**USB_BOOT 115**（开机前禁上拉）；**RST_N 119**（开机成功前禁上拉）；PWRKEY 21、RESET_N 20；SIM 13–17；SD 23/28–34；状态 6/61；音频 123–126/140；WLAN 118/127/129–136；GRFC 143/144；RESERVED 18/43/47/55/113–114/116–117/128/137–138/141–142；VDD_EXT 7 |
+| 必须避开 | RMII/RGMII 73–84、119–122，另留脚 62（EMAC 改写 GPIO43 复用）；UART0 11/12；UART2 64–68；UART1 63/66（若用 UART1 环回）；SPI0 37–40；SPI1 24–27；I2C 41/42；USB 69–71；**USB_BOOT 115**（开机前禁上拉）；**RST_N 119**（开机成功前禁上拉）；PWRKEY 21、RESET_N 20；SIM 13–17；SD 23/28–34；状态 6/61；音频 123–126/140；WLAN 118/127/129–136；GRFC 143/144；RESERVED 18/43/47/55/113–114/116–117/128/137–138/141–142；VDD_EXT 7 |
 
 ---
 
@@ -89,7 +89,7 @@ QuecPython Pin 页 `#label_pinmap` 按模组分表：`EC200A/UC200A` 列 **30 �
 | GPIO30 | 4 | 118 | 手册硬件 GPIO4；EVB(EC200U) `W_DISABLE#` | **可用**（备选） |
 | GPIO35 | 42 | 50 | I2C_SDA | 避开（I2C） |
 | GPIO36 | 119 | 20 | RGMII/RMII_RST_N；**开机成功前禁止上拉** | 避开（RMII/boot） |
-| GPIO43 | 62 | 23 | 手册硬件 GPIO6，EVB(EC200U) `MAIN_RI`，OSLO UART 初始化能改写电平 | 避开（串口辅助信号） |
+| GPIO43 | 62 | 23 | 手册 GPIO6，EVB(EC200U) `MAIN_RI`。UART 初始化能改写电平，EMAC 初始化写 `0xD401E138 = 0x1040` [核] | **避开（EMAC 与串口辅助信号）** |
 | GPIO44 | 63 | 54 | 手册硬件 GPIO7；UART1 TX；GNSS_TXD；EC200ACN_LA 不支持 | 避开（UART1） |
 | GPIO45 | 66 | 53 | UART1 RX；GNSS_RXD；EVB `MAIN_DTR` | 避开（UART1） |
 | GPIO46 | 6 | 126 | NET_STATUS（网络状态指示） | 避开（状态灯） |
@@ -231,7 +231,7 @@ RMII 日志 `TX D0(GPIO6) MFPR=0xD401E0F4` 可验证；**不二次查表**）[�
 | `UART.UART3`(3) | 3→3 | `ql_uart` 3 | 虚拟 USB CDC | — | 无 | USB | 非物理 UART；`ql_uart_open(3)` 只分配 4 KB 缓冲 |
 | `SPI.SPI0`(0) | 0→0 | `ql_spi` 0 | SSP0 | **0xD401B000** | pad33–36（0x1081/0x9081） | CLK 40 / CS 37 / MISO 39 / MOSI 38 | **推荐环回** |
 | `SPI.SPI1`(1) | 1→2 | `ql_spi` 2 | SSP1 | **0xD401B800** | pad25–28（0x1082/0x9082） | CLK 27 / CS 26 / MOSI 25 / MISO 24 | 与 PCM/GPIO1–4 共用；备选 |
-| `SPI.SPI2`(2) | 2→1 | `ql_spi` 1 | SSP2 | **0xD401C000** | pad4–7 | 不在 Pin 表（本机未引出） | pad4–7 与 RMII pad 重叠 [推] |
+| `SPI.SPI2`(2) | 2→1 | `ql_spi` 1 | SSP2 | **0xD401C000** | pad4–7 | 不在 Pin 表（本机未引出） | pad4–7 与 EMAC 的 MFPR 写入范围重叠 [核] |
 | `SPI.SPI3`(3) | — | — | — | — | — | — | `spi init fail` |
 | `I2C.I2C0`(0) | 0→0 | `ql_i2c` 0 | TWSI0 | **0xD4011000** | pad49/50 → 脚41/42，写 1 | SCL 41 / SDA 42 | OD；**必须外部 1.8 V 上拉** |
 | （字面量 1；无常量） | 1→1 | `ql_i2c` 1 | TWSI1 | **0xD4010800** | pad10/11 | 本机不可用（143/144=GRFC）[推] | `machine.I2C` 无 `I2C1` 常量 |
@@ -477,8 +477,9 @@ OSLO `0x06AD9DE0..0x06AD9E2C` 使用 PMIC 通道 76/78，按整数 `((raw × 130
 
 | 功能 | 物理脚 | 备注 |
 |---|---|---|
-| RMII（本方案） | 73–78、81、120–122；RST_N 119 | 73 RX_1、74 CTL_RX、75 REF_CLK、76 RX_0、77 TX_0、78 TX_1、81 CTL_TX；120 INT、121 MD_IO、122 MD_CLK、119 RST_N；RMII 1.8/3.3 V 可配，RST_N 1.8 V；详见 `docs/abi/eth_pm_abi.md` |
-| RGMII 额外 | 79、80、82–84 | RMII 不用；EC200A-EL 为 RESERVED |
+| RMII 11 线 | 73–78、81、119–122 | [核] 73 RXD1、74 CRS_DV、75 REF_CLK 输入、76 RXD0、77 TXD0、78 TXD1、81 TX_EN、119 RST_N、120 INT、121 MDIO、122 MDC。119 固定 1.8 V，其他引脚电平见[接线与电压核对](../abi/eth_pm_abi.md#rmii-pins) |
+| EMAC 额外改写 | **62** | [核] 芯片 GPIO23 / QPY GPIO43 / EVB `MAIN_RI`，详见 §4.3。[推] 用有线网时保留，不分配给业务 GPIO 或串口辅助信号 |
+| RGMII 额外 | 79、80、82–84 | [核] 仅用 RMII 时全部悬空。EC200A-EL 为 RESERVED |
 | UART0（调试） | 11 (RX)、12 (TX) | `0xD4017000`；`printf` 输出；勿作它用 |
 | UART1 | 63 (TX)、66 (RX) | 与 GPIO44/45 共用；UART 页：GNSS 型号的 UART1 改用 26/27；Pin 页：63/66 在 GNSS 型号作 GNSS_TXD/RXD；`EC200ACN_LA` 不支持 GPIO44；EC200A-CNHA 不在例外名单 → 63/66 可用 [核：网页] |
 | UART2（主/AT） | 67 (TX)、68 (RX)、64 (CTS)、65 (RTS)、66 (DTR) | 手册：用于数据传输和 AT 命令通信；66 与 UART1 RX 同脚（二选一） |
@@ -502,8 +503,8 @@ OSLO `0x06AD9DE0..0x06AD9E2C` 使用 PMIC 通道 76/78，按整数 `((raw × 130
 
 - **`USB_BOOT`（脚 115，VDD_EXT 1.8 V 域）**：开机前上拉到高 → 强制进入紧急下载模式（`USB_BOOT` 接口）；
   正常开机成功前**禁止上拉**到高电平 [核：手册 Table 12/§4.2 注]。
-- **`RGMII/RMII_RST_N`（脚 119，1.8 V 域）**：开机成功前**禁止上拉**到高电平 [核：手册 §4.11 备注 1]；
-  同时是 `GPIO36`（QuecPython）→ 不能用于环回 [核]。
+- **`RGMII/RMII_RST_N`（脚 119，1.8 V 域）**：开机成功前**禁止上拉**到高电平 [核，手册 §4.11 表 24、备注 2]。
+  [核] EMAC 用芯片 GPIO20（QPY `GPIO36`）输出低有效复位，延时为 CPU 忙等。[推] 隔离 PHY 侧上拉，避免开机前反灌。[未] 脉宽须按[复位时序](../abi/eth_pm_abi.md#34-时钟复位和链路中断)实测。
 - **`RESET_N`（脚 20）**、**`PWRKEY`（脚 21）**：开机控制脚，勿作 GPIO 环回 [核：手册]。
 - OBM 另读 `0xD428287C` bit15（`0x8000`）作 strap/按键位（`0xD4282000+0x87C`）；该寄存器对应的物理脚
   归档未定位 → [未]。除 USB_BOOT/RST_N 外，未发现其它明确 boot strap 脚 [未]。
@@ -516,8 +517,8 @@ OSLO `0x06AD9DE0..0x06AD9E2C` 使用 PMIC 通道 76/78，按整数 `((raw × 130
 - **EVB 是 `EC200UA_C4-P01`（EC200U(A) 板）**：脚 1–4 的网络名是 `WAKEUP_IN/AP_READY/SLEEP_IND/W_DISABLE#`，
   脚 5 `NET_MODE`、62/63 `MAIN_RI/MAIN_DCD`、139 `BT_EN`；40-pin 排针的 `*_3V3` 网络经电平转换，
   **不是 1.8 V 域**。1 kΩ 环回请从**模块脚/测试点飞线**，并确认这些网络没有外部驱动 [核：EVB 原理图 + 调研]。
-- RMII pad（pad0–7、12–17）与 SPI2（pad4–7）重叠；SPI0（pad33–36）、SPI1（pad25–28）、UART1（pad53/54）、
-  UART2（pad51/52）、I2C0（pad49/50）与 RMII 所用 pad **不重叠** [核]。
+- [核] **脚 62 有两条改写路径**。除 UART 辅助配置外，`emac_init` 调 `0x06856202`，在 `0x0685622E` 写 `0xD401E0DC + 4 × 23 = 0xD401E138`，值为 `0x1040`。即使原理图只接 11 根 RMII 线，仍须计入此项。[未] 额外写入的具体电路用途。
+- [核] EMAC 初始化写 pad 0–7、12–18、23，复位另写 pad 20。SPI2（ql port 1，pad 4–7）与之重叠。SPI0（pad 33–36）、SPI1（pad 25–28）、UART1（pad 53/54）、UART2 TX/RX（pad 51/52）、I²C0（pad 49/50）无直接冲突。规划的 GPIO28/29（脚 1/2）、GPIO9/30（脚 3/4）与 ADC0/1（脚 45/44）也不重叠。详见[EMAC 初始化与 MFPR 表](../abi/eth_pm_abi.md#31-初始化与-mfpr-写入)。
 
 ---
 
@@ -549,7 +550,7 @@ GND ─────────────────────────�
   不使用（不用主机唤醒/AP_READY 握手）[核/推]。
 - **备选 1**：`GPIO9`（脚 3，芯片 119）→ `GPIO30`（脚 4，芯片 118）（EVB 上 `SLEEP_IND/W_DISABLE#`）。
 - **备选 2**：`GPIO30`（脚 4）→ `GPIO5`（脚 5，芯片 123；注意 LED 任务默认驱动，`Pin(GPIO5)` 初始化才放手）。
-- **避开脚 62**。`GPIO43`（芯片 23）有串口辅助配置，见[启动电平与选脚表](power_and_onchip_periph.md)。脚 139 另核 EVB 的 BT_EN。
+- **避开脚 62**。`GPIO43`（芯片 23）有[串口辅助配置](power_and_onchip_periph.md)，EMAC 也会改写其 MFPR（§4.3）。脚 139 另核 EVB 的 BT_EN。
 - **不推荐**：`GPIO1/脚27`（PCM_CLK/SPI1/UART 复用）、`GPIO44/45`（脚63/66 = UART1/GNSS）、`GPIO34`（无物理脚）。
 
 ### 5.2 UART 环回（非 UART0）

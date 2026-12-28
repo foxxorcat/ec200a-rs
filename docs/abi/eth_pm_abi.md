@@ -6,16 +6,12 @@
 >
 > * 底座：**BETA0002 / BETA0905**（FBF `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_fbf.bin` = 9,534,100 B）；
 >   平台 ASR1803S / ARMv7-R。
-> * 方法：只读归档 `../ec200a_fw/` 的 OSLO 段/APP 反汇编副本 + `tools/ida_eval.py`（ida-mcp headless/idalib）
->   + 镜像字节解析 + BLF/FBF 表项。IDA 副本：`tools/scratch/eth_ida/{app.dec, oslo_p2..p5.bin}`；
->   脚本/原始输出：`tools/scratch/eth_eth_*.py|out.txt`、`eth_pm_*`、`eth_flash_*`；
->   证据汇总（草稿）：`tools/scratch/eth_eth_findings.md`、`eth_pm_findings.md`、`eth_flash_findings.md`。
->   ABI 复核（`ql_fopen` 家族 / SPI-I2C release / PM / GPIO-EINT-UART）：IDA 副本 `tools/scratch/abi_ida/`，
->   脚本/输出 `tools/scratch/abi_verify_*.py|out.txt`，汇总 `tools/scratch/abi_verify_findings.md`。
+> * 按[镜像与样本口径](../hal/roadmap_and_gaps.md#核对口径)直接反汇编 BETA0905 原始 Thumb 指令，交叉核对两份既有 DDR Dump 和移远《EC200A 系列 QuecOpen 硬件设计手册》V1.2 §4.11。以太网尚未上板验证。
+> * 相关的 APP、低功耗与 Flash 证据来自只读归档的反汇编副本及 BLF/FBF 表项，见 §10。
 > * 地址约定：除非特别注明，给**代码偶地址**；Thumb 函数指针 = 偶地址 `| 1`（`docs/abi/oslo_exports.csv` 的 `fn` 即奇地址）。
 >   OSLO 段基址：p2=`0x06570000`（lwIP）、p3=`0x06720000`（EMAC/PHY 驱动 + 文件系统/Flash 底层）、
 >   p4=`0x069F0000`（`ql_*`/`yt8512h_*` 胶水）、p5=`0x06B02F58`（数据/BSS）；APP=`0x07330000`。
-> * 证据等级：**[核]** 反汇编/反编译/字节或表项直接读到；**[推]** 由已核对事实/外部资料推断；**[未]** 静态未确认或未上电验证。
+> * **[核]** 可复查的指令、数据、手册规定或指定样本观测。**[推]** 工程推断和建议。**[未]** 缺器件资料或实测。
 > * 关联主题：`docs/abi/memory_map.md`（Flash/RAM 布局）、`docs/abi/boot_abi.md`（OSLO 交接/RTOS）、
 >   `docs/net/net_abi.md`（4G/lwIP）、`docs/abi/oslo_exports.csv` + `docs/abi/oslo_exports.md`、`docs/abi/ql_symbols.csv`。
 
@@ -25,17 +21,13 @@
 
 ### 0.1 以太网 / PHY 选型（硬件先看这里）
 
-| # | 结论 | 级别 |
-|---|---|---|
-| 1 | **整套 RMII/EMAC/PHY 驱动在 p3**（`0x06855340..0x06859xxx`，`emac.c`/`emac_if.c`/PHY 层）；p4 的 13 个 `yt8512h_ethnetif_*` 只是薄 API/胶水；`emac` 的 pinmux/时钟/复位/IO 电压全是 `emac_init`（`0x06856FE8`）私有写寄存器，**OSLO 没有任何 RMII pinmux/时钟导出**。 | [核] |
-| 2 | **PHY ID 是硬门限**：驱动读完整 ID（reg2<<16\|reg3），只把低 12 位存 `emac+0x38`；`eth_phy_startup`（`0x068589DA`）只接受 **280(`0x118`)/282(`0x11A`)/296(`0x128`)** → MotorComm（280/296 = SZ18201/YT8512/YT8512B，282 = YT8521），或 `(id&0xFFF)>>4 == 2` → JL1101；**其余返回 -1**。 | [核] |
-| 3 | **YT8522H 不能直接替换**：其 PHY ID 为 `0x4f51e928`（Linux mainline `motorcomm.c`；外部参考），`&0xFFF=0x928` 既不 ∈{0x118,0x11A,0x128}，`(0x928>>4)&0xFF=0x92≠2` → `eth_phy_startup` 返回 -1 → `emac_up` 失败、netif 无法 UP。**且 YT8512 分支还写 YT8512 族扩展寄存器（见 §2.3）**，YT8522H 的私有寄存器布局与之并不等价。 | [核]+[推] |
-| 4 | **替换方案只推荐「OSLO 已支持的 PHY」**：`YT8512/YT8512B`（0x118/0x128）、`SZ18201`（0x128）、`YT8521`（0x11A）、`JL1101`（`(id&0xFFF)>>4==2`）。若坚持 YT8522H，必须改 OSLO 的 `eth_phy_startup`/`Motorcomm detect`（并补 YT8522 初始化），而 OSLO 是只读底座、不能改 → 不现实。 | [核] |
-| 5 | **RMII 电平域**：模块引脚 73–78/81（数据/控制/REF_CLK）及 INT 120 支持 **RMII 1.8 V 或 3.3 V**；`RST_N` 119 固定 `VDD_EXT` 1.8 V 域（开机前禁止上拉）。OSLO `emac_set_io_power_domain(dev, 1)` 清 `[0xD401E804]` bit2，只支持参数 0/1（其余报 `Err: unsupported voltage!`）。**手册注明 RMII 默认 3.3 V** → 推断 `[0xD401E804]` bit2=0 为 3.3 V、bit2=1 为 1.8 V（位定义本身 [未]）。**stock OSLO 固定配 3.3 V RMII**；配 3.3 V IO 的 YT8512H 可直连、无需电平转换；1.8 V-only 的 YT8522H 还要改 IO 域，且 ID 被拒 → 双重不兼容。 | [核]+[推] |
-| 6 | **PHY 地址 = 0**：`phy_device_create(..., 0, 0, 6)` 把 `a2=0` 存 `phydev+0x2C`；c22 读写薄封装实际传的是这个存储值（调用点写的 `-1` 是第 3 参 devad，被底层忽略）。底层帧 `[base+416] = (phy&0x1F) \| 32*(reg&0x1F) \| 0x8400`，轮询 bit15，数据 `[base+420]`；扩展寄存器走 reg30(地址)/reg31(数据) 间接访问。**硬件 PHYAD strap 应配 0**。 | [核] |
-| 7 | **eth 是独立 lwIP netif**（对象 `0x6CC5EB0`，flags `+0xD4`=212，name `+0xBC`=188），与 4G/wan netif 并存；`set_up`/`set_down` 是**异步 `tcpip_callback`**（投递 `0x6626BC9`/`0x66278D9`），只改 netif flags，**可反复调用、幂等、不重新 netif_add、不泄漏、不动 PHY/MAC、不停 DHCP、不清 IP**。 | [核] |
-| 8 | **`set_down()` 不等于断电**：它不清 PHY/MAC/时钟。真正的 PHY 省电是 `yt8512h_ethnetif_autosleep(mode)`：p4 `0x06ADB42C → 0x6AE6DB2 → p3 0x06858F0E`，读写 **PHY 扩展寄存器 `0x2027` bit15（EN_SLEEP_SW）**（mode!=0 置位、0 清零），并记 `[0x6B51BD4]=mode`；**无内部调用者**（必须由 APP/Rust 显式调用），**不碰 wakelock/PM**。 | [核] |
-| 9 | **4G WAN ↔ LAN 的 NAT/转发 OSLO 已内置，不需要 Rust 层 L4 代理**：per-netif NAT 位 = netif flags `0x4000`（`netif_add_nat 0x066283E4` / `netif_remove_nat 0x066268F0`）；全局转发开关 `ipfwd`=`[0x6B34490]` 初值 **1**、`usbpath`=`[0x6B34498]` 初值 1、`wifipath`=`[0x6B34494]` 初值 0；转发决策在 `0x066517FA`/`0x0665183A`。p4 侧 `[0x6B52068]`（`lwip_mifi_flag`）初值 0 → `quec_get_nat_flag` 输出 1（**NAT 默认开**），对外入口 `AT+QCFG="nat",<0|1>` / `at*lwipctrl=switch,item,[0|1|255]`。 | [核] |
+| 设计决策 | 证据和边界 |
+|---|---|
+| PHY 和地址 | [核] 固定 **PHYAD=0**。正常初探要求完整 ID 为 `0x00000128` 或 `(id & 0x00000FF0) == 0x20`。`0x118`、`0x11A` 仅有后级分支。[推] 优先索取能确认 ID 的 YT8512H 样片，见[两级探测](#phy-id) |
+| 布线 | [核] 75 为时钟输入，119 为 1.8 V 低有效复位，开机成功前禁止上拉。EMAC 还会改写脚 62 的 MFPR。[推] 接出 120 中断，保留 62，按[11 线表和等长规则](#rmii-pins)布线 |
+| 供电 | [核] 手册图 31 给出默认 3.3 V，驱动调 PMIC LDO4 并清 GMAC 域 bit2。[推] 按初始化后 3.3 V 设计首板。[未] 实际电平、上电过渡及管理线容限，见[电源与时序](#rmii-power)和[器件清单](#rmii-bom) |
+| 启动 | [核] `InitTask` 按持久配置决定是否创建 EMAC 任务。两份样本均未启用。**#430 在判空前解引用 PHY 指针**，配置还可写 NV。[推] 禁用或未就绪时禁止试调注册，见[启动条件](#emac-boot) |
+| 网络与休眠 | [核] `set_up/down` 异步改变独立 netif。PHY 睡眠位、系统阻睡条件和 NAT/路由分别控制。[未] 实板链路、转发及睡眠电流，见 §4–6 |
 
 ### 0.2 低功耗 pm / autosleep / wakelock
 
@@ -69,194 +61,168 @@
 
 ### 1.1 三层结构
 
-1. **app.dec（原厂 MicroPython 层）**：`ethernet` 模块（表 `0x73D40BC`）里类 `YT8512H`（`0x73D6F58`）的 13 个方法
-   （`set_addr/set_dns/set_up/set_down/dhcp/ipconfig/set_default_network_card/status/speed/node/config/__del__/...`）
-   都是 Thumb 薄包装，调用 `0x07391C3C..0x07391EC0` 的**懒解析 wrapper**（名字串 `0x073E7DC6..0x073E7F07`，
-   缓存槽 `0x0746EE9C..0x0746EEC4`，解析器 `0x06ACB071`；见 `docs/abi/ql_symbols.csv` 第 258–270 行）。
-2. **p4 导出层**：13 个 `yt8512h_ethnetif_*`（`0x06ADAE80..0x06ADB42C`），薄 API/胶水：
-   校验/解析 IP 字符串、写 netif 字段、经 `tcpip_callback` 投递 lwIP 操作、向 AT 通道发
-   `AT+QNETDEVCTL=3,<profile>`（串 @`0x06AE6E60`）并调 p3 驱动 ops。**不含 PHY/MAC 寄存器操作。**
-3. **p3 驱动层**：`emac_init_task`（`0x067E22E8`）→ `emac_init`（`0x06856FE8`）/ `emac_up`（`0x06856B52`）/
-   PHY 层（`0x0685844C..0x06858F5C`）。RMII pinmux、时钟、复位、IO 电压、MDIO、PHY ID/扩展寄存器全在这里。
+1. [核] 原厂 APP 的 `ethernet` 模块（表 `0x073D40BC`）提供 `YT8512H` 类（`0x073D6F58`）。包装函数 `0x07391C3C…0x07391EC0` 通过 `0x06ACB071` 懒解析驱动导出，缓存槽位于 `0x0746EE9C…0x0746EECC`，见 [QPY 懒绑定表](ql_symbols.csv) 的 idx 258–270。
+2. [核] p4 的 13 个 `yt8512h_ethnetif_*` 导出处理地址、netif、内部 AT 配置和 p3 调用。接口名不能证明 PHY 已探测成功。
+3. [核] p3 的 `emac_init_task`（`0x067E22E8`）调用 `emac_init`（`0x06856FE8`），经 `emac_up`（`0x06856B52`）进入 PHY 初始化。启动条件见 §1.3，PHY 分派见 §2，板级配置见 §3。
 
-### 1.2 13 个导出（p4，全部 Thumb；地址=CSV `oslo_addr` 偶地址）
+### 1.2 13 个导出（p4，全部 Thumb）
 
-| 地址 | 导出名 | 签名（反编译 ABI） | 关键动作 |
+[核] 编号和偶地址取 [OSLO 导出表](oslo_exports.csv) 的 `idx`、`oslo_addr`，如 #435 对应 QPY 表的指针 `0x06ADAFB1`。下表列出指令实际访问的参数和字段。[未] 完整 C 原型、所有权和并发契约尚未验证，不能直接据此声明安全 FFI。
+
+| # | 入口 | 导出名 | [核] 参数、缓冲与副作用 |
 |---|---|---|---|
-| `0x06ADAE80` | `yt8512h_ethnetif_set_addr` | `int(const char *ip, const char *mask, const char *gw, void*)` | 空参默认 `192.168.1.100` / `255.255.255.0` / `192.168.1.1`（同网段 .1）；`ip4addr_aton` 后 `[0x6B52064]=sub_6ADB434(ip)`，经 `0x664F960` 异步设址 |
-| `0x06ADAF34` | `yt8512h_ethnetif_set_dns` | `int(const char *d1, const char *d2, ...)` | 默认 `8.8.8.8`/`114.114.114.114`；`sub_6ADAE30` 校验格式；写 DNS |
-| `0x06ADAF9C` | `yt8512h_ethnetif_set_up` | `int(void)` | `tcpip_callback(0x6CC5EB0, 0x6626BC9, 0)`（= lwIP `netif_set_up`；幂等） |
-| `0x06ADAFA6` | `yt8512h_ethnetif_set_down` | `int(void)` | `tcpip_callback(0x6CC5EB0, 0x66278D9, 0)`（= lwIP `netif_set_down`；幂等） |
-| `0x06ADAFB0` | `yt8512h_ethnetif_dhcp` | `int(a1,a2,a3,a4)`（按 `0x06CC5EC0` 控制块） | 读/改 DHCP 控制块 `0x06CC5EC0` 后 `tcpip_callback` |
-| `0x06ADB064` | `yt8512h_ethnetif_ipconfig` | `int(out_struct*)` | **只读**：`out[0]=0x06BF41BC`，`out[1]=0x683CA90(0x06CC5EC4)`，`out[2]=4`，`out[3..6]=[0x06CC5EC0..0x06CC5ECC]`（netif IP/mask/gw/DNS 快照） |
-| `0x06ADB0DE` | `yt8512h_ethnetif_register` | `int(const u8 mac[6], const char *ip, const char *mask, const char *gw)` | 存 MAC/默认路由；`sub_6AE6D60`=phy_config_init（AT+QNETDEVCTL=3 + p3 ops）→ 失败返回；MAC 非全 0 时置 netif iface=`6`（RMII）并写 MAC；置已注册标志 `[0x6BF41B8]=1` |
-| `0x06ADB200` | `yt8512h_ethnetif_set_defult_network_card` | `int(...)`（含 `AT+QNETDEVCTL=3,%d`、`sub_6AE6D18`） | 设默认网卡/默认路由；`+QNETDEVCTL=3,<n>` 绑定 profile |
-| `0x06ADB3C4` | `yt8512h_ethnetif_destroy` | `int(void)` | 若已注册：`0x66388EC(netif)` → `sub_6AE6C90`（AT 关 PHY 配置 + p3 `0x6857C96`）→ `[0x6BF41B8]=0` |
-| `0x06ADB3DE` | `yt8512h_ethnetif_status` | `int(out*)` | `sub_6AE6D80(out,out+8)` 读 PHY link/duplex；`flags=0x683CA90(netif+0xD4)`，`bit0`→`out[1]=1` |
-| `0x06ADB406` | `yt8512h_ethnetif_tx_rx_speed` | `int(out*)` | 读 lwIP 字节计数器（`0x658B5FA`/`0x658B622`）——**不是链路速率** |
-| `0x06ADB428` | `yt8512h_ethnetif_node_list` | `int(...)` | netif 列表/节点相关（控制流未完全识别 [未]） |
-| `0x06ADB42C` | `yt8512h_ethnetif_autosleep` | `int(mode)`（thunk → p3 `0x06858F0E`） | **PHY 扩展寄存器 `0x2027` bit15（EN_SLEEP_SW）置/清** + `[0x6B51BD4]=mode`；无内部调用者；不碰 PM/wakelock |
+| 430 | `0x06ADB0DE` | `yt8512h_ethnetif_register` | 指向 6 B MAC 的指针和 IP、掩码、网关字符串。先保存 MAC 并调 `0x06AE6D60` 配置 PHY。成功后非全零 MAC 触发 iface=6 和 MAC 写入，随后投递设址、置 `[0x06BF41B8]=1`。**判空与写 NV 风险见 §1.4** |
+| 431 | `0x06ADAE80` | `yt8512h_ethnetif_set_addr` | IP、掩码、网关。前两项空指针回退到 `192.168.1.100` 和 `255.255.255.0`。#430 和 #431 均先对网关调 `0x0680970C` 求字符串长度，不能依赖后续空指针分支。`0x0664F960` 投递设址 |
+| 432 | `0x06ADAF34` | `yt8512h_ethnetif_set_dns` | 两个地址字符串，空指针默认 `8.8.8.8` 和 `114.114.114.114`，经 `0x066282FA` 写入 |
+| 433 | `0x06ADAF9C` | `yt8512h_ethnetif_set_up` | 向 TCP/IP 线程投递 `0x06626BC9`（§4.2） |
+| 434 | `0x06ADAFA6` | `yt8512h_ethnetif_set_down` | 投递 `0x066278D9`，不切断 PHY 供电 |
+| 435 | `0x06ADAFB0` | `yt8512h_ethnetif_dhcp` | 入口未取外部参数。可清 netif +0x10，调用 #433、`0x066388EC`、`0x06638E70` 后轮询 +0xB4 指向的对象，再投递设址 |
+| 436 | `0x06ADB064` | `yt8512h_ethnetif_ipconfig` | 单个输出指针，**共写 32 B**。前三个字为 MAC 地址指针 `0x06BF41BC`、netif +0xBC 的字、常数 4。后五个字复制自 netif +0x10…+0x20。`0x06ADB0BA…C4` 最后向 out+0x1C 复制 4 B |
+| 437 | `0x06ADB200` | `yt8512h_ethnetif_set_defult_network_card` | 按 IPv4 地址匹配 netif，接口索引字节小于 255 时经 `0x06AE6D18` 传索引加一作为 profile，再调 `0x0662843C` 设默认网卡 |
+| 438 | `0x06ADB3C4` | `yt8512h_ethnetif_destroy` | 已注册时调用 `0x066388EC` 和 `0x06AE6C90`，后者请求关闭配置，随后由 #438 清注册标志 |
+| 439 | `0x06ADB3DE` | `yt8512h_ethnetif_status` | 已注册才经 `0x06AE6D80` 检查端口。按条件置三个 32 位字（端口检查成功、管理 UP、link），未满足时可能不写，调用方应先清零 |
+| 440 | `0x06ADB406` | `yt8512h_ethnetif_tx_rx_speed` | 已注册时分别测试 r0、r1 两个输出指针，非空各写 4 B。`0x0658B5FA/0x0658B622` 读测速缓存，有[过期写入](../net/net_firewall_abi.md)，不能作物理链路速率 |
+| 441 | `0x06ADB428` | `yt8512h_ethnetif_node_list` | 跳至 `0x0658B64A`，最多扫描 32 槽，按 `0x06650D06` 的结果可清表项并减计数。四个指针对应数量及步长 4、6、4 B 的三组输出。[未] 完整节点语义和并发保证 |
+| 442 | `0x06ADB42C` | `yt8512h_ethnetif_autosleep` | 经 `0x06AE6DB2` 取 PHY 指针，传入 mode，操作扩展寄存器 `0x2027` bit15（§4.3） |
 
-> `yt8512h_ethnetif_dhcp` 的偶地址是 `0x06ADAFB0`（`ql_symbols.csv` 的 `oslo_addr` 同为 `0xeafb0`）。
-> p4 胶水还经 `sub_6AB14A6(*(0x6BF467C), …)` 发送 AT 命令字符串：`[0x6BF467C]` 静态值 = `0x06B02EE6`，
-> 指向 `AT+QXGMIICFG="enable",0\r\n`；`sub_6AB14A6(const char *cmd, …)` 首参是命令字符串（不是 AT 通道号；
-> AT 通道归属/OSLO AT 引擎调用点见 `docs/hal/pinout_periph.md` §3，[未]）。`AT+QNETDEVCTL=3,<n>` 是 eth netdev
-> 与 PDP/profile 的绑定入口（与 NAT/路由路径开关配合）。[核]（命令串/调用点）/ [推]（语义）
+<a id="emac-boot"></a>
 
-### 1.3 p3 内部关键函数
+### 1.3 EMAC 任务何时创建
 
-| 地址 | 名称/作用 |
-|---|---|
-| `0x067E22E8` | `emac_init_task`：构造 cfg `{0xCCBBAA00,0xE5D5}` → `emac_init` → 循环等 flag 调 `emac_up`/link 刷新；任务名串 `emac_init_task` @`0x06986650`（创建点未定位；推断随 OSLO 启动运行 [推]） |
-| `0x06856FE8` | `emac_init`：pinmux → `malloc(180)` dev (`[0x6D8C284]`) → 装 MDIO vtbl (`+36`=读 `sub_6856364`，`+40`=写 `sub_685639A`) → 常量 → GPIO17/18 复用 → **IO 电压域** → APMU 时钟 → PHY 复位脉冲 → MAC 停止/写 MAC → `emac_dev_open`→`emac_up` |
-| `0x06856B52` | `emac_up`：建 PHY dev（`sub_6858618(...,0,0,6)`）→ `eth_phy_startup` → `emac_adjust_link` → RX/TX desc → MAC 开 → 中断 170 |
-| `0x06858618` | `phy_device_create(emac, phy_addr=0, 0, iface=6)`：循环读 ID（51×20 ms），`*(+56)=ID & 0xFFF`，`*(+44)=phy_addr` |
-| `0x068589DA` | `eth_phy_startup`：按 `+56` 分派到 MotorComm/JL1101；其它 **-1** |
-| `0x06858EC0` | MotorComm detect：282→YT8521（`0x06858D62`+`0x06858E24`）；280/296→SZ18201/YT8512/YT8512B（`0x06858C5E`+`0x06858CC8`） |
-| `0x06885664` | JL1101 驱动（`[emac]=== phy: JL1101 detected` @`0x06885750`；`(id&0xFFF)>>4==2`） |
-| `0x06856364` / `0x0685639A` | MDIO c22 读/写底层：`[base+416]=phy&0x1F\|32*(reg&0x1F)\|0x8400/0x8000`，轮询 bit15，数据 `[base+420]`；base=`*(dev+16)`（来源 [未]） |
-| `0x06858F46` / `0x06858F5C` | c22 读/写薄封装（自动用 `*(phydev+0x2C)` 作 phy 地址，忽略调用点的 -1） |
-| `0x06858AF4` / `0x06858B1C` | 扩展寄存器读/写（reg30=ext 地址，reg31=数据） |
-| `0x068583C8` / `0x06858704` | PHY 软复位（BMCR bit15，轮询≤500×1 ms）/ 自协商等待（BMSR bit5，≤1000×1 ms，超时 -110） |
-| `0x06858F0E` | PHY 软件睡眠：ext `0x2027` bit15 置/清 + `[0x6B51BD4]=mode` |
-| `0x06856450` | `emac_set_io_power_domain(dev, a2)`：`a2==0`→`[0xD401E804]\|=4`；`a2==1`→`&=~4`；其它报错；日志 `init GMAC_IO_REG`/`after set GMAC_IO_REG` |
-| `0x068564A0` | 接口选择：idx `6`(RMII)→`[0xD4282960]&=~4`；`7`(RGMII)→`\|=4`；`emac_up` 用 phydev+24 的 iface（=6）调用 |
-| `0x06856202` | RMII pinmux（写 MFPR：`[0xD401E0DC]=0xB041`、`[0xD401E0E0..0xF8]=0xD041`、`[0xD401E10C..0x114]=0xB041`） |
+1. [核] `InitTask` 在 `0x06761280 → 0x06A51B86` 调 `0x06A62832` 读取 `quec_sgmii_config_params.bin` 的 6 B 配置。成功时首字节复制到 `0x06CE6430`。`0x06761284 → 0x06A51A86` 取此 enable，`0x06761288` 的 `CBZ` 在零值时跳过建任务。文件名里的 `sgmii` 沿用原串。
+2. [核] 非零时 `0x0676128A → 0x067E2420` 创建事件对象和 `emac_work_delay_task`，再由 `0x067E249A` 创建 `emac_init` 任务。入口 `0x067E22E8`（日志名 `emac_init_task`）取 `0x067E25A0` 的默认配置 `{0xCCBBAA00, 0xE5D5}`，于 `0x067E22FC` 调 `emac_init`。随后进入事件循环。**enable 非零只说明会尝试初始化**，分配、探测和协商仍可能失败。
+3. [核] 已有 `real_ramdump_20261227` 和 `rust_ramdump_20261227` 两份 DDR 样本中，enable、MDIO 指针 `[0x06D8C284]`、PHY 指针 `[0x06D8C288]`、EMAC 基址槽 `[0x06D8C294]` 和注册标志 `[0x06BF41B8]` **均为 0**。[未] 样本不能证明启用后的脚电压、链路状态或其他板的出厂配置。
+
+### 1.4 #430 的前置条件与持久化副作用
+
+- [核] `0x06ADB1A8 → 0x06AE6D60 → 0x06AE6CCC` 在 `0x06AE6CDA` 取 `host+4` 的 PHY 指针，随即调 `0x06857CA0 → 0x06858ACA`。首条指令读取 `[phydev+0x38]`，**此处没有空指针保护**。`0x06AE6B9C` 的判空位于后续端口检查，无法保护前面的读取。#442 也经 `0x06AE6DB2` 直接传入该指针。
+- [核] `0x06AE6CCC` 经 `0x06AB14A6` 顺序处理 `0x06BF467C` 表的三条内部 `AT+QXGMIICFG` 配置（`enable=0 → enable=1 → config=1`）。enable 设置路径 `0x06A51A4C → 0x06A51950 → 0x06A518F2 → 0x06A6228E` 可调 `quectel_nv_fat_write` 写上述文件，相同值可跳过。另一路 #437 在 `0x06ADB232` 调 `0x06AE6D18` 组装 `AT+QNETDEVCTL=3,<profile>`。
+- [推] **禁止把 #430 当作设备存在性探针。** 先校验版本指纹，再只读检查 enable、host、PHY、初始化状态和注册标志。未启用、初始化中、指针无效或状态不明均停止。配置持久化、注册和路由修改须分别评审。[未] 空指针访问的具体异常表现、任务并发及重注册时序。
 
 ---
 
-## 2. PHY ID 与 YT8512H 私有扩展寄存器
+## 2. PHY ID 与私有扩展寄存器
 
-### 2.1 ID 读取与分派
+<a id="phy-id"></a>
 
-```c
-/* 0x0685844C */ id = mdio_read(reg2) << 16 | mdio_read(reg3);      // 完整 32 位
-/* 0x06858618 */ phydev[+0x38] = id & 0xFFF;                        // 只保留低 12 位
-/* 0x068589DA */ v = phydev[+0x38];
-                 if (v == 282 || v == 296 || v == 280)  MotorComm;
-                 else if ((v >> 4) & 0xFF == 2)         JL1101;
-                 else                                   return -1;
-/* 0x06858EC0 */ v == 282            -> "YT8521 detected"               -> 0x06858D62 + 0x06858E24
-                 v == 280 || v == 296 -> "SZ18201/YT8512/YT8512B detected" -> 0x06858C5E + 0x06858CC8
-```
+### 2.1 两级探测和超时
 
-| `id & 0xFFF` | 完整 PHY ID（示例） | OSLO 判定 | 初始化路径 |
-|---|---|---|---|
-| `0x118` (280) / `0x128` (296) | SZ18201 / YT8512 / YT8512B 族 | 接受 | `sub_6858C5E` + `sub_6858C06` + `sub_6858B48` + `sub_6858CC8` |
-| `0x11A` (282) | YT8521（`0x0000011A`） | 接受 | `sub_6858D62` + `sub_6858E24` |
-| `(id&0xFFF)>>4 == 2` | JL1101（JLSemi） | 接受 | `sub_6885664` 簇 |
-| `0x928`（`0x4F51E928`） | **YT8522 / YT8522H** | **拒绝（-1）** | —（`phy_device_create` 快速路径也不接受） |
+[核] 初次 `emac_up`（`0x06856B52`）在 `0x06856B64` 调 `phy_device_create(bus, 0, 0, 6)`。`0x0685844C` 读 Clause 22 的 reg2、reg3，拼成 `id = (PHYID1 << 16) | PHYID2`。**首级使用完整读数，不能先取低 12 位查表。**
 
-* `phy_device_create` 循环内置的“提前接受”条件是 `full_id == 296 || (u8)(full_id>>4)==2`；否则重试 50×20 ms
-  后打印 `no valid phy` **仍建对象**，最终由 `eth_phy_startup` 决定成败。[核]
-* Linux mainline `drivers/net/phy/motorcomm.c`（外部参考；副本 `tools/scratch/_motorcomm.c`）：
-  `YT8511=0x0000010a`、`YT8521=0x0000011a`、**`YT8522=0x4f51e928`**、`YT8531=0x4f51e91b`、
-  `YT8531S=0x4f51e91a`。YT8522H 属 `0x4f51e9xx` 族，OSLO 的 `eth_phy_startup` 不接受。[核]
-* **结论**：`YT8522H` 在 `emac_up → eth_phy_startup` 处返回 -1；`set_up()` 不会把 netif 拉起
-  （PHY 未 start/未 link）。stock OSLO 无 YT8522 支持（p2/p3/p4 全串扫描无 `8522`/`8531`/`4f51` 相关驱动）。
+1. [核] `0x06858618` 的正常读 ID 路径在 `0x06858652…0x0685865E` 先比 `id == 0x00000128`，再比 `UBFX(id, 4, 8) == 2`。任一成立即进入分配路径。均不匹配时，`0x06858660…0x0685867A` 先取旧计数再递增，旧值 0…50 各调一次 `0x068561EC(20)`。连续 **51 次忙等后，第 52 次不匹配**打印 `phy_id timeout` 并返回 NULL，`emac_up` 返回 −1。
+2. [核] 读 ID 返回错误或 `(id & 0x1FFFFFFF) == 0x1FFFFFFF` 时，`0x0685867C` 打印 `no valid phy` 后仍尝试分配。此分支与上述超时返回分开。[推] 仅有对象指针不能证明探测成功。
+3. [核] 分配成功后 `0x068586B8…BC` 才将 `id & 0xFFF` 存到 `phydev+0x38`。`0x068589DA` 据此分派到 MotorComm（`0x06858EC0`）或 JLsemi（`0x06885664`），其余返回 −1。已有 PHY 对象时 `0x06856B98` 改走状态读取。
 
-### 2.2 PHY 地址与 MDIO 帧
-
-* `phy_device_create(..., 0, 0, 6)` → `*(phydev+0x2C) = 0`；c22 薄封装把 `*(phydev+0x2C)` 作为 phy 地址传入，
-  调用点写的 `-1` 落到第 3 参（devad，底层忽略）。底层帧 `[base+416] = (phy&0x1F) | 32*(reg&0x1F) | 0x8400`；
-  即**PHY 地址 = 0**，硬件 PHYAD strap 需配 0。[核]
-* 扩展寄存器间接访问：先写 reg30=ext 地址，再读/写 reg31（`sub_6858AF4`/`sub_6858B1C`）。
-* MII 基址取自 `*(emac+16)`（`emac_init` 未赋值；其它初始化路径来源 [未]），不影响以上协议结论。
-
-### 2.3 驱动写过的 PHY 寄存器（按分支）
-
-**YT8512 / YT8512B / SZ18201 分支**（`sub_6858C5E` + `sub_6858C06` + `sub_6858BAC` + `sub_6858B48` + `sub_6858CC8`）：
-
-| # | 位置 | 操作 | 值 | 说明 |
-|---|---|---|---|---|
-| 1 | `sub_6858C5E` | 内存能力位 | `*(+28)=*(+32)=719 (0x2CF)`；`*(u8*)(+24)=6` | adv=719；iface=6(RMII) |
-| 2 | `sub_6858C06` | **ext 读 `0x4000`** | — | 取旧值 |
-| 3 | `sub_6858C06` | **ext 写 `0x4000`** | `old & 0xFFFC \| 2` | **bit1 = RMII_EN**（Linux `YT8522_RMII_EN` 同义） |
-| 4 | `sub_6858C06` | c22 读 reg0(BMCR) → 写 reg0 | `old \| 0x8000` | **BMCR 软复位** |
-| 5 | `sub_6858BAC(a1,2)` | **ext 读/写 `0x4001`** | `old & 0xFFCF \| 0x20`（bits5:4=2） | RMII 参考时钟/模式字段；写后回读日志 |
-| 6 | `sub_6858C06`→`sub_68583C8` | c22 写 reg0=`0x8000`；轮询 reg0 bit15≤500×1 ms | — | 复位完成 |
-| 7 | `sub_6858C5E` | **ext 读/写 `0x2027`** | `old & 0x7FFF` | **bit15=EN_SLEEP_SW 清 0（关 PHY 睡眠）** |
-| 8 | `sub_6858B48` | c22 读 reg`0x12`(18) → 写 reg18 | `old \| 0xCC20` | YT8512 厂商特殊控制（bits 15/14/13/11/5） |
-| 9 | `sub_6858CC8` | c22 读 reg1(BMSR)（经 `sub_6858704` 等自协商，≤1000×1 ms） | — | 等 auto-neg 完成 |
-| 10 | `sub_6858CC8` | c22 读 reg`0x11`(17)、reg1 | — | 读 link/speed/duplex 日志 |
-
-**YT8521 分支**（`sub_6858D62` + `sub_6858E24` + `sub_6858D38`）：
-
-| # | 操作 | 值 | 说明 |
-|---|---|---|---|
-| 1 | ext `0x27` &=`0x7FFF` | 清 bit15 | 关 sleep（Linux `YT8521_EXTREG_SLEEP_CONTROL1_REG`） |
-| 2 | ext `0xA000` = 0 | 0 | 寄存器空间选择 = UTP（Linux `YT8521_REG_SPACE_SELECT_REG`） |
-| 3 | ext `0x000C` &=`0xEFFF` | 清 bit12 | clock gating（Linux `YT8521_CLOCK_GATING_REG`） |
-| 4 | `sub_68583C8`/`sub_68585CC`/`sub_6858D38(a1,15)` | — | 复位/模式；`sub_6858D38` 读/写 ext `0xA003` 低 4 位 = 15 |
-| 5 | `sub_6858E24`：ext `0xA000`=0 → 读 ext `0xA001` 的 bit10；ext `0xA000`=2 → 读 `0xA001` bit10；两者都有则回 0 | — | UTP/Fiber 双链路判定（有 Fiber 时优先 UTP） |
-
-> `yt8512h_ethnetif_autosleep(mode)` 只改 **ext `0x2027` bit15**（`0`→清、非 0→置），与 YT8512 初始化里的
-> “清 bit15”同字段：即运行期软件让 PHY 进入 sleep。Linux 同字段 `YT8522_EXTREG_SLEEP_CONTROL=0x2027` /
-> `EN_SLEEP_SW=bit15`，可作语义旁证。[核]+外部参考
-
-### 2.4 YT8522H 替换结论（硬件选型）
-
-* **不能直接替换（stock OSLO）**：①PHY ID `0x4f51e928` 被 `eth_phy_startup` 拒绝；②即使改 ID 通过，YT8512
-  分支会按 YT8512 的扩展寄存器序列初始化（`0x4000/0x4001/0x2027`/reg0x12/BMCR 等），YT8522 的私有寄存器
-  布局并不等价（Linux 的 `yt8522_config_init` 只做 `0x4000` RXDV_SEL + `0x2027` sleep，而 OSLO 还写
-  `0x4001`/reg0x12/reg18 等 YT8512 专属项）；③OSLO 固定 RMII 3.3 V 域（§3.3），YT8522H 为 1.8 V IO。
-* **可行方案（按推荐排序）**：
-  1. **YT8512H（3.3 V IO 版）/ YT8512B / SZ18201**：OSLO 原生支持（ID 0x118/0x128），RMII 3.3 V 域直连，
-     无需电平转换；驱动已含 `EN_SLEEP_SW`/`RMII_EN` 等配置。硬件选型时优先确认 PHY 的 IO 电压为 3.3 V。
-  2. **YT8521（0x11A）**：OSLO 原生支持（走 YT8521 分支）；需确认其 RMII 能力/1.8 V 版本与板级电压域
-     （OSLO 仍配 3.3 V 域；若用 1.8 V 需另行改 `0xD401E804` bit2，stock OSLO 不做）。
-  3. **JL1101**：OSLO 原生支持（`(id&0xFFF)>>4==2`），需确认 1.8/3.3 V 版本。
-  4. **YT8522H 免电平转换**：不可行；除非改 OSLO（不现实/破坏底座）。若未来一定要用，需在 Rust 侧
-     完全绕过 OSLO EMAC（不可取）或做 OSLO 补丁（违背只读底座约束）。
-* **硬件注意**：`RST_N`（119）固定 1.8 V 域、上电前禁止上拉到高；INT（120）支持 1.8/3.3 V RMII 规格，
-  若接 PHY 中断需按所选 RMII 电压域设计；`MD_IO`/`MD_CLK`（121/122）手册未给独立 DC 规格（归 RMII 域 [推]）。
-
----
-
-## 3. 初始化 / RMII / 时钟 / IO 电压
-
-### 3.1 `emac_init`（`0x06856FE8`）顺序 [核]
-
-1. `sub_6856202()`：RMII MFPR pinmux（`[0xD401E0DC]=0xB041`；`[0xD401E0E0..0xF8]=0xD041`；`[0xD401E10C..0x114]=0xB041`）。
-2. `[0x6D8C284]=malloc(180)`（EMAC dev）；装 MDIO vtbl：`+36=mdio_read 0x06856364`、`+40=mdio_write 0x0685639A`、`+32=dev`。
-3. 常量：`[0x6D8C294]=0xD4281800`、`[0x6D8C28C]=1792`、`[0x6D8C298]=1518`（max frame）、`[0x6D8C29C]=64`、`[0x6D8C2B8]=100`、`[0x6D8C2D0]=30`。
-4. GPIO17/18 复用配置（`0x683F064(18,60)`、`(17,15)`、`0x683EDF0(17,32)`、`0x683EEA8(18,1)`）。
-5. **`sub_6856450(dev, 1)`**：IO 电压域——`[0xD401E804]` **清 bit2**（见 3.3）。
-6. `sub_68563D8()`：`[0xD4282960]=0x30003`（APMU/EMAC 时钟门控开）；`sub_6856270` 另 `[0xD401E124]|=0x30`。
-7. PHY 复位脉冲：`sub_68563E4(0/1)`：`[0xD401E12C]&0xFFFF0000|0x1080`、`[0xD401900C]|=0x100000`，按 10/10/100/100 ms 时序；`[0xD4019024]`/`[0xD4019018]`。
-8. `emac_mac_stop`（清 dev+256）→ `emac_set_mac`（6 B）→ `emac_dev_open`（TX/RX desc → `emac_up`）。
-9. `emac_up`：`phy_device_create(...,0,0,6)` → `eth_phy_startup` → `emac_adjust_link` → 装 RX/TX desc → MAC 开 → 中断 170。
-
-### 3.2 RMII 引脚（手册 §4.11 表 24 + 驱动 pinmux）
-
-| 模块引脚 | 信号 | 方向 | 备注 |
-|---|---|---|---|
-| 73 / 74 / 75 / 76 | RX_1 / CTL_RX(CRS_DV) / CLK(REF_CLK) / RX_0 | DI | RMII 1.8 或 3.3 V 域 |
-| 77 / 78 / 81 | TX_0 / TX_1 / CTL_TX | DO | 同上 |
-| 120 | INT | DI | 1.8 V 或 3.3 V RMII 规格 |
-| 121 / 122 | MD_IO / MD_CLK | DIO/DO | MDIO 管理；归 RMII 电压域 [推] |
-| 119 | RST_N | DO | **固定 `VDD_EXT` 1.8 V 域**；开机成功前禁止上拉；可用其它 GPIO 替代 |
-
-* 驱动侧 MFPR 写 0..7/12..14 号 → 对应 **GPIO6/7/12/13/14/15**（p3 日志 `[emac]GMAC1 TX D0(GPIO6)` 等；
-  `[emac]GMAC1` 日志串 @`0x067E268C..`）。[核：写寄存器/串存在；推：引脚→GPIO 映射]
-* `REF_CLK`（75）方向为 **DI**（模块作为时钟输入）→ 50 MHz 参考时钟由**外部 PHY/晶振提供** [推]；
-  手册框图未画外部时钟源细节 [未]。
-* `emac_init_task` 的默认 MAC 配置 `{0xCCBBAA00, 0xE5D5}`（`emac_set_mac` 拷贝 6 B）[核]；实际可用 `register(mac, ...)` 覆盖。
-
-### 3.3 IO 电压域 / 时钟 / 复位
-
-| 项 | 值 | 级别 |
+| 完整 ID 或条件 | [核] 稳定有效读数的首级结果 | [核] 二级分支及选型限制 |
 |---|---|---|
-| `emac_set_io_power_domain(dev, a2)`（`0x06856450`） | `a2==0` → `[0xD401E804] \|= 4`；`a2==1` → `&= ~4`；其它 → `Err: unsupported voltage!`；写前/后打印 `GMAC_IO_REG` | [核] |
-| 调用点 | `emac_init` 固定 `(dev, 1)` → **清 bit2** | [核] |
-| 位编码 | 手册：RMII 1.8/3.3 V、**默认 3.3 V** → 推断 **bit2=0 → 3.3 V；bit2=1 → 1.8 V**（位定义本身 [未]） | [推] |
-| 接口选择 `sub_68564A0` | idx 6(RMII)：`[0xD4282960]&=~4`；idx 7(RGMII)：`\|=4`；`emac_up` 用 iface=6 | [核] |
-| 时钟 | `[0xD4282960]=0x30003`（`sub_68563D8`）；`[0xD401E124]\|=0x30`（`sub_6856270`）；`[0xD401E0E0..]` 等 MFPR | [核] |
-| 外设复位 | `[0xD401900C]`、`[0xD4019024]`/`[0xD4019018]`、`[0xD401E12C]`、`[0xD401E124]`（见 §3.1） | [核] |
-| **OSLO 导出** | **无** pinmux/RMII 时钟/电压域导出；`ql_gpio_*` 只是通用 GPIO；`ql_eint_*` 可用于 PHY INT；`ql_power_reset` 是系统复位 | [核] |
+| `0x00000128` | 全 32 位相等，含版本位 | `0x128` → `SZ18201/YT8512/YT8512B detected`，走 §2.3 的 RMII 序列 |
+| `(id & 0x00000FF0) == 0x20` | 仅比较 bits 11:4 | 低 12 位 `0x020…0x02F` → `JL1101 detected`，走独立 JLsemi 初始化 |
+| `0x00000118`、`0x0000011A` | **均超时** | 仅二级保留 `0x118` 同族分支、`0x11A` YT8521 分支。YT8521 还在 `0x06858D6E…70` 写 iface=7（RGMII） |
+| 高 20 位非零且低 12 位为 `0x128` | **超时** | 仅匹配二级 MotorComm，不能据此放行 |
+| `0x4F51E928`（YT8522 系列）、`0x0000010A`（YT8511）、`0x4F51E91B`、`0x4F51E91A`（YT8531/S） | **均超时** | 也不匹配二级。型号对照取自本地 Linux `motorcomm.c`，不能据系列名推断其他修订的 ID |
 
-→ RMII 板级只需按模块引脚接 PHY；pinmux/时钟/复位/电压域由 OSLO `emac_init` 完成（3.3 V 默认）。
-**Rust 侧无法单独配 RMII 电压域/pinmux**；要改 1.8 V 只能改 OSLO 或硬件另选（不推荐）。
+[核] 按 Clause 22 编码，OUI 字段为 bits 31:10，Model 为 9:4，Rev 为 3:0。`0x00000128` 的三个字段依次为 0、`0x12`、8。JL1101 条件只要求 OUI 字段低两位为 0、Model 为 2，忽略高 20 位和 Rev。[未] 掩码命中无法保证芯片身份和私有寄存器兼容。
+
+### 2.2 PHYAD 与 MDIO 地址链
+
+- [核] 首次调用固定 **PHYAD=0**，`0x068586B4` 保存到 `phydev+0x2C`。`0x06858F46/0x06858F5C` 读写封装都用此值，调用处的 −1 是底层忽略的 devad。**没有 0…31 扫描**。`phydev+0x18` 初始接口号为 6。
+- [核] 静态 `host = 0x06D8C284`。`[host+0]` 指向动态分配的 180 B MDIO 总线对象，`bus+0x20` 回指 host，`+0x24/+0x28` 存读写函数指针。`0x06857022…0x06857024` 将 **EMAC MMIO 基址 `0xD4281800`** 写入 `[host+0x10]`，即 `[0x06D8C294]`。`[host+4]` 保存单独分配的 68 B PHY 对象指针。
+- [核] `0x06856364/0x0685639A` 通过 `bus → host → MMIO` 访问 **命令 `0xD42819A0`**（+0x1A0）和**数据 `0xD42819A4`**（+0x1A4）。命令 bits 4:0 为 PHYAD，9:5 为寄存器号，读、写分别 OR `0x8400`、`0x8000`。写先放数据，读等 bit15 清零再取数据。两条 busy 轮询都未见超时，因此首级次数上限不能保证总耗时。
+- [核] `0x06858AF4/0x06858B1C` 用 reg30 选择扩展地址，经 reg31 读写数据。
+
+### 2.3 各分支寄存器操作
+
+[核] `0x00000128` 的 MotorComm 分支先调 `0x06858C5E`，再调 `0x06858CC8`。以下为正常路径的指令顺序。
+
+| 位置 | [核] 操作 |
+|---|---|
+| `0x06858C5E` | `phydev+0x1C/+0x20` 写 `0x2CF`，`+0x18` 写 6（RMII） |
+| `0x06858C06` | 扩展 `0x4000[1:0]=2`，再置 reg0（BMCR）bit15 软复位 |
+| `0x06858BAC` | 扩展 `0x4001[5:4]=2`，写后回读并记录。该字段的时钟含义 [未] |
+| `0x06858C82…9C` | 清扩展 `0x2027` bit15。#442 运行期操作同一位 |
+| `0x068583C8`、`0x068585CC`（上层依次调用） | 写 BMCR `0x8000`，轮询 bit15，最多 500 次 `delay(1)`，随后配置协商 |
+| `0x06858B48` | reg `0x12` 中断掩码 OR `0xCC20`（bits 15、14、11、10、5），中断路径读 `0x13` |
+| `0x06858CC8` | `0x06858704` 按 BMSR bit5 等协商，计数 >1000 时超时返回 −110。读 `0x11` 的速度、双工位及 reg1。此处 `delay(1)` 和探测都使用 §3.4 的忙等 |
+
+- [核] JLsemi 分支在 `0x068586DC…F4` 对接口 6 调 `0x06884156`，参数含 reg `0x1D` 和 bit7。`0x06885664` 再核 bits 11:4，依次调用 `0x06884B58`、`0x068854F4`、`0x06885520`、`0x06885616`。[未] JL1101 各修订的时钟、绑带和睡眠行为。
+- [核] YT8521 的后级代码 `0x06858D62/0x06858E24` 还会清扩展 `0x27` bit15、切换 `0xA000`、清 `0x000C` bit12，经 `0x06858D38` 写 `0xA003` 低四位为 15，检查 `0xA001` bit10。该路径不在正常首探通过集合内。
+
+### 2.4 采购判断
+
+[推] 优先评估 YT8512H。要求供应商按具体订货号和修订确认 **PHYID1=`0x0000`、PHYID2=`0x0128`**、地址 0、RMII 和 §2.3 的寄存器语义。SZ18201、YT8512/B 也须同样核实。JL1101 备选需单独验证。排除仅报 `0x118` 的料、YT8521 和报 `0x4F51E928` 的 YT8522/H，不以同厂系列名或 QPY 类名代替 ID 检查。[未] 具体后缀、封装及批次的兼容性见[画板清单](#rmii-bom)。
+
+---
+
+## 3. EMAC 初始化与 RMII 画板约束
+
+### 3.1 初始化与 MFPR 写入
+
+[核] `emac_init`（`0x06856FE8`）依次设置 MFPR、分配 MDIO 对象并填写 host（§2.2）、配置 LDO4 和 GMAC IO 域、开时钟、复位 PHY，再停 MAC（`0x06856232`）、写 6 B MAC（`0x06856346`）、打开设备（`0x06856F78`）。host 的 `+0x08/+0x14/+0x18/+0x34/+0x4C` 依次写 1792、1518（最大帧长）、64、100、30。TX/RX 资源就绪后，`0x06856FB8` 调 `emac_up` 探测 PHY，执行链路调整、接口选择和 MAC 中断配置。
+
+[核] `0x06856202` 按 `0xD401E0DC + 4 × n` 写下表，n 是**芯片 GPIO 号**，不能直接当作模组脚号或 QPY 逻辑号。
+
+| n | MFPR 地址（步长 4 B） | 初写值 |
+|---|---|---|
+| 0 | `0xD401E0DC` | `0xB041` |
+| 1…7 | `0xD401E0E0…0xD401E0F8` | `0xD041` |
+| 12…16 | `0xD401E10C…0xD401E11C` | `0xB041` |
+| 17…18 | `0xD401E120…0xD401E124` | `0xD041` |
+| **23** | **`0xD401E138`**（`0x0685622E`） | **`0x1040`** |
+
+[核] **脚 62 在 11 线之外，EMAC 和串口辅助配置均会改写它。** 芯片 GPIO23 对应 QPY `GPIO43`、手册 GPIO6、现有 EVB 的 `MAIN_RI`。[推] 有线网板保留该脚，勿接依赖固定电平的负载。[未] 这笔额外写入的板级用途。
+
+[核] 复位另占芯片 GPIO20（脚 119，QPY `GPIO36`）。SPI2（ql port 1，pad 4…7）与 EMAC 冲突。当前规划的 GPIO28/29（1/2）、GPIO9/30（3/4）、SPI0（37–40）、I²C0（41/42）、UART1（63/66）和 ADC0/1（45/44）无直接引脚重叠。见[选脚与互斥表](../hal/pinout_periph.md#41-按功能分组的模块脚)。
+
+<a id="rmii-pins"></a>
+
+### 3.2 RMII 11 线接线表和布线规则
+
+[核] 依据 EC200A-CNHA 硬件手册 §4.11 表 24、图 31 和备注。**方向均从模组看**，对端按 RMII 功能名列出。[未] PHY 封装脚号须按最终订货号核对。
+
+| 模组脚 | 手册信号（省略 RGMII/RMII 前缀） | 模组方向 | 对端信号或接法 | 等长组 |
+|---:|---|---|---|---|
+| 73 | RX_1 | 输入 | PHY RXD1 | RX |
+| 74 | CTL_RX | 输入 | PHY CRS_DV | RX |
+| 75 | CLK | 输入 | REF_CLK，[推] PHY 或公共有源时钟源提供 50 MHz | RX |
+| 76 | RX_0 | 输入 | PHY RXD0 | RX |
+| 77 | TX_0 | 输出 | PHY TXD0 | TX |
+| 78 | TX_1 | 输出 | PHY TXD1 | TX |
+| 81 | CTL_TX | 输出 | PHY TX_EN | TX |
+| 119 | RST_N | 输出 | PHY RESET_N，低有效，**模组侧固定 1.8 V，开机成功前禁止上拉** | — |
+| 120 | INT | 输入 | PHY 中断输出，[推] 首板接出，见 §3.4 | — |
+| 121 | MD_IO | 双向 | PHY MDIO，[未] 上拉电源和阻值 | — |
+| 122 | MD_CLK | 输出 | PHY MDC，[未] 实际电平 | — |
+
+- [核] **仅用 RMII 时悬空** 79（RX_2）、80（TX_2）、82（RX_3）、83（CK_TX）、84（TX_3）。脚 83 不给 RMII 提供时钟。
+- [核] §4.11 备注 4 对纯 RMII 单列要求。**TX 组 77/78/81、RX 组 76/73/74/75 各自最长与最短之差 < 2 mm**，含脚 75。组内间距 > 2W，TX 与 RX 间距 > 2.5W，两组与其他信号间距 > 3W，W 为线宽。远离 VBAT、晶体、振荡器、磁性器件、射频、模拟线、其他时钟和 DC-DC 噪声源。
+- [核] 手册的单端 50 Ω ±10% 条款明确指 RGMII 数据线。[推] RMII 可先按单端 50 Ω、连续参考平面布线，再按板层叠和 PHY 规范复核。
+
+<a id="rmii-power"></a>
+
+### 3.3 PMIC LDO4 与 GMAC IO 电压域
+
+[核] `0x06857044…60` 的 `0x11/0x12` 是 **PMIC bank 1 的 LDO4 寄存器号**。辅助函数经 `GuilinRead/Write`（`0x0683EC2C/0x0683EC74`，读写地址字节 `0x63/0x62`）读改写。芯片 GPIO17/18 的 MFPR 写入另见 §3.1。
+
+| [核] EMAC 调用点 | 调用（寄存器，参数） | 写入字段 |
+|---|---|---|
+| `0x06857048` | `0x0683F064(0x12, 0x3C)` | `0x12[5:2] = 0xF` |
+| `0x06857050` | `0x0683F064(0x11, 0x0F)` | `0x11[3:0] = 0xF` |
+| `0x06857058` | `0x0683EDF0(0x11, 0x20)` | `0x11[5:4] = 2` |
+| `0x06857060` | `0x0683EEA8(0x12, 1)` | `0x12[6] = 1` |
+
+- [核] PM802 通用初始化 `0x067D0338` 在 `LDO 4 en for wifi` 与 `LDO4 reg` 日志之间，对上述四字段依次写 3、3、2、1（`0x067D04F0…0x067D050C`）。两份样本 `0x06B32CA8` 均为 `0x33`，`0x06985DC0+0x0E/+0x0F` 均为 `0x33/0x80`。类型值有回退路径，不能唯一鉴定 PMIC 料号。
+- [核] `0x06857068 → 0x06856450(host, 1)` 经 `0xD4015050/54` 写 `0xBABA/0xEB10` 解锁，**清 `0xD401E804`（GMAC_IO_REG）bit2**。参数 0 则置位，其他参数报错。另一路 SD 切换到 1.8 V 时，`0x067656F4` 先调 `0x067D0A7A`，再由 `0x067605E4` 置 `0xD401E81C` bit2。
+- [核] 手册列出 RMII 数据、时钟、控制及 INT 的 1.8 V / 3.3 V 规格，图 31 注明 **RMII 默认 3.3 V**。119 单独标为 VDD_EXT 1.8 V。现有导出表未见独立设置 RMII 电压、时钟或复用的接口。
+- [推] 综合 LDO4 由码 3 改为 15、GMAC 清位、SD 对照和手册，**EMAC 初始化后的目标数据域很可能为 3.3 V**。选支持该 VDDIO 的 PHY，给 IO 供电、上拉和隔离预留调整位。
+- [未] 缺 PM802 码值电压表、GMAC bit2 专属定义及板上实测。尚不能保证上电全程为 3.3 V、MDIO/MDC 与数据线同域或所有脚可直连。须查 LDO4 与 WLAN 供电关系及初始化前后的反向灌电风险。
+
+### 3.4 时钟、复位和链路中断
+
+- [核] `0x068563D8` 写 `0xD4282960 = 0x30003`。后续 `0x06856BCC → 0x068564A0` 按接口 6（RMII）清该寄存器 bit2，接口 7（RGMII）置位。`0x06856298 → 0x06856270` 另将 `0xD401E124` OR `0x30`。脚 75 的输入方向见手册表 24。
+- [核] `0x068563E4` 把 `0xD401E12C` 低 16 位设为 `0x1080`，置 `0xD401900C` bit20 为输出。参数 0 写 `0xD4019018` 置高，参数 1 写 `0xD4019024` 清低，掩码均为 `1 << 20`（与 `0x06765600` 的 GPIO 路径交叉核对）。手册 §4.11 备注 2 允许改用其他 GPIO 复位 PHY，BETA0905 此路径固定在脚 119 输出低脉冲。
+- [核] `0x0685706C…0x06857096` 的顺序为 **开时钟 → delay(10) → 高 → delay(10) → 低 → delay(100) → 高 → delay(100)**。`delay(n)` 即 `0x068561EC`，外循环 n 次，每次内循环 `0x493E0`（300,000）次。**这是 CPU 忙等，参数没有已证实的毫秒单位。** [未] 低脉宽、首次高电平前的状态、释放至首次 MDIO 的时间及其对频率和调度的依赖。
+- [核] 初次创建 PHY 对象后 `0x06856B32` 绑定 **IRQ 171**。ISR `0x06856B0C` 经 `0x06856B06 → 0x068587B2` 分派。MotorComm 在 `0x06858B74` 读 reg `0x13`，JLsemi 走 `0x06885548`。返回值大于零时经 `0x067E22AC` 投递事件，任务在 `0x067E22C8` 等待，按事件和链路状态在 `0x067E2360/0x067E2374` 投递 netif up/down。**MAC 自身另用 IRQ 170**。
+- [推] 脚 120 首板接到 PHY 中断输出并留测试点，特别要验证网线热插拔。[未] 中断有效极性、开漏或推挽、上拉要求，以及不接时是否有足够的轮询兜底。
 
 ---
 
@@ -264,11 +230,7 @@
 
 ### 4.1 netif 身份
 
-* 独立 lwIP netif `0x6CC5EB0`；flags `+0xD4`(212)，name `+0xBC`(188)；IP/mask/gw 字段 `+0x1C..+0x28`；
-  MAC `+0xC4`（`0x6CC5F74`）；iface 类型 `+0xC3`（`0x6CC5F73`，=`6` RMII）。
-* 初始 IP 全局 `[0x6B52064]`（p5 初值 `0xC0A80001`=192.168.0.1）；`set_addr` 默认 `192.168.1.100/255.255.255.0`；
-  `set_up` 的 handler 打印 `netif_set_up` + name；与 4G/wan netif 并列（`quec_lwip_netif_pdp_config` 按 netif 循环配 PDP/网关）。
-* 默认网卡切换：`set_defult_network_card` / `netif_get_default_nw`（`0x06ACB0A6`，导出表 272）。
+[核] 独立以太网 netif `0x06CC5EB0` 的名字 `et` 位于 +0xCA/CB，flags 在 +0xD4，IPv4、掩码、网关在 +0x10/+0x14/+0x18，DNS 在 +0x1C/+0x20。#430 可写 +0xC3 的接口类型及 +0xC4 的 MAC。详见[网络接口表](../net/net_firewall_abi.md)。全局 `0x06B52064` 的镜像初值为 `0xC0A80001`，#431 另有自己的默认值。默认网卡由 #437 切换，#272 `netif_get_default_nw`（`0x06ACB0A6`）另行查询。
 
 ### 4.2 `set_up` / `set_down`（异步 tcpip_callback）
 
@@ -277,31 +239,19 @@
 0x06ADAFA6 set_down : r0=0x6CC5EB0, r1=0x66278D9(netif_set_down), r2=0 -> b.w 0x664F97A
 ```
 
-* `set_up` handler（`0x06626BC8`）：`flags=LOCK_READ(netif+212)`；若 bit0 已置 → **直接返回（幂等）**；
+* [核] `set_up` handler（`0x06626BC8`）：`flags=LOCK_READ(netif+212)`；若 bit0 已置 → **直接返回（幂等）**；
   否则 `LOCK_WRITE(flags|1)`；若 `!(flags & 0x10)` → 返回（需 LINK_UP 位已置）；若 bit5 → ETHARP 清理；
   若 bit7 → IGMP；最后 `sub_664DDF8` 更新 link 缓存（`+193/+194`）。
-* `set_down` handler（`0x066278D8`）：`flags=LOCK_READ(netif+212)`；若 bit0 已置 → `LOCK_WRITE(flags&~1)`；
+* [核] `set_down` handler（`0x066278D8`）：`flags=LOCK_READ(netif+212)`；若 bit0 已置 → `LOCK_WRITE(flags&~1)`；
   若 bit5 → `sub_6589052`（etharp 清理）；再 `sub_664DD88`：**清 5 槽 ARP 缓存（`0x6EE7110`）+ 16 组 IGMP（`0x6EE6BE0`）**。
-* **不停 DHCP、不清 IP/mask/gw**；**不改 PHY/MAC/时钟/电压**；**无内存分配/无 netif_add**；**可反复调用**。
-  `set_up` 依赖链路已 UP（EMAC link 刷新置 bit4 = LINK_UP），若 PHY 未 link/被拒则 `set_up` 不会真 UP。
-* 其余导出：`dhcp` 操作 `0x06CC5EC0` 控制块后投递 callback；`ipconfig`/`status`/`tx_rx_speed` 为查询；
-  `register` 触发 `phy_config_init`（AT+QNETDEVCTL + p3 `0x6857BCE/0x6857C68` 等，3 次重试）并置注册标志；
-  `destroy` 停 PHY 配置并清注册标志。`destroy` 后再 `register` 是否可完整重注册 [未]（不建议运行期 destroy）。
+* [核] 两个 handler 都未重新 `netif_add`，也未直接停止 DHCP、清空 IP 或切断 PHY/MAC 电源。`set_up` 可以先置管理状态 bit0，再检查链路 bit4。**管理 UP 不证明物理 link 已建立。**
+* [核] #430 先走 §1.4 的配置链。后续 `0x06AE6B9C` 检查 PHY 指针，调 `0x06857BCE` 读多个寄存器，再由 `0x06857C68` 最多检查 3 次 reg1 和 reg `0x11`，任一读作 `0xFFFF` 即本次检查失败。#439 在注册标志非零时也会进入此检查。[未] 读取中断状态的副作用及 `destroy` 后重注册的完整生命周期。
 
-### 4.3 运行期开关与省电流程（Rust 侧建议）
+### 4.3 运行期开关与省电边界
 
-```text
-上电：OSLO 启动链初始化 EMAC（pinmux/时钟/3.3V 域/PHY 复位/MAC）[推：emac_init_task 随 OSLO 启动]
-使用：yt8512h_ethnetif_register(mac, ip, mask, gw)  →  yt8512h_ethnetif_set_up()  →  netif UP（等 link 后）
-软关：yt8512h_ethnetif_set_down()                // 只关 lwIP netif（ARP/IGMP 清理），PHY 仍工作
-省电：yt8512h_ethnetif_set_down();  yt8512h_ethnetif_autosleep(1)   // PHY EN_SLEEP_SW=1
-恢复：yt8512h_ethnetif_autosleep(0);  yt8512h_ethnetif_set_up()
-```
+[核] #442 经 `0x06ADB42C → 0x06AE6DB2 → 0x06858F0E` 读写 PHY 扩展寄存器 `0x2027` bit15，mode 非零置位、零清位，成功后将 mode 存入 `0x06B51BD4`。此字在 p5 原始镜像、两份样本中均为 0，`0x067E2308` 也写 0。该接口未切换系统睡眠锁或 RMII 电压域。
 
-* `autosleep(mode)`：`mode!=0` 置 ext `0x2027` bit15、`0` 清除；`[0x6B51BD4]=mode`（初值 7，语义 [未]）。
-  它**不改变** RMII 时钟/pinmux/IO 电压，也不动 wakelock；PHY 唤醒后需重新自协商/等 link（[推]，需上板验证）。
-* 若需要真正切断 RMII 时钟/电源：OSLO 没有导出；只能靠 PHY 自身 sleep/断电引脚（硬件控制），或后续自行
-  通过内部寄存器（无导出、不建议）。**`autosleep` + `set_down` 是 OSLO 能提供的最小功耗路径**。
+[推] 仅在 §1.3 的初始化和 §1.4 的注册前提都满足后，再分别核对 PHY link、netif flags 和地址。暂停业务时先停止收发并确认异步 down 已生效。确认目标 PHY 支持该睡眠位后，再单独验证睡眠、唤醒与重新协商。[未] PHY 实际断电能力、不同型号的寄存器语义、恢复延迟及整机功耗。不能把 `set_down` 当作关电。
 
 ---
 
@@ -309,20 +259,16 @@
 
 | 项 | 地址/值 | 说明 | 级别 |
 |---|---|---|---|
-| per-netif NAT 位 | netif `flags`(`+0xD4`) bit **`0x4000`** | `netif_add_nat`(`0x066283E4`) `|=0x4000`；`netif_remove_nat`(`0x066268F0`) `&=~0x4000`；日志 `netif_add_nat`/`netif_remove_nat` | [核] |
-| 全局 `ipfwd` | `[0x6B34490]` 初值 **1**；getter `0x0658934E` | IP 转发总开关；`0x066517FA`/`0x0665183A` 在 `ipfwd!=0` 时走 `sub_66467DC` IP 转发 | [核] |
+| per-netif NAT 位 | netif `flags`(`+0xD4`) bit **`0x4000`** | `netif_add_nat`(`0x066283E4`) 置 `0x4000`；`netif_remove_nat`(`0x066268F0`) `&=~0x4000`；日志 `netif_add_nat`/`netif_remove_nat` | [核] |
+| 全局 `ipfwd` | `[0x06B34490]` 初值 **0**，getter `0x0658934E` | `0x066517FA` 在值为 0 时按入接口检查路径，非零时另查 `0x066467DC` | [核] |
 | 全局 `usbpath` | `[0x6B34498]` 初值 1；getter `0x0658932E`；setter `0x06589324` | USB 数据路径；netif flags bit16 (`0x10000`) 选择该路径 | [核] |
-| 全局 `wifipath` | `[0x6B34494]` 初值 0；getter `0x0658933E` | WiFi 路径；netif flags bit17 (`0x20000`) | [核] |
+| 全局 `wifipath` | `[0x6B34494]` 初值 1；getter `0x0658933E` | WiFi 路径；netif flags bit17 (`0x20000`) | [核] |
 | 其它路径名 | `ltepath`(`0x6CB9974/5`)、`apppath`(`0x6B343FC`)、`lteul/ltedl/ip6path/rxflow/ulackopt`（`0x0658F36C` 名字表） | 路径/流控选择 | [核] |
-| `lwip_mifi_flag` | `[0x6B52068]` 初值 **0** | `quec_get_nat_flag`(`0x069F5516`)：0→NAT 开(1)；1→NAT 关(0) | [核] |
+| `lwip_mifi_flag` | `u8[0x06B52068]` 镜像初值 **0** | `quec_get_nat_flag`(`0x069F5516`)：0→NAT 开(1)；1→NAT 关(0) | [核] |
 | p4 配置入口 | `quec_lwip_netif_pdp_config`(`0x06A58FDE`)、`quec_set_nat_flag`（串 `0x069F5AFC`） | 写 `[0x6B52068]`、调用 `0x6589324(0)`（`lwip set forward flag 0`）、按 PDP 配 netmask/gateway | [核] |
 | AT 入口 | `AT+QCFG="nat",<0|1>`（`quectel_exec_qcfg_nat_cmd`，串 `0x06A2B948`）；`at*lwipctrl=switch,<item>,[0|1|255]`（help @`0x066E30E0`） | 运行期开关 NAT/路径 | [核] |
 
-**结论**：4G WAN ↔ LAN 的 NAT/IP 转发**在 OSLO/lwIP 内已经实现并默认开启**（`ipfwd=1`、`usbpath=1`、
-`lwip_mifi_flag=0`→NAT 开、eth netif 可挂 `0x4000` NAT 位）；`yt8512h_ethnetif_*` 导出本身没有独立转发 API，
-但 `AT+QCFG="nat"` / `AT*lwipctrl` / 内部 `quec_set_nat_flag` 提供控制。**不需要为了基本 NAT 在 Rust 层做
-L4 代理**；若 RTU 需要按端口做应用层代理/过滤（例如只允许摄像头 RTSP/ONVIF 端口转发），那是应用层策略，
-可与 OSLO NAT 并存（或关掉 NAT 后自做 L4 代理）。
+[核] 两份未启用 EMAC 的样本中 `ipfwd/wifipath/usbpath` 为 `0/1/1`，`u8[0x06B52068]` 为 1。全局模式、接口 NAT 位、各路径许可与默认路由需分别核对，详见[网络防火墙与转发](../net/net_firewall_abi.md)。[未] 尚无这块 RMII 板的有线网到 4G 转发实测，不能依据镜像初值或 RNDIS 验收承诺开机即可转发。
 
 ---
 
@@ -534,47 +480,43 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
 
 ---
 
-## 8. 对「RMII 摄像头转发 RTU」的直接建议（硬件 + 固件）
+<a id="rmii-bom"></a>
 
-1. **PHY 选型**：首选 **YT8512H（3.3 V IO）/ YT8512B / SZ18201**（OSLO 已支持，RMII 3.3 V 直连，无需电平转换）；
-   不要选 YT8522H（ID 被 OSLO 拒绝 + 1.8 V 域与 OSLO 默认 3.3 V 冲突）；YT8521（0x11A）也可作备选但需确认 RMII/电压版本。
-   硬件 PHYAD strap = **0**；`RST_N`（119）按 1.8 V 域处理（上电前禁上拉）；`REF_CLK` 由 PHY/外部 50 MHz 提供 [推]。
-2. **固件路径**：OSLO 启动后 `emac_init_task` 完成 pinmux/时钟/3.3 V 域/PHY 复位 [推]；Rust 只需通过 FFI 调
-   `yt8512h_ethnetif_register`（MAC/IP/mask/gw）→ `yt8512h_ethnetif_set_up`（等 link）→ 用 lwIP socket
-   （`ec200a_hal::net` 已有 `lwip_*` 封装）做 TCP/UDP/HTTP 转发；`set_up/down` 可反复开关用于省电；
-   硬件省电 = `set_down + autosleep(1)`，恢复 `autosleep(0) + set_up`。
-3. **NAT/转发**：OSLO 已内置 4G↔LAN NAT（`ipfwd=1`、NAT 默认开）；基本转发无需 Rust L4 代理；若需要按端口做
-   应用层代理（RTSP/ONVIF 端口白名单、断网缓存转发等），在 Rust 应用层实现 L4/TCP 代理即可（与 OSLO NAT 并存，
-   或关 NAT 后独占转发）。
-4. **低功耗**　转发期间主动持 `SleepLock`，空闲后再释放。看 bit3 和 USB、UART、EMAC 活动位，
-   用实际 D2 返回计数与电流确认休眠。PHY 睡眠配置和 CPU 许可分别处理。
-5. **存储**：规则配置/断网缓存只放 **FS_U littlefs**（`ql_fopen`/`quectel_nv_fat_*`）；绝不裸擦 flash；
-   FS_U/FS_B 在升级时 `enable=0`，用户数据保留（但升级流程/回滚是否碰 FS 需真机确认 [未]）。
-6. **FFI 落盘（下一步，不在本轮）**：`yt8512h_ethnetif_*` 13 个 + `ql_autosleep_enable_safty`/`ql_autosleep_enable`/
-   `ql_sleep_flags_*`/`ql_usb_get_connect_state`/`ql_usbdect_register_cb`/`ql_eint_enable_wakeup`/
-   `ql_fopen` 家族/`quectel_nv_fat_*`/`ql_norflash_do_*`（按需）→ `ec200a-sys` 常量 + 跳板 + `ec200a-hal` 封装；
-   届时另提交并按铁律跑 4 个 app 的 `build.ps1`。
+## 8. RMII 首板器件清单与验收顺序
+
+### 8.1 原理图和采购复核
+
+| 器件或网络 | [推] 首板方案 | [未] 定料或投板前须确认 |
+|---|---|---|
+| 百兆 PHY 与绑带电阻 | 优先评估满足 §2 的 YT8512H。按器件表将 PHYAD 各位绑为 0，选 RMII 模式，预留上下拉电阻焊位 | 订货号、封装、修订、寄存器 2/3 实值、各绑带极性和阻值、复位释放时的采样窗口、LED 或其他复用负载的影响 |
+| PHY VDDIO、稳压及隔离 | 选支持 3.3 V IO 的型号，VDDIO 按器件手册单独供电并去耦。预留可选供电及隔离，避免未上电侧被驱动 | 模组各组实际电平、PM802 LDO4 码表、WLAN 共用关系、PHY 内核电源与 VDDIO 先后次序、双向 VIH/VIL 和 VOH/VOL 裕量 |
+| 晶体或有源时钟 | 若 PHY 支持，配 25 MHz 晶体和负载电容，由 PHY 向 75 输出 50 MHz。可预留外部 50 MHz 有源振荡器同时供两端，时钟源互斥装配 | 晶体负载、频差、起振时间、时钟模式绑带、`0x4001[5:4]` 含义、复位前后输出时机、占空比与抖动。禁止两路输出并驱 |
+| 119 复位缓冲 | 用支持断电隔离的同相缓冲或 1.8 V → PHY IO 域转换器。检查 OE 默认态，PHY 侧默认保持复位，隔离 PHY 侧上拉。避免单管反相或把 3.3 V 上拉带回模组 | PHY 内部上拉、最小低脉宽、释放门限、时钟稳定时间和上电反灌 |
+| 120 中断、121/122 管理线 | 接出 INT、MDIO、MDC 测试点。按器件 IO 类型为 INT、MDIO 分别预留可选上拉 | 中断电气类型和极性、管理线电压、MDIO 电阻及上升时间、MDC 频率、读状态是否清中断 |
+| 线侧器件 | 按最终 PHY 参考设计选磁性器件、RJ45、端接和 ESD 保护 | 变比、中心抽头、偏置、隔离耐压、浪涌和 EMC 指标。模组 RMII 手册不覆盖 PHY 到网线侧设计 |
+
+### 8.2 实板最小验收
+
+1. [推] 核实启动配置及持久化授权。关闭或状态不明时先只读确认 §1.3 的状态，不试调 #430。首次上电检查 119 无提前上拉，示波器同时记录供电、复位、75 时钟和 MDC 首次访问，分别量出模组侧和 PHY 侧电平。
+2. [推] 在明确启用的板上被动解码 MDIO，核 PHYAD=0、reg2/3、扩展配置、协商和 IRQ 171。验证冷启动、无网线启动、插拔、掉链恢复，并确认 62 没有与外部电路争用。
+3. [推] 在隔离 LAN 验证注册、静态地址、实际双向收发和异步 up/down。分别核对 4G/RNDIS 默认路由与 NAT，测 PHY 睡眠和系统 D2 的电流、时延及首包。软件分阶段验收见 [HAL 路线图](../hal/roadmap_and_gaps.md#rmii-和-phy)。
 
 ---
 
 ## 9. 未决项
 
-1. `emac_init_task`（`0x067E22E8`）的创建点/是否由 OSLO 启动链自动创建（任务名串存在；未找到直接调用/指针表）[未]。
-2. `[0xD401E804]` bit2 的 1.8 V/3.3 V 编码：仅由「手册默认 3.3 V + emac_init 传 1（清 bit2）」推断为 bit2=0→3.3 V [推]；无寄存器手册 [未]。
-3. MDIO 底层 `*(dev+16)`（MII base）来源未在 `emac_init` 赋值；实际 PHY 地址已证实为 0（非 31）[核]，但 base 初始化路径 [未]。
-4. `REF_CLK` 50 MHz 确切来源（外部 PHY/晶振）与 MDIO 上拉/PHYAD strap 电路需按所选 PHY 数据手册确认 [推]/[未]。
-5. `set_defult_network_card`/`node_list` 的完整控制流（IDA 未识别完整函数边界，关键常量已确认）[未]。
-6. YT8522H 是否在某个未导出/未扫描的 OSLO 路径被支持：p2/p3/p4 字符串与 `eth_phy_startup` 均无 0x4f51/8522/8531 证据 [核→否]；但其 Linux 驱动初始化细节未在 OSLO 中；外部 ID 依据 Linux mainline [外部]。
-7. `[0x6B51BD4]` 镜像初值 = 7 的语义（autosleep 状态标志）[未]。
-8. 允许自动休眠后至真正进入 D2 的时延、PHY 转发对 D2 驻留和蜂窝 DRX 的实际影响 [未]。
-9. 不同主机挂起策略下 USB remote wakeup、RNDIS 首包与复枚举行为 [未]。
-10. 9 个保留数据页的实际内容（NVM/校准？）需实机 dump；FS 文件 `name_max` 需实机测（`ql_fopen` 路径已确认只接受无分隔符的扁平名）[未]。
-11. `Quec_FlashEraseRecord` 的 `X`↔块号换算关系、描述表 `+0x08/+0x0C` 字段语义 [未]。
-12. `ql_fopen`（FDI 层，FAT 风格 dirent/attrib/cluster 元数据）与 FS_U littlefs 卷**是否同一卷**未证实：OSLO p0..p5 无 `littlefs` 字符串（app 段才有），`ql_fopen` 的落盘目标与 `*.nvm` 归属需实机确认 [未]。
+1. [未] §8 的具体器件和电气时序，启动配置缺失时的板型差异、任务就绪判定、重复注册及真实链路行为。
+2. [未] `set_defult_network_card` 在 profile 绑定失败时的行为、`node_list` 各字段语义及有线网与 4G/RNDIS 共存时的路由恢复。
+3. [未] 允许自动休眠后至真正进入 D2 的时延、PHY 转发对 D2 驻留和蜂窝 DRX 的实际影响。
+4. [未] 不同主机挂起策略下 USB remote wakeup、RNDIS 首包与复枚举行为。
+5. [未] 9 个保留数据页的实际内容、FS 文件 `name_max`、`Quec_FlashEraseRecord` 的 `X` 与块号换算关系、描述表 `+0x08/+0x0C` 字段语义。
+6. [未] `ql_fopen` 的 FDI 层与 FS_U littlefs 卷的对应关系及 `*.nvm` 实际归属，见 §7.2。
 
 ---
 
-## 10. 证据索引（均在 `tools/scratch/`，已 gitignore）
+## 10. 证据索引
+
+[核] RMII 指令地址按只读归档 `../ec200a_fw/oslo/oslo_p0.bin` 至 `oslo_p5.bin` 定位。两份样本只读 `tools/scratch/{real_ramdump_20261227,rust_ramdump_20261227}/com_DDR_RW.bin`，DDR 基址 `0x06000000`。下表的临时文件均在已忽略的 `tools/scratch/`，归档和仓库内表格另列路径。
 
 | 主题 | 汇总（草稿） | 脚本/原始输出 |
 |---|---|---|
@@ -584,7 +526,3 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
 | ABI 复核（FS/SPI-I2C release/PM/UART-GPIO） | `abi_verify_findings.md` | `abi_verify_*.py`、`abi_verify_*.out.txt`（导出表名哈希扫描、p3/p4 反编译反汇编、路径校验、FD 表/stat 布局、UART dcb/cb） |
 | 归档依据 | `../ec200a_fw/{REPORT.md,REPACK_FORENSICS.md,QL_SYMBOLS.md,modules_full.txt,docs/Quectel_EC200A系列_QuecOpen_硬件设计手册_V1.2-1.txt}` | 只读引用 |
 | 导出/符号表 | `docs/abi/oslo_exports.csv`、`docs/abi/ql_symbols.csv` | `yt8512h_*` 13 项、`low_power`/`flash_fs` 各接口 |
-
-> 本轮为静态只读调研；所有 **[核]** 结论来自反编译/字节/表项，**未上电验证**；硬件打样后需按 §8 做真机
-> 核对（PHY 探测日志 `[emac]...`、link 状态、`set_up/down` 反复开关、`autosleep` 省电、NAT 转发、FS_U 读写、
-> USB 拔插 DRX）。
