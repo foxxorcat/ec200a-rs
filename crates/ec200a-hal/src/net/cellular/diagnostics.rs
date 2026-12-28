@@ -13,6 +13,14 @@ fn prefix(bytes: &[u8]) -> &[u8] {
 pub struct OperatorName([u8; 74]);
 
 impl OperatorName {
+    /// Prefer the long name. The short name can also be empty or non-UTF8.
+    pub fn name(&self) -> &[u8] {
+        match self.long_name() {
+            [] => self.short_name(),
+            long => long,
+        }
+    }
+
     pub fn long_name(&self) -> &[u8] {
         prefix(&self.0[..33])
     }
@@ -41,6 +49,16 @@ pub struct NitzTime {
 impl NitzTime {
     pub fn text(&self) -> &[u8] {
         prefix(&self.text)
+    }
+
+    /// Distinguish an empty cache from an invalid UTF-8 or control-bearing
+    /// response. This checks text only, not the date, zone or freshness.
+    pub fn checked_text(&self) -> Result<Option<&str>, Error> {
+        match core::str::from_utf8(self.text()) {
+            Ok("") => Ok(None),
+            Ok(s) if !s.chars().any(char::is_control) => Ok(Some(s)),
+            _ => Err(Error::InvalidArg),
+        }
     }
 }
 

@@ -37,7 +37,7 @@ pub(super) async fn event_task(mut events: Events) {
         {
             super::state().online.store(status == 1, Ordering::Release);
         }
-        if matches!(event, Event::Sms { .. }) && WATCH.load(Ordering::Acquire) {
+        if event.sms_arrival().is_some() && WATCH.load(Ordering::Acquire) {
             print_event(event);
         }
     }
@@ -83,12 +83,7 @@ fn print_event(event: Event) {
                     .u(storage.into()),
                 Storage::Volte(name) => line
                     .s(" storage=")
-                    .s(match &name[..2] {
-                        b"ME" => "ME",
-                        b"SM" => "SM",
-                        b"MT" => "MT",
-                        _ => "?",
-                    })
+                    .s(storage.name().unwrap_or("?"))
                     .s(" raw=0x")
                     .hex(u32::from_be_bytes(name)),
             }
@@ -151,11 +146,7 @@ fn sms_info() -> Line {
             for (name, store) in [(" rd=", u.read), (" wr=", u.write), (" rx=", u.receive)] {
                 line = line
                     .s(name)
-                    .s(match store.storage {
-                        1 => "ME",
-                        3 => "SM",
-                        _ => "?",
-                    })
+                    .s(store.name().unwrap_or("?"))
                     .s(" ")
                     .u(store.used)
                     .s("/")
@@ -222,11 +213,7 @@ pub(super) fn sms_job(args: &[u8], out: &mut [u8; RESULT_MAX]) -> usize {
         }
     }
     if let Some((number, text)) = args.strip_prefix("SEND ").and_then(|s| s.split_once(' ')) {
-        let encoding = if text.is_ascii() && !text.as_bytes().contains(&96) {
-            Encoding::Gsm7
-        } else {
-            Encoding::Ucs2
-        };
+        let encoding = Encoding::for_text(text);
         let line = Line::new().s("SMS SEND ").s(match encoding {
             Encoding::Gsm7 => "GSM-7",
             Encoding::Ucs2 => "UCS2",

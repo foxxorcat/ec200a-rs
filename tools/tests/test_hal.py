@@ -85,7 +85,15 @@ def control_contracts():
         cmd = arm_compiler(*features)
         checks = [('sys::' + name, None if 'power-control' in features else 'E0425')
                   for name in ('reboot', 'power_down')]
+        if features in [(), ('net',)]:
+            checks.extend(('net::' + name, None if features else 'E0433')
+                          for name in ('sms::read', 'sms::send_text', 'events::Event::sms_arrival',
+                                       'cellular::Modem::identifiers', 'cellular::Modem::nitz_time',
+                                       'usbnet::UsbNet::snapshot'))
         if any(name in features for name in ('cellular-control', 'net', 'eth')):
+            checks.extend(('net::usbnet::UsbNet::' + name,
+                           None if 'cellular-control' in features else 'E0599')
+                          for name in ('set_worktype', 'open', 'close'))
             checks.extend(('net::eth::' + name, None if 'eth' in features else 'E0433')
                           for name in ('snapshot', 'EthNetif::take'))
             checks.extend(('net::cellular::Modem::' + name,
@@ -110,6 +118,11 @@ def contracts():
     subprocess.run(cmd, check=True, cwd=ROOT)
     for case, expected in [('drop_async_listener', 'E0505'), ('drop_sync_listener', 'E0505'),
                            ('release_port3', 'E0505'), ('reuse_uart_rx', 'E0499'),
+                           ('reuse_rts', 'E0499'), ('reuse_cts', 'E0499'),
+                           ('wrong_cts', 'E0308'), ('pinless_flow', 'E0599'),
+                           ('reuse_pcm_spi', 'E0499'), ('reuse_spi_pcm', 'E0499'),
+                           ('debug_id', 'E0277'), ('display_id', 'E0277'),
+                           ('debug_ids', 'E0277'), ('display_ids', 'E0277'),
                            ('oversized_nv', 'E0277'), ('reuse_fs', 'E0499'), ('reuse_pin', 'E0499'),
                            ('reuse_pwm', 'E0499'), ('wrong_pwm_pin', 'E0308'),
                            ('raw_adc', 'E0308'), ('rtc_alarm', 'E0599'), ('reuse_feeder', 'E0382'),
@@ -120,8 +133,10 @@ def contracts():
                               cwd=ROOT, stderr=subprocess.PIPE)
         codes = [d['code']['code'] for d in map(json.loads, proc.stderr.splitlines())
                  if d.get('code') and d['level'] == 'error']
-        if proc.returncode == 0 or codes != [expected]:
-            raise RuntimeError(f'{case} expected {expected}, got {proc.stderr!r}')
+        # Competing SPI1 and PCM reservations must collide on *all four* pads.
+        expected_codes = [expected] * (4 if case in ('reuse_pcm_spi', 'reuse_spi_pcm') else 1)
+        if proc.returncode == 0 or codes != expected_codes:
+            raise RuntimeError(f'{case} expected {expected_codes}, got {proc.stderr!r}')
         print(f'PASS: {case} rejected ({expected})', flush=True)
 
 

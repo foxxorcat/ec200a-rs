@@ -12,6 +12,18 @@ pub enum Encoding {
     Ucs2 = 1,
 }
 
+impl Encoding {
+    /// Choose the firmware's printable ASCII subset or UCS2. `send_text`
+    /// still validates controls, scalar range and single-segment limits.
+    pub fn for_text(text: &str) -> Self {
+        if text.is_ascii() && !text.as_bytes().contains(&96) {
+            Self::Gsm7
+        } else {
+            Self::Ucs2
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Store {
     /// OSLO returns 1 for ME, 3 for SM. Do not equate capacity with the last index.
@@ -19,6 +31,18 @@ pub struct Store {
     pub used: u32,
     pub capacity: u32,
 }
+impl Store {
+    /// The two CPMS values verified on BETA0905. Preserve unknown codes in
+    /// `storage`. An MT arrival notification does not imply CPMS supports MT.
+    pub fn name(self) -> Option<&'static str> {
+        match self.storage {
+            1 => Some("ME"),
+            3 => Some("SM"),
+            _ => None,
+        }
+    }
+}
+
 impl From<[u32; 3]> for Store {
     fn from(v: [u32; 3]) -> Self {
         Self {

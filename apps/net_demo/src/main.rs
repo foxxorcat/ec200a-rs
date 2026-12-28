@@ -341,7 +341,7 @@ fn run_sync(host: &[u8], out: &mut [u8]) -> Result<(usize, Ipv4Addr, u32), Error
             break;
         }
         total += n;
-        if out[..total].iter().any(|&b| b == b'\n') {
+        if out[..total].contains(&b'\n') {
             break;
         }
     }
@@ -386,13 +386,14 @@ async fn listen_async() -> Result<(), Error> {
 /// Only an explicit USB INFO command reveals these identifiers. CSQ may wait
 /// on OSLO's internal AT channel, so collect every field on the worker.
 fn run_info(modem: &Modem) -> Line {
+    let ids = modem.identifiers();
     let line = Line::new()
         .s("INFO IMEI=")
-        .identifier(modem.imei())
+        .identifier(ids.imei)
         .s(" ICCID=")
-        .identifier(modem.iccid())
+        .identifier(ids.iccid)
         .s(" IMSI=")
-        .identifier(modem.imsi())
+        .identifier(ids.imsi)
         .s(" CSQ=");
     let line = match modem.csq() {
         Ok(csq) => line.reading(csq.map(i32::from)),
@@ -412,6 +413,11 @@ fn run_info(modem: &Modem) -> Line {
 
 /// Persistent background ThreadX thread: executes blocking jobs posted in the
 /// single job slot by the async shell.
+///
+/// # Safety
+/// Start exactly one consumer after publishing the network state and
+/// initializing the networking and time drivers. It owns the job slot
+/// while busy and must run in a blocking ThreadX task with IRQ enabled.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
     let Some(p) = Peripherals::take() else {
@@ -850,7 +856,7 @@ async fn cmd_async(st: &'static NetState, arg: &[u8]) {
                 break;
             }
             total += n;
-            if resp[..total].iter().any(|&b| b == b'\n') {
+            if resp[..total].contains(&b'\n') {
                 break;
             }
         }
@@ -1131,6 +1137,9 @@ fn fatal(code: i32) -> ! {
     }
 }
 
+/// # Safety
+/// The runtime must call this once on the APP thread after OSLO hand-off,
+/// with interrupts enabled and exclusive access to Port3 initialization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_main(_arg: usize) {
     unsafe {

@@ -21,12 +21,7 @@ pub(super) fn cell(modem: &Modem) -> Line {
     let line = Line::new().s("CELL");
     let line = match modem.operator_name() {
         Ok(op) => {
-            let name = if op.long_name().is_empty() {
-                op.short_name()
-            } else {
-                op.long_name()
-            };
-            let line = text(line.s(" op="), name);
+            let line = text(line.s(" op="), op.name());
             let line = text(line.s(" MCC="), op.mcc());
             text(line.s(" MNC="), op.mnc())
         }
@@ -77,7 +72,13 @@ fn two(line: Line, v: u8) -> Line {
 pub(super) fn nitz(modem: &Modem, rtc: &mut Rtc<'_>) -> Line {
     let line = Line::new().s("NITZ");
     let line = match modem.nitz_time() {
-        Ok(t) => text(line.s(" network="), t.text())
+        Ok(t) => line
+            .s(" network=")
+            .s(match t.checked_text() {
+                Ok(Some(s)) => s,
+                Ok(None) => "n/a",
+                Err(_) => "<non-text>",
+            })
             .s(" raw=")
             .u(t.raw_time)
             .s(" leap=")
@@ -120,8 +121,9 @@ pub(super) fn usbnet(args: &[u8]) -> Line {
     let line = Line::new().s("USBNET");
     let (result, message) = match args {
         b"" => {
-            let line = reading(line.s(" worktype="), usb.get_worktype());
-            return reading(line.s(" status="), usb.get_status().map(u8::from))
+            let state = usb.snapshot();
+            let line = reading(line.s(" worktype="), state.worktype);
+            return reading(line.s(" status="), state.status.map(u8::from))
                 .s(" (CID/PDP binding, independent of USB link)");
         }
         b"MODE 1" => (

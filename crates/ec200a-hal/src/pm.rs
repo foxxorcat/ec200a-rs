@@ -58,7 +58,7 @@ impl SleepLockGuard {
             return Ok(());
         }
         let _policy = POLICY.lock()?;
-        let node = core::mem::replace(&mut self.node, null_mut());
+        let node = core::mem::take(&mut self.node);
         let clear = unsafe { ffi::ql_sleep_flags_set(node, 0, 2) };
         let delete = unsafe { ffi::ql_sleep_flags_group_delete(node) };
         Error::check(clear).and(Error::check(delete))

@@ -15,8 +15,8 @@ bench = false
 [dependencies]
 ec200a-sys = { path = "../../crates/ec200a-sys" }
 ec200a-rt = { path = "../../crates/ec200a-rt", features = ["embassy"] }
-# hal: `net` = cellular + lwIP sockets; `embassy` = async_io (embedded-io-async/embassy-time).
-ec200a-hal = { path = "../../crates/ec200a-hal", features = ["net", "embassy", "tls", "periph"] }
+# Explicit USBNET MODE / OPEN / CLOSE commands require cellular-control.
+ec200a-hal = { path = "../../crates/ec200a-hal", features = ["cellular-control", "embassy", "tls", "periph"] }
 # async runtime (main thread only): raw executor + Timer/Instant.
 # NOTE: no `embedded-alloc` / no `#[global_allocator]` — net_demo is zero-alloc.
 embassy-executor = "0.10"

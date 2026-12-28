@@ -2,6 +2,10 @@
 //!
 //! UART0 (debug console) is intentionally not represented.  UART2 is the AT
 //! channel and must only be used by an application that owns that channel.
+//! Use [`Uart::new_with_rts_cts`] for hardware flow control. BETA0905
+//! switches the two additional pads only on the first successful open.
+//! Closing does not guarantee restoration of their previous pin functions.
+//! See `docs/abi/audio_pcm_abi.md` for the hardware verification limits.
 //! Writes report bytes queued to OSLO. No HAL buffer remains for `flush`.
 //! OSLO exposes no reliable wire-drained event (docs/abi/usb_port3.md section 2.1).
 //! UART3 is the USB CDC REPL and lives in `port3`.
@@ -27,7 +31,7 @@ use crate::os::Task;
 #[cfg(feature = "embassy")]
 use crate::periph::Async;
 use crate::periph::{Blocking, Error};
-use crate::peripherals::{Peri, UartToken};
+use crate::peripherals::{Gpio8, Gpio14, Gpio18, Gpio19, Peri, Uart2, UartToken};
 #[cfg(feature = "embassy")]
 use crate::waker::WakerSlot;
 
@@ -80,7 +84,9 @@ fn open_port<T: UartToken>(baud: u32, flow: bool) -> Result<u32, Error> {
         return Err(Error(-16));
     }
     let rc = unsafe { ffi::ql_uart_open(port, baud, flow as u32) };
-    if rc != 0 && rc != -2 {
+    // Already-open (-2) skips RTS/CTS muxing. DCB alone cannot fix it.
+    // Do not reconfigure or close another user's port in that case.
+    if rc != 0 && (flow || rc != -2) {
         return Err(Error(rc));
     }
     let dcb = [
@@ -188,15 +194,19 @@ impl<'d> Uart<'d, Blocking> {
         })
     }
 
-    pub fn new_with_flow<T: UartToken>(
-        token: Peri<'d, T>,
-        tx: Peri<'d, T::Tx>,
-        rx: Peri<'d, T::Rx>,
+    /// UART2 only, with TX 67, RX 68, RTS 65 (input), CTS 64 (output).
+    /// Requires exclusive AT-channel handover and a fresh OSLO open. An
+    /// already open port returns `Error(-2)` without DCB changes or close.
+    /// Ownership lasts until the UART or both split halves are dropped.
+    pub fn new_with_rts_cts(
+        _token: Peri<'d, Uart2>,
+        _tx: Peri<'d, Gpio14>,
+        _rx: Peri<'d, Gpio8>,
+        _rts: Peri<'d, Gpio18>,
+        _cts: Peri<'d, Gpio19>,
         baud: u32,
-        flow: bool,
     ) -> Result<Self, Error> {
-        let port = open_port::<T>(baud, flow)?;
-        let _ = (token, tx, rx);
+        let port = open_port::<Uart2>(baud, true)?;
         Ok(Self {
             port,
             _mode: PhantomData,
@@ -213,7 +223,24 @@ impl<'d> Uart<'d, Async> {
         _rx: Peri<'d, T::Rx>,
         baud: u32,
     ) -> Result<Self, Error> {
-        let port = open_port::<T>(baud, false)?;
+        Self::open_async::<T>(baud, false)
+    }
+
+    /// Async counterpart to [`Uart::new_with_rts_cts`], with the same pin
+    /// order, exclusive handover and first-open requirement.
+    pub fn new_async_with_rts_cts(
+        _token: Peri<'d, Uart2>,
+        _tx: Peri<'d, Gpio14>,
+        _rx: Peri<'d, Gpio8>,
+        _rts: Peri<'d, Gpio18>,
+        _cts: Peri<'d, Gpio19>,
+        baud: u32,
+    ) -> Result<Self, Error> {
+        Self::open_async::<Uart2>(baud, true)
+    }
+
+    fn open_async<T: UartToken>(baud: u32, flow: bool) -> Result<Self, Error> {
+        let port = open_port::<T>(baud, flow)?;
         let cb = match T::PORT {
             1 => uart1_rx_cb as *const (),
             2 => uart2_rx_cb as *const (),

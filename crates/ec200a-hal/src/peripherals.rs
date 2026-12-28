@@ -173,6 +173,30 @@ impl SpiToken for Spi1 {
     type Cs = Gpio2; // 26
 }
 
+/// Reserve the four PCM pads against SPI1 or simultaneous GPIO use. This
+/// is a board-level ownership guard only. It never configures the mux,
+/// starts audio, or guarantees that OSLO has released a previous function.
+/// Dropping the guard ends a reborrow. Flush SPI before changing functions.
+#[must_use = "keep the PCM reservation alive while the board uses these pads"]
+pub struct PcmPins<'d>(PhantomData<&'d mut ()>);
+
+impl<'d> PcmPins<'d> {
+    /// Module pin order 24 (DIN), 25 (DOUT), 26 (SYNC), 27 (CLK).
+    pub fn reserve(
+        _din: Peri<'d, Gpio3>,
+        _dout: Peri<'d, Gpio4>,
+        _sync: Peri<'d, Gpio2>,
+        _clk: Peri<'d, Gpio1>,
+    ) -> Self {
+        Self(PhantomData)
+    }
+}
+
+// Keep the borrows live to the end of scope even for an unused guard.
+impl Drop for PcmPins<'_> {
+    fn drop(&mut self) {}
+}
+
 /// I2C0 token.  SCL (module pin 41) is dedicated and has no GPIO token;
 /// SDA (module pin 42) is consumed as Gpio35.
 #[derive(Copy, Clone, Default, Debug)]

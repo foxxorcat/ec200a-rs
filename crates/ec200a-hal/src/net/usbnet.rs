@@ -1,6 +1,8 @@
 //! BETA0905 USB network control via the internal AT channel. All operations
 //! can block. Use a worker with IRQ enabled and no other locks. Constructing
 //! the handle does not open a connection, configure a mode, or access NV.
+//! Read-only queries require `net`. Only `cellular-control` exposes changes
+//! to persistent USB mode or CID sharing and auto-dial settings.
 //! See docs/abi/qpy_onchip_abi.md for the recovery prerequisites.
 use super::{Error, at_transaction};
 use core::{ffi::CStr, ptr};
@@ -14,18 +16,37 @@ pub enum WorkType {
     Rndis = 3,
 }
 
+/// Independent results of two consecutive queries. One AT error does not
+/// suppress the other reading. The pair is not an atomic link-state sample.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Snapshot {
+    pub worktype: Result<u8, Error>,
+    pub status: Result<bool, Error>,
+}
+
 /// A passive handle. Commands on separate handles share one transaction gate.
 pub struct UsbNet;
 
 impl UsbNet {
+    /// Query the running mode and CID binding. These reads never change
+    /// auto-dial or boot settings. Neither result proves USB connectivity.
+    #[inline(always)]
+    pub fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            worktype: self.get_worktype(),
+            status: self.get_status(),
+        }
+    }
+
     /// Running mode, not necessarily the boot setting when usbauto is active.
     /// Preserve other reported digits (e.g. 2) without making them writable.
     pub fn get_worktype(&self) -> Result<u8, Error> {
         query(c"AT+QCFG=\"usbnet\"\r\n", 1)
     }
 
-    /// Persist the requested mode. No reset here. Verify an independent
+    /// **NV write.** Persist the requested mode. No reset here. Verify an independent
     /// recovery channel and save the original boot setting before changing it.
+    #[cfg(feature = "cellular-control")]
     pub fn set_worktype(&mut self, mode: WorkType) -> Result<(), Error> {
         set(match mode {
             WorkType::Ecm => c"AT+QCFG=\"usbnet\",1\r\n",
@@ -34,11 +55,13 @@ impl UsbNet {
     }
 
     /// Request sharing CID 1. Can overwrite saved auto-dial settings.
+    #[cfg(feature = "cellular-control")]
     pub fn open(&mut self) -> Result<(), Error> {
         set(c"AT+QNETDEVCTL=1,1,1\r\n")
     }
 
     /// Stop sharing CID 1. This can also clear saved auto-dial settings.
+    #[cfg(feature = "cellular-control")]
     pub fn close(&mut self) -> Result<(), Error> {
         set(c"AT+QNETDEVCTL=0,1,1\r\n")
     }
@@ -65,6 +88,7 @@ fn send(cmd: &CStr, reply: Option<&mut [u8; 64]>) -> Result<(), Error> {
     if rc == 0 { Ok(()) } else { Err(Error::Os(rc)) }
 }
 
+#[cfg(feature = "cellular-control")]
 fn set(cmd: &CStr) -> Result<(), Error> {
     at_transaction(|| send(cmd, None))
 }

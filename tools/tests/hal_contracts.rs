@@ -310,3 +310,107 @@ pub fn ethernet_contract(
     eth.set_default(current.address.ip)?;
     eth.set_up(false)
 }
+
+pub fn flow_control(mut p: Peripherals) -> Result<(), ec200a_hal::periph::Error> {
+    #[cfg(pinless_flow)]
+    let _ = Uart::new_with_flow(
+        p.uart2.reborrow(),
+        p.gpio14.reborrow(),
+        p.gpio8.reborrow(),
+        115200,
+        true,
+    );
+    #[cfg(wrong_cts)]
+    let cts = p.gpio2.reborrow();
+    #[cfg(not(wrong_cts))]
+    let cts = p.gpio19.reborrow();
+    let uart = Uart::new_with_rts_cts(
+        p.uart2.reborrow(),
+        p.gpio14.reborrow(),
+        p.gpio8.reborrow(),
+        p.gpio18.reborrow(),
+        cts,
+        115200,
+    )?;
+    let (tx, rx) = uart.split();
+    drop(tx);
+    #[cfg(reuse_rts)]
+    drop(Input::new(p.gpio18.reborrow()));
+    drop(rx);
+    let uart = Uart::new_async_with_rts_cts(
+        p.uart2.reborrow(),
+        p.gpio14.reborrow(),
+        p.gpio8.reborrow(),
+        p.gpio18.reborrow(),
+        p.gpio19.reborrow(),
+        115200,
+    )?;
+    let (tx, rx) = uart.split();
+    drop(rx);
+    #[cfg(reuse_cts)]
+    drop(Output::new(p.gpio19.reborrow()));
+    drop(tx);
+    Ok(())
+}
+
+pub fn shared_pcm_pads(mut p: Peripherals) -> Result<(), ec200a_hal::periph::Error> {
+    use ec200a_hal::peripherals::PcmPins;
+    let pcm = PcmPins::reserve(
+        p.gpio3.reborrow(),
+        p.gpio4.reborrow(),
+        p.gpio2.reborrow(),
+        p.gpio1.reborrow(),
+    );
+    #[cfg(not(reuse_pcm_spi))]
+    drop(pcm);
+    let spi = Spi::new_blocking(
+        p.spi1.reborrow(),
+        p.gpio1.reborrow(),
+        p.gpio4.reborrow(),
+        p.gpio3.reborrow(),
+        p.gpio2.reborrow(),
+        0,
+        0,
+    )?;
+    #[cfg(reuse_spi_pcm)]
+    let _pcm = PcmPins::reserve(
+        p.gpio3.reborrow(),
+        p.gpio4.reborrow(),
+        p.gpio2.reborrow(),
+        p.gpio1.reborrow(),
+    );
+    let _ = spi.port();
+    Ok(())
+}
+
+pub fn modem_services(
+    modem: &ec200a_hal::net::cellular::Modem,
+    event: ec200a_hal::net::events::Event,
+) -> Result<(), ec200a_hal::net::Error> {
+    use ec200a_hal::net::{cellular::Identifier, sms, usbnet::UsbNet};
+    let ids = modem.identifiers();
+    #[cfg(debug_ids)]
+    let _ = &ids as &dyn core::fmt::Debug;
+    #[cfg(display_ids)]
+    let _ = &ids as &dyn core::fmt::Display;
+    let id: Identifier = ids.imei?;
+    #[cfg(debug_id)]
+    let _ = &id as &dyn core::fmt::Debug;
+    #[cfg(display_id)]
+    let _ = &id as &dyn core::fmt::Display;
+    let _: &[u8] = id.as_bytes();
+    let _ = (ids.iccid, ids.imsi);
+    let _: Option<&str> = modem.nitz_time()?.checked_text()?;
+    let _: &[u8] = modem.operator_name()?.name();
+    let usb = UsbNet.snapshot();
+    let _: (u8, bool) = (usb.worktype?, usb.status?);
+    if let Some(arrival) = event.sms_arrival() {
+        let _: Option<&str> = arrival.storage.name();
+        let _: Option<u16> = arrival.me_index();
+    }
+    let _: Option<&str> = sms::usage()?.read.name();
+    let _: fn(u16) -> Result<sms::Pdu, _> = sms::read;
+    let _: fn(&str, &str, sms::Encoding) -> Result<(), _> = sms::send_text;
+    let _ = sms::Encoding::for_text("test");
+    Ok(())
+}

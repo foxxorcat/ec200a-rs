@@ -2,6 +2,9 @@
 //! are simulated. The async bus actually crosses the production worker slot.
 #![allow(dead_code)]
 extern crate self as ec200a_sys;
+extern crate self as embassy_sync;
+mod modem_host;
+use modem_host::blocking_mutex;
 extern crate self as embassy_time;
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
@@ -463,6 +466,9 @@ mod net {
     pub mod cellular;
     mod datagram;
     pub mod error;
+    pub mod events;
+    pub mod sms;
+    pub mod usbnet;
     use error::Error;
     mod lwip {
         pub fn guard() -> Result<(), super::Error> {
@@ -557,6 +563,7 @@ fn apn_without_terminator_never_touches_short_or_failed_destinations() {
 }
 
 mod ffi {
+    pub use crate::modem_host::mocks::*;
     pub use crate::nv_host::quectel::*;
     pub use crate::udp_mock::{lwip_ioctl, lwip_recvfrom, lwip_sendto};
     pub static APN_LEN: AtomicU32 = AtomicU32::new(0);
@@ -634,13 +641,8 @@ mod ffi {
     }
     // Unused cellular ABI, discarded by the host linker.
     unsafe extern "C" {
-        pub fn ql_dev_get_imei(out: *mut u8, len: u32) -> i32;
-        pub fn ql_sim_get_iccid(out: *mut u8, len: u32) -> i32;
-        pub fn ql_sim_get_imsi(out: *mut u8, len: u32) -> i32;
         pub fn ql_nw_get_csq(out: *mut u32) -> i32;
         pub fn ql_nw_get_signal_strength(out: *mut i32) -> i32;
-        pub fn ql_nw_get_operator_name(out: *mut [u8; 74]) -> i32;
-        pub fn ql_nw_get_nitz_time_info(out: *mut [u32; 10]) -> i32;
         pub fn ql_sim_get_card_status(out: *mut i32) -> i32;
         pub fn ql_nw_get_reg_status(out: *mut u8) -> i32;
         pub fn ql_nw_wait_register(t: u32, d: u32) -> i32;
@@ -883,14 +885,28 @@ mod ffi {
         unsafe { tx.copy_to_nonoverlapping(rx, n as usize) };
         0
     }
-    pub unsafe fn ql_uart_open(_: u32, _: u32, _: u32) -> i32 {
+    pub static FLOW_OPEN: AtomicI32 = AtomicI32::new(0);
+    pub static FLOW_DCB: AtomicU32 = AtomicU32::new(0);
+    pub unsafe fn ql_uart_open(port: u32, baud: u32, flow: u32) -> i32 {
+        if port == 2 {
+            assert_eq!((baud, flow), (115200, 1));
+            return FLOW_OPEN.load(SeqCst);
+        }
+        assert_eq!(flow, 0);
         0
     }
     pub unsafe fn ql_uart_close(_: u32) -> i32 {
         CLOSE.fetch_add(1, SeqCst);
         0
     }
-    pub unsafe fn ql_uart_set_dcbconfig(_: u32, _: *const u8) -> i32 {
+    pub unsafe fn ql_uart_set_dcbconfig(port: u32, buf: *const u8) -> i32 {
+        if port == 2 {
+            assert_eq!(
+                unsafe { *buf.cast::<[u8; 8]>() },
+                [0, 194, 1, 0, 3, 0, 0, 1]
+            );
+            FLOW_DCB.fetch_add(1, SeqCst);
+        }
         0
     }
     pub unsafe fn ql_uart_register_cb(_: u32, _: *const ()) -> i32 {
@@ -1289,6 +1305,68 @@ fn uart_split_last_half_closes_once() {
     );
     drop(rx);
     assert_eq!(ffi::CLOSE.load(SeqCst), 1);
+}
+
+#[test]
+fn uart2_flow_requires_first_open_and_both_halves_hold_the_pins() {
+    use peripherals::*;
+    assert_eq!((Gpio18.physical_pin(), Gpio19.physical_pin()), (65, 64));
+    let blocking = || {
+        uart::Uart::new_with_rts_cts(
+            Peri::new(Uart2),
+            Peri::new(Gpio14),
+            Peri::new(Gpio8),
+            Peri::new(Gpio18),
+            Peri::new(Gpio19),
+            115200,
+        )
+    };
+    ffi::CLOSE.store(0, SeqCst);
+    ffi::FLOW_OPEN.store(-2, SeqCst);
+    assert!(matches!(blocking(), Err(Error(-2))));
+    assert_eq!(ffi::FLOW_DCB.load(SeqCst), 0);
+    assert_eq!(ffi::CLOSE.load(SeqCst), 0);
+    ffi::FLOW_OPEN.store(0, SeqCst);
+    let (tx, rx) = blocking().unwrap().split();
+    drop(tx);
+    assert!(matches!(blocking(), Err(Error(-16))));
+    assert_eq!(ffi::CLOSE.load(SeqCst), 0);
+    drop(rx);
+    ffi::CALLBACKS.store(0, SeqCst);
+    let uart = uart::Uart::new_async_with_rts_cts(
+        Peri::new(Uart2),
+        Peri::new(Gpio14),
+        Peri::new(Gpio8),
+        Peri::new(Gpio18),
+        Peri::new(Gpio19),
+        115200,
+    )
+    .unwrap();
+    assert_eq!(uart.port(), 2);
+    assert_eq!(ffi::CALLBACKS.load(SeqCst), 1);
+    assert_eq!(ffi::FLOW_DCB.load(SeqCst), 2);
+    drop(uart);
+    assert_eq!(ffi::CLOSE.load(SeqCst), 2);
+}
+
+#[test]
+fn pcm_reserves_spi1_pads_without_initializing_audio() {
+    use peripherals::*;
+    let pads = [
+        Gpio3.physical_pin(),
+        Gpio4.physical_pin(),
+        Gpio2.physical_pin(),
+        Gpio1.physical_pin(),
+    ];
+    assert_eq!(pads, [24, 25, 26, 27]);
+    assert_eq!(Spi1::PORT, 2);
+    let pcm = PcmPins::reserve(
+        Peri::new(Gpio3),
+        Peri::new(Gpio4),
+        Peri::new(Gpio2),
+        Peri::new(Gpio1),
+    );
+    assert_eq!(size_of_val(&pcm), 0);
 }
 
 #[test]

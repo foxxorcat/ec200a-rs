@@ -51,6 +51,18 @@ pub struct Identifier {
     len: u8,
 }
 
+/// Three independent reads of the active modem and SIM. Each result can fail
+/// separately, for example when the IMEI is available before SIM insertion.
+/// No `Debug` or `Display` implementation. Only expose individual identifiers
+/// to a trusted caller with an explicit reason to read them.
+pub struct Identifiers {
+    pub imei: Result<Identifier, Error>,
+    pub iccid: Result<Identifier, Error>,
+    pub imsi: Result<Identifier, Error>,
+}
+
+const _: () = assert!(size_of::<Identifiers>() <= 120);
+
 enum IdKind {
     Imei,
     Iccid,
@@ -311,6 +323,18 @@ impl Modem {
     #[inline]
     pub fn sim_id(&self) -> u8 {
         self.sim_id
+    }
+
+    /// Read IMEI, ICCID and IMSI in order without deriving SIM readiness from
+    /// any single result. The reads do not lock the SIM against removal.
+    /// Use the individual getters if only one field is needed.
+    #[inline]
+    pub fn identifiers(&self) -> Identifiers {
+        Identifiers {
+            imei: self.imei(),
+            iccid: self.iccid(),
+            imsi: self.imsi(),
+        }
     }
 
     /// Read the modem IMEI on demand. Do not include it in routine logs.

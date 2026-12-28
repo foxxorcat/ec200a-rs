@@ -43,6 +43,63 @@ pub enum Event {
     },
 }
 
+impl Storage {
+    /// Arrival storage label. This does not select or change CPMS.
+    pub fn name(self) -> Option<&'static str> {
+        match self {
+            Self::Ordinary { storage: 1, .. } | Self::Volte([b'M', b'E', ..]) => Some("ME"),
+            Self::Ordinary { storage: 2, .. } | Self::Volte([b'M', b'T', ..]) => Some("MT"),
+            Self::Ordinary { storage: 3, .. } | Self::Volte([b'S', b'M', ..]) => Some("SM"),
+            _ => None,
+        }
+    }
+}
+
+/// Owned callback metadata. The index is copied verbatim, including the
+/// distinct 0x1003 and 0x1005 conventions. No message is fetched or deleted.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SmsArrival {
+    pub event: u32,
+    pub storage: Storage,
+    pub index: u16,
+}
+
+impl SmsArrival {
+    /// Candidate zero-based index only for the ordinary ME notification
+    /// observed on BETA0905. Check that the CPMS read store is still ME
+    /// before an explicit read. Never use an arrival to authorize a deletion.
+    pub fn me_index(self) -> Option<u16> {
+        match (self.event, self.storage) {
+            (
+                0x1003,
+                Storage::Ordinary {
+                    kind: 0,
+                    storage: 1,
+                },
+            ) if self.index != u16::MAX => Some(self.index),
+            _ => None,
+        }
+    }
+}
+
+impl Event {
+    /// Extract both ordinary and VoLTE arrivals without issuing a modem call.
+    pub fn sms_arrival(self) -> Option<SmsArrival> {
+        match self {
+            Self::Sms {
+                event,
+                storage,
+                index,
+            } => Some(SmsArrival {
+                event,
+                storage,
+                index,
+            }),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Counts {
     pub pdp: u32,

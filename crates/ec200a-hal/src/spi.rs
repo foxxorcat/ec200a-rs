@@ -4,6 +4,9 @@
 //! port 2 (CS 26, CLK 27, MOSI 25, MISO 24).  Construction consumes the
 //! peripheral and all four pin tokens.  There is no OSLO `ql_spi_release`:
 //! dropping a driver is only a software ownership release.
+//! SPI1 shares pads with PCM CLK, DOUT, DIN and SYNC. Reserve all four
+//! with [`crate::peripherals::PcmPins`] on a board wired for PCM. Never
+//! drive them as SPI while an external codec or OSLO is using those pins.
 //!
 //! `SpiBus<u8>` exposes a dedicated bus. OSLO owns the hardware CS pin.
 //! Completed transfers need no drain. After cancelling an async transfer,
