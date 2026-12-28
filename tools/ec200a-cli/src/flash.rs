@@ -46,7 +46,7 @@ fn stage_engine(blf: &Path, stage: &Path, engine: &Path, bundled: bool) -> Resul
 pub struct Options {
     #[command(flatten)]
     source: crate::project::Source,
-    /// Run tools/build.ps1 before checking the package.
+    /// Build and verify the image offline before checking the package.
     #[arg(long)]
     build: bool,
     /// Validate and stage only. No USB enumeration, serial I/O or engine launch.
@@ -108,7 +108,7 @@ pub fn run(a: Options) -> Result<()> {
     } else if let Some(path) = env::var_os("EC200A_SWDCONSOLE") {
         std::path::absolute(path)?
     } else {
-        PathBuf::from(r"E:\串口调试工具\QPYcom_V4.2.0\exes\blf_tools\SWDConsole.exe")
+        bail!("missing SWDConsole.exe: run ec200a-cli init or specify --swd-console")
     };
     ensure!(
         engine

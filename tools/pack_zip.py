@@ -5,7 +5,7 @@
 from the BETA0002 (BETA0905) vendor package, laid out like BETA0001's ZIP.
 
 Policy: borrow the LAYOUT, never the IMAGES.
-  * layout template (`--layout-ref`, default vendor/QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip):
+  * BETA0001 layout facts (optionally verify a local ZIP via `--layout-ref`):
     single-layer shape `<X>/` + `<X>/changelog.md` + `<X>/<X>/` + `<X>/Quectel_Disclaimer_*.pdf`
     and the per-file compression rules (app.bin stored; *_fbf.bin deflate;
     FALCON_LWG / rf_lzma stored; rest deflate).  No image byte is taken from it.
@@ -34,12 +34,12 @@ import struct
 import sys
 import zipfile
 
+import vendor_inputs
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 VENDOR = os.path.join(ROOT, 'vendor')
 
-# layout/compression template ONLY (release BETA0001, FBF BETA0606)
-LAYOUT_REF_DEFAULT = os.path.join(VENDOR, 'QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip')
 # content source (release BETA0002, FBF BETA0905) -- 100% of image bytes
 SRC_DEFAULT = os.path.join(VENDOR, 'QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip')
 
@@ -180,19 +180,14 @@ def find_file(entries, basename):
     return hits[0]
 
 
-def check_beta0002_identity(entries, layout_ref):
+def check_beta0002_identity(entries):
     """Hard assertions: the content source MUST be BETA0002 / BETA0905 (never BETA0001/BETA0606)."""
     fbf_inf, fbf = find_file(entries, BETA0905_FBF_NAME)
     if fbf_inf.file_size != BETA0905_FBF_SIZE or len(fbf) != BETA0905_FBF_SIZE:
         raise SystemExit('ERROR: FBF is not BETA0905: %r size=%d (want %d). BETA0606=%d is FORBIDDEN.'
                          % (fbf_inf.filename, len(fbf), BETA0905_FBF_SIZE, BETA0606_FBF_SIZE))
-    # compare against the layout reference (BETA0001) FBF: must differ
-    zr = zipfile.ZipFile(layout_ref)
-    ref_fbfs = [i for i in zr.infolist() if (not i.is_dir()) and base_name(i.filename).endswith('_fbf.bin')]
-    if len(ref_fbfs) == 1:
-        rfbf = zr.read(ref_fbfs[0])
-        if len(rfbf) == BETA0606_FBF_SIZE and sha256(fbf) == sha256(rfbf):
-            raise SystemExit('ERROR: content source FBF == BETA0606 FBF (FORBIDDEN)')
+    if sha256(fbf) == vendor_inputs.OLD_FBF:
+        raise SystemExit('ERROR: content source FBF == BETA0606 FBF (FORBIDDEN)')
     cp_inf, cp = find_file(entries, 'FALCON_CP_MIFI_TX_lzma.bin')
     if len(cp) != BETA0905_CP_SIZE:
         raise SystemExit('ERROR: OSLO image FALCON_CP_MIFI_TX_lzma.bin size=%d (want BETA0905 %d; BETA0606=%d FORBIDDEN)'
@@ -201,21 +196,8 @@ def check_beta0002_identity(entries, layout_ref):
     return fbf_inf, fbf, cp_inf, cp, app_inf, app
 
 
-def layout_ref_info(layout_ref):
-    """Read BETA0001 ZIP for LAYOUT ONLY -> (top, infos, {basename: compress_type})."""
-    z = zipfile.ZipFile(layout_ref)
-    infos = z.infolist()
-    top = infos[0].filename.rstrip('/')
-    ct = {}
-    for inf in infos:
-        if not inf.is_dir():
-            ct[base_name(inf.filename)] = inf.compress_type
-    return top, infos, ct
-
-
-def check_layout(layout_ref, out_infos, top):
+def check_layout(ref_ct, out_infos, top):
     """Structural assertions: out is a single-layer ZIP in BETA0001's shape."""
-    _, ref_infos, ref_ct = layout_ref_info(layout_ref)
     errs = []
     names = [i.filename for i in out_infos]
     if not names[0] == top + '/':
@@ -271,8 +253,7 @@ def main():
     ap = argparse.ArgumentParser(description='Pack EC200A single-layer QFlash ZIP: layout from BETA0001, images 100% BETA0002')
     ap.add_argument('--src', default=None,
                     help='BETA0002 content source ZIP (default: %s)' % os.path.basename(SRC_DEFAULT))
-    ap.add_argument('--layout-ref', default=LAYOUT_REF_DEFAULT,
-                    help='BETA0001 ZIP used ONLY as layout/compression template (default: 0001 reference)')
+    ap.add_argument('--layout-ref', help='also cross-check a local BETA0001 ZIP against the pinned layout')
     g = ap.add_mutually_exclusive_group(required=True)
     g.add_argument('--app', help='NEW compressed APP image (LZMA-alone, real out-size in header)')
     g.add_argument('--raw', help='NEW uncompressed APP image; compressed here and verified')
@@ -282,16 +263,15 @@ def main():
     ap.add_argument('--report', help='write the change report text to this file too')
     args = ap.parse_args()
 
-    src_path = args.src
-    if src_path is None:
-        src_path = SRC_DEFAULT if os.path.exists(SRC_DEFAULT) else SRC_FALLBACK
+    src_path = args.src or SRC_DEFAULT
     if not os.path.exists(src_path):
-        raise SystemExit('ERROR: content source ZIP not found: %s' % src_path)
-    if not os.path.exists(args.layout_ref):
-        raise SystemExit('ERROR: layout reference ZIP not found: %s' % args.layout_ref)
+        raise SystemExit('ERROR: missing BETA0002 reference. Run ec200a-cli init')
+    ref_ct = vendor_inputs.layout(args.layout_ref)
+    if not args.src:
+        vendor_inputs.check(vendor_inputs.ROOT / 'vendor' / vendor_inputs.FW, vendor_inputs.REFERENCE)
 
     top, entries, skipped = read_src_entries(src_path)
-    fbf_inf, fbf, cp_inf, cp, app_inf, app_src = check_beta0002_identity(entries, args.layout_ref)
+    fbf_inf, fbf, cp_inf, cp, app_inf, app_src = check_beta0002_identity(entries)
     if top != BETA0905_TOP:
         raise SystemExit('ERROR: content source top dir %r != expected BETA0002 top dir %r' % (top, BETA0905_TOP))
 
@@ -303,7 +283,7 @@ def main():
     emit('=' * 100)
     emit('pack_zip.py  (single-layer layout from BETA0001; ALL images 100% from BETA0002/BETA0905)')
     emit('=' * 100)
-    emit('layout template : %s  (BETA0001 zip; paths + compression rules ONLY, no bytes copied)' % args.layout_ref)
+    emit('layout template : BETA0001 paths and compression only (%s)' % (args.layout_ref or 'pinned'))
     emit('content source  : %s  (BETA0002 zip; 100%% of image bytes)' % src_path)
     emit('source top dir  : %s' % top)
     emit('source entries  : %d  (skipped inner package: %s)' % (len(entries), skipped))
@@ -364,7 +344,7 @@ def main():
     bad = z.testzip()
     if bad is not None:
         raise SystemExit('ERROR: testzip failed: %r' % bad)
-    errs = check_layout(args.layout_ref, out_infos, top)
+    errs = check_layout(ref_ct, out_infos, top)
     # hard: FBF in the *written* zip
     wfbf = z.read(fbf_inf.filename)
     if len(wfbf) != BETA0905_FBF_SIZE:

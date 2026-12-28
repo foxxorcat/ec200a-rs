@@ -330,15 +330,26 @@ mod tests {
         assert!(status.confirmed(false, Some(0)));
     }
 
+    // Run this same test executable under the pseudoconsole. No shell is required.
+    #[test]
+    fn console_fixture() {
+        use std::io::IsTerminal;
+        if !std::env::args_os().any(|a| a == "--exact") || !io::stdout().is_terminal() {
+            return;
+        }
+        println!("fixture-console");
+        println!("InitializeBL successfully");
+        println!("please plug in USB device");
+        thread::sleep(Duration::from_millis(700));
+        println!("fixture-timeout");
+    }
+
     #[test]
     fn local_child_reports_before_exit_and_drains_tail() -> Result<()> {
         // A console-only fixture. Does not launch the vendor tool or enumerate devices.
         let dir = crate::common::test_dir("ConPTY & spaces");
-        let exe = std::path::PathBuf::from(std::env::var_os("SystemRoot").unwrap())
-            .join(r"System32\WindowsPowerShell\v1.0\powershell.exe");
-        let args = OsStr::new(
-            r#"-NoLogo -NoProfile -NonInteractive -Command "[Console]::WriteLine('fixture-heading'); [Console]::WriteLine([Console]::IsOutputRedirected); [Console]::WriteLine([Console]::WindowWidth); [Console]::WriteLine('InitializeBL successfully'); [Console]::WriteLine('please plug in USB device'); Start-Sleep -Milliseconds 700; [Console]::WriteLine('fixture-timeout'); exit 0""#,
-        );
+        let exe = std::env::current_exe()?;
+        let args = OsStr::new("--exact flash::conpty::tests::console_fixture --nocapture");
         let mut live_prompt = false;
         let mut output = Vec::new();
         let raw = dir.path().join("output");
@@ -360,7 +371,10 @@ mod tests {
         )?;
         let vt = std::fs::read(raw)?;
         assert!(vt.contains(&0x1b));
-        assert!(output.iter().any(|s| s.trim() == "False"), "{output:?}");
+        assert!(
+            output.iter().any(|s| s.contains("fixture-console")),
+            "{output:?}"
+        );
         assert_eq!(code, 0);
         assert!(live_prompt, "{output:?}");
         assert!(

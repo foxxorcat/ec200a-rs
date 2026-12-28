@@ -125,6 +125,7 @@ pub struct Source {
 
 #[derive(serde::Deserialize)]
 struct Metadata {
+    target_directory: PathBuf,
     packages: Vec<Package>,
 }
 #[derive(serde::Deserialize)]
@@ -141,7 +142,8 @@ struct Target {
 pub struct Project {
     pub name: String,
     pub dist: PathBuf,
-    manifest: Option<PathBuf>,
+    pub(crate) manifest: Option<PathBuf>,
+    pub(crate) target: PathBuf,
 }
 impl Source {
     pub fn resolve(&self, sdk: &Path) -> Result<Project> {
@@ -150,6 +152,7 @@ impl Source {
                 name: app.clone(),
                 dist: sdk.join("dist").join(app),
                 manifest: None,
+                target: sdk.join("target"),
             });
         }
         let mut path = absolute(self.manifest_path.as_ref().context("missing manifest")?)?;
@@ -201,28 +204,11 @@ impl Source {
             name: name.to_owned(),
             dist,
             manifest: Some(path),
+            target: meta.target_directory,
         })
     }
 }
 impl Project {
-    pub fn build(&self, sdk: &Path) -> Result<()> {
-        let mut cmd = Command::new("pwsh");
-        cmd.current_dir(sdk)
-            .args(["-NoProfile", "-File", "tools/build.ps1"]);
-        if let Some(path) = &self.manifest {
-            cmd.arg("-ManifestPath")
-                .arg(path)
-                .arg("-OutDir")
-                .arg(&self.dist);
-        } else {
-            cmd.args(["-App", &self.name]);
-        }
-        ensure!(
-            cmd.status().context("starting tools/build.ps1")?.success(),
-            "build failed"
-        );
-        Ok(())
-    }
     // A user supplied --out-dir may contain a perfectly valid package for
     // another checkout with the same bin name. Verify ownership before staging.
     pub fn check_output(&self) -> Result<()> {

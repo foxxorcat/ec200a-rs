@@ -4,7 +4,7 @@
 """verify_zip.py -- independent verifier for EC200A single-layer QFlash ZIPs.
 
 Policy: layout from BETA0001, content 100% BETA0002 (BETA0905).
-  * layout  : vendor/QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip defines the single-layer
+  * layout  : the pinned BETA0001 facts define the single-layer
               shape (`<X>/` + `<X>/changelog.md` + `<X>/<X>/` + `<X>/Quectel_Disclaimer_*.pdf`)
               and the per-file compression rules.
   * content : 100% of the image bytes come from BETA0002
@@ -30,11 +30,12 @@ import struct
 import sys
 import zipfile
 
+import vendor_inputs
+
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 VENDOR = os.path.join(ROOT, 'vendor')
-REF1_DEFAULT = os.path.join(VENDOR, 'QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip')   # layout ONLY (BETA0001/BETA0606)
 REF2_DEFAULT = os.path.join(VENDOR, 'QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip')  # content source (BETA0002/BETA0905)
 
 # ---- BETA0002 / BETA0905 identity -------------------------------------------------
@@ -50,7 +51,6 @@ B2_INNER_BIN = B2_TOP + '/' + B2_TOP + '.bin'
 # ---- BETA0001 / BETA0606 (must NOT appear) ---------------------------------------
 B1_FBF_SIZE = 9418516
 B1_CP_SIZE = 6021120
-B1_CP_SHA = '7979af6f31fd2155'  # prefix only; full compare done by size/bytes from REF1
 
 # ---- FBF layout (BETA0905: APP data @0x1966a0, window 0x60000) --------------------
 TBL = 0x1a814
@@ -130,7 +130,7 @@ def output_name(n):
 def main():
     ap = argparse.ArgumentParser(description='Verify EC200A single-layer QFlash ZIP (BETA0002 content, BETA0001 layout)')
     ap.add_argument('--zip', required=True)
-    ap.add_argument('--ref', default=REF1_DEFAULT, help='BETA0001 layout reference ZIP')
+    ap.add_argument('--ref', help='also cross-check a local BETA0001 ZIP against the pinned layout')
     ap.add_argument('--src', default=REF2_DEFAULT, help='BETA0002 content source ZIP')
     ap.add_argument('--expect-app', help='expected compressed app.bin; omit for round-trip mode')
     ap.add_argument('--report')
@@ -148,22 +148,22 @@ def main():
         emit('[%s] %s%s' % ('PASS' if ok else 'FAIL', name, (' — ' + detail) if detail else ''))
 
     out_path = os.path.abspath(args.zip)
-    ref_path = os.path.abspath(args.ref)
+    ref_ct = vendor_inputs.layout(args.ref)
     src_path = os.path.abspath(args.src)
     roundtrip = args.expect_app is None
 
     zout = zipfile.ZipFile(out_path)
-    zref = zipfile.ZipFile(ref_path)
+    if src_path == REF2_DEFAULT:
+        vendor_inputs.check(vendor_inputs.ROOT / 'vendor' / vendor_inputs.FW, vendor_inputs.REFERENCE)
     zsrc = zipfile.ZipFile(src_path)
     out_infos = zout.infolist()
-    ref_infos = zref.infolist()
     src_infos = zsrc.infolist()
     out_names = [i.filename for i in out_infos]
     top = out_names[0].rstrip('/') if out_names and out_infos[0].is_dir() else ''
     inner = '%s/%s/' % (top, top)
 
     emit('output : %s  (%d bytes, sha256 %s)' % (out_path, os.path.getsize(out_path), sha256(open(out_path, 'rb').read())))
-    emit('layout : %s  (BETA0001: paths + compression rules only)' % ref_path)
+    emit('layout : BETA0001 paths and compression only (%s)' % (args.ref or 'pinned'))
     emit('source : %s  (BETA0002/BETA0905: 100%% of images)' % src_path)
     emit('mode   : %s' % ('roundtrip (no content change)' if roundtrip else ('expect-app ' + args.expect_app)))
     emit('')
@@ -200,15 +200,9 @@ def main():
     for inf in src_infos:
         if not inf.is_dir():
             src_files[inf.filename] = zsrc.read(inf)
-    ref_files = {}
-    for inf in ref_infos:
-        if not inf.is_dir():
-            ref_files[inf.filename] = zref.read(inf)
     src_fbf_name = [n for n in src_files if n.endswith('_fbf.bin')]
     src_fbf_name = src_fbf_name[0] if len(src_fbf_name) == 1 else ''
     src_fbf = src_files.get(src_fbf_name, b'')
-    ref_fbfs = [n for n in ref_files if n.endswith('_fbf.bin')]
-    ref_fbf = ref_files[ref_fbfs[0]] if len(ref_fbfs) == 1 else b''
 
     # =====================================================================
     # A. single-layer layout (BETA0001 shape) + metadata
@@ -235,7 +229,6 @@ def main():
           'A3 顶层目录名 = BETA0002 发布名 %r（BETA0001 的 QPY_OCPU_BETA0001… 名未沿用）' % top,
           'top=%r src_top=%r' % (top, src_top))
     # compression rule vs BETA0001
-    ref_ct = {i.filename.rsplit('/', 1)[-1]: i.compress_type for i in ref_infos if not i.is_dir()}
     out_ct = {i.filename.rsplit('/', 1)[-1]: i.compress_type for i in out_infos if not i.is_dir()}
     ct_bad = []
     for bn, rct in ref_ct.items():
@@ -336,12 +329,12 @@ def main():
     # no BETA0606 signatures anywhere
     cp_name = [n for n in out_files if n.endswith('/FALCON_CP_MIFI_TX_lzma.bin')][0]
     cp_out = out_files[cp_name]
-    ref_cp = [v for k, v in ref_files.items() if k.endswith('/FALCON_CP_MIFI_TX_lzma.bin')][0]
-    no_0606 = (len(cp_out) == B2_CP_SIZE and sha256(cp_out) == B2_CP_SHA and len(ref_cp) == B1_CP_SIZE
-               and sha256(cp_out) != sha256(ref_cp) and len(out_fbf) != B1_FBF_SIZE and ref_fbf and out_fbf != ref_fbf)
+    no_0606 = (len(cp_out) == B2_CP_SIZE and sha256(cp_out) == B2_CP_SHA
+               and sha256(cp_out) != vendor_inputs.OLD_CP and len(out_fbf) != B1_FBF_SIZE
+               and sha256(out_fbf) != vendor_inputs.OLD_FBF)
     check(no_0606, 'B5 无 BETA0606 镜像：FALCON_CP %d B (BETA0606=%d)；FBF %d B (BETA0606=%d)'
           % (len(cp_out), B1_CP_SIZE, len(out_fbf), B1_FBF_SIZE),
-          'cp=%d/%s fbf_vs_ref_same=%s' % (len(cp_out), sha256(cp_out)[:12], out_fbf == ref_fbf))
+          'cp=%d/%s fbf_vs_ref_same=%s' % (len(cp_out), sha256(cp_out)[:12], sha256(out_fbf) == vendor_inputs.OLD_FBF))
 
     # =====================================================================
     # C. FBF (BETA0905): base identity / offsets / patched diff / APP window

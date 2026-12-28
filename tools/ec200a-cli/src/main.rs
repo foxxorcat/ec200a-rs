@@ -7,6 +7,7 @@ use std::{
     io::{self, Write},
     path::{Path, PathBuf},
 };
+mod build;
 mod cfi;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
@@ -25,6 +26,8 @@ mod ymodem;
 #[derive(Parser)]
 #[command(version, about = "EC200A BETA0905 Windows host tools")]
 enum Cli {
+    /// Prepare the SDK and optionally create, build and preflight a standalone project.
+    Init(build::Init),
     /// Create an independent no_std project with local SDK dependencies.
     New(project::New),
     /// Build, check, package and verify a firmware image without device access.
@@ -57,6 +60,7 @@ fn normalize(mut args: Vec<std::ffi::OsString>) -> Vec<std::ffi::OsString> {
 }
 fn main() -> Result<()> {
     match Cli::parse_from(normalize(env::args_os().collect())) {
+        Cli::Init(a) => build::init(a).context("init"),
         Cli::New(a) => project::new(a).context("new"),
         Cli::Build(a) => {
             let sdk = root()?;
@@ -75,7 +79,7 @@ fn root() -> Result<PathBuf> {
     for start in [env::current_exe()?, env::current_dir()?] {
         for p in start.ancestors() {
             if p.join("tools/ec200a-cli/Cargo.toml").is_file()
-                && p.join("tools/build.ps1").is_file()
+                && p.join("tools/check_image.py").is_file()
             {
                 return Ok(p.to_owned());
             }

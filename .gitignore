@@ -3,25 +3,27 @@
 /tools/ec200a-cli/target/
 /dist/
 /tools/scratch/
-/tools/swdconsole/temp/
 
 # ---- binaries / packages / databases --------------------------------------
 *.zip
 *.bin
+*.blf
+*.fbf
+*.whl
+*.bundle
 *.i64
 *.elf
 *.o
 *.rlib
 *.a
 *.exe
-!/tools/swdconsole/SWDConsole.exe
+/tools/swdconsole/
 *.raw
 
-# Only the two original build inputs and their provenance are tracked.
+# SDK inputs and local Python environment are prepared on demand.
 /vendor/*
 !/vendor/README.md
-!/vendor/QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip
-!/vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip
+/tools/.venv/
 
 # ---- python / editors / OS ------------------------------------------------
 __pycache__/

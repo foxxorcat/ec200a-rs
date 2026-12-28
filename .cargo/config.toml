@@ -2,3 +2,7 @@
 # EC200A (ASR1803S) application core: ARMv7-R / PMSAv7 MPU, not Cortex-A.
 # The verified bring-up image targets `armv7r-none-eabi` (ARM state, no FP).
 target = "armv7r-none-eabi"
+
+# Run the host CLI from the SDK root without installing it or invoking a shell.
+[alias]
+ec200a = "run --locked --release --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --"

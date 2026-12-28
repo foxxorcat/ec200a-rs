@@ -43,8 +43,10 @@ fn external_project_offline() {
     // Deliberately use different folder and target names, spaces and Unicode.
     let dir = "独立 board";
     let project = base.join(dir);
-    let init = ["new", dir, "--name", "board-demo"];
-    invoke(base, &init, true);
+    let init = ["init", "--offline", dir, "--name", "board-demo"];
+    let first = invoke(base, &init, true);
+    assert!(first.contains("DRY RUN PASS app=board-demo"));
+    assert!(!first.contains("Starting SWDConsole"));
     let manifest = fs::read(project.join("Cargo.toml")).unwrap();
     invoke(base, &init, false);
     assert_eq!(manifest, fs::read(project.join("Cargo.toml")).unwrap());
@@ -53,8 +55,7 @@ fn external_project_offline() {
     for path in ["vendor", "tools", "link.ld", "ec200a.ld"] {
         assert!(!project.join(path).exists());
     }
-    let build = invoke(base, &["build", "--project", dir], true);
-    assert!(build.contains("BUILD PASS  app=board-demo"));
+    assert!(first.contains("BUILD PASS  app=board-demo"));
     let dist = project.join("dist/board-demo");
     for file in ["check.txt", "verify.txt", "verify_orig_roundtrip.txt"] {
         let report = fs::read_to_string(dist.join(file)).unwrap();
@@ -69,22 +70,9 @@ fn external_project_offline() {
             report.lines().find(|l| l.starts_with("RESULT:")).unwrap()
         );
     }
-    // Also build directly from the external CWD with the SDK script and a
-    // relative manifest. Reuse this project's output without clearing it.
+    // Use a relative manifest from the external CWD and reuse the output safely.
     fs::write(dist.join("keep.txt"), b"keep").unwrap();
-    let direct = Command::new("pwsh")
-        .current_dir(&project)
-        .env_remove("CARGO_TARGET_DIR")
-        .args(["-NoProfile", "-File"])
-        .arg(sdk.join("tools/build.ps1"))
-        .args(["-ManifestPath", "Cargo.toml"])
-        .output()
-        .unwrap();
-    assert!(
-        direct.status.success(),
-        "{}",
-        String::from_utf8_lossy(&direct.stderr)
-    );
+    invoke(&project, &["build", "--manifest-path", "Cargo.toml"], true);
     assert_eq!(fs::read(dist.join("keep.txt")).unwrap(), b"keep");
     let bytes = fs::read(dist.join("app.bin")).unwrap();
     println!("board-demo app.bin: {} B", bytes.len());

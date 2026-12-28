@@ -1,0 +1,302 @@
+//! Host-only SDK orchestration. No shell, USB, serial or vendor process.
+use crate::{create, project::Project, root, sha256, windows};
+use anyhow::{Context, Result, bail, ensure};
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+};
+
+const TARGET: &str = "armv7r-none-eabi";
+const PREFIX: &str = "EC200ACNHAR01A01M16_OCPU_QPY_BETA0905";
+
+#[derive(clap::Args)]
+pub struct Init {
+    /// Also create this standalone project, build it and run an offline preflight.
+    dir: Option<PathBuf>,
+    #[arg(long, requires = "dir")]
+    name: Option<String>,
+    /// Never download SDK inputs, Python packages, Rust targets or crate sources.
+    #[arg(long)]
+    offline: bool,
+    /// Local source for the BETA0002 and QPYcom ZIPs and optional Capstone wheel.
+    #[arg(long)]
+    cache_dir: Option<PathBuf>,
+}
+
+fn run(cmd: &mut Command) -> Result<()> {
+    let status = cmd.status().with_context(|| format!("launching {cmd:?}"))?;
+    ensure!(status.success(), "{cmd:?} returned {status}");
+    Ok(())
+}
+
+fn python(sdk: &Path) -> PathBuf {
+    if let Some(p) = env::var_os("EC200A_PYTHON").filter(|p| !p.is_empty()) {
+        return p.into();
+    }
+    let venv = sdk.join("tools/.venv/Scripts/python.exe");
+    if venv.is_file() {
+        venv
+    } else {
+        "python".into()
+    }
+}
+
+fn rustc_print(what: &str, extra: &[&str]) -> Result<String> {
+    let output = Command::new("rustc")
+        .args(["--print", what])
+        .args(extra)
+        .output()?;
+    ensure!(output.status.success(), "rustc --print {what} failed");
+    Ok(String::from_utf8(output.stdout)?.trim().to_owned())
+}
+
+fn tool(name: &str) -> Result<PathBuf> {
+    let key = format!("EC200A_{}", name.to_uppercase());
+    if let Some(p) = env::var_os(&key).filter(|p| !p.is_empty()) {
+        let path = PathBuf::from(p);
+        ensure!(
+            path.is_file(),
+            "{key} does not point to a file: {}",
+            path.display()
+        );
+        return Ok(path);
+    }
+    for bin in [
+        format!("llvm-{name}.exe"),
+        format!("arm-none-eabi-{name}.exe"),
+    ] {
+        for dir in env::split_paths(&env::var_os("PATH").unwrap_or_default()) {
+            let path = dir.join(&bin);
+            if path.is_file() {
+                return Ok(path);
+            }
+        }
+    }
+    let path = PathBuf::from(rustc_print("sysroot", &[])?)
+        .join("lib/rustlib")
+        .join(rustc_print("host-tuple", &[])?)
+        .join(format!("bin/llvm-{name}.exe"));
+    ensure!(
+        path.is_file(),
+        "missing {name}: install llvm-tools or set {key}"
+    );
+    Ok(path)
+}
+
+pub fn init(a: Init) -> Result<()> {
+    let sdk = root()?;
+    if let Some(path) = &a.dir {
+        ensure!(
+            !path.try_exists()?,
+            "destination already exists: {}",
+            path.display()
+        );
+    }
+    let mut prepare = Command::new(python(&sdk));
+    prepare
+        .arg("-B")
+        .arg(sdk.join("tools/vendor_inputs.py"))
+        .arg("--setup-python");
+    if a.offline {
+        prepare.arg("--offline");
+    }
+    if let Some(dir) = a.cache_dir {
+        ensure!(dir.is_dir(), "cache directory not found: {}", dir.display());
+        prepare.arg("--cache-dir").arg(dir);
+    }
+    run(&mut prepare)?;
+    let target_dir = PathBuf::from(rustc_print("target-libdir", &["--target", TARGET])?);
+    if !target_dir.is_dir() && !a.offline {
+        run(Command::new("rustup").args(["target", "add", TARGET]))?;
+    }
+    ensure!(
+        target_dir.is_dir(),
+        "missing Rust target {TARGET}: install it with rustup target add {TARGET}"
+    );
+    if !a.offline && (tool("nm").is_err() || tool("objcopy").is_err()) {
+        run(Command::new("rustup").args(["component", "add", "llvm-tools"]))?;
+    }
+    tool("objcopy")?;
+    tool("nm")?;
+    let mut fetch = Command::new("cargo");
+    fetch
+        .current_dir(&sdk)
+        .args(["fetch", "--locked", "--target", TARGET]);
+    if a.offline {
+        fetch.arg("--offline");
+    }
+    run(&mut fetch)?;
+    if let Some(path) = a.dir {
+        // Fixed arguments: initialization must never dispatch a live flash.
+        let exe = env::current_exe()?;
+        let mut new = Command::new(&exe);
+        new.env("CARGO_NET_OFFLINE", "true").arg("new").arg(&path);
+        if let Some(name) = a.name {
+            new.arg("--name").arg(name);
+        }
+        run(&mut new)?;
+        run(Command::new(&exe)
+            .env("CARGO_NET_OFFLINE", "true")
+            .args(["flash", "--build", "--dry-run", "--project"])
+            .arg(path))?;
+    }
+    println!("SDK ready: {}", env::current_exe()?.display());
+    Ok(())
+}
+
+impl Project {
+    fn prepare_output(&self) -> Result<()> {
+        let dist = &self.dist;
+        if self.manifest.is_none() {
+            let parent = dist.parent().unwrap();
+            fs::create_dir_all(parent)?;
+            ensure!(windows::ordinary_directory(parent)?, "refusing linked dist");
+        }
+        fs::create_dir_all(dist)?;
+        ensure!(
+            windows::ordinary_directory(dist)?,
+            "refusing linked output directory"
+        );
+        if let Some(path) = &self.manifest {
+            if fs::read_dir(dist)?.next().is_none() {
+                create(
+                    &dist.join(".ec200a-build"),
+                    format!("{}\n{}\n", path.display(), self.name).as_bytes(),
+                )?;
+            } else {
+                self.check_output()?;
+            }
+        }
+        // Invalidate stale PASS evidence before any new build. Never empty the directory.
+        for f in ["SHA256SUMS.txt", "verify_orig_roundtrip.txt"] {
+            match fs::remove_file(dist.join(f)) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => (),
+            }
+        }
+        Ok(())
+    }
+
+    pub fn build(&self, sdk: &Path) -> Result<()> {
+        let tools = sdk.join("tools");
+        ensure!(
+            sdk.join("vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip")
+                .is_file(),
+            "missing firmware inputs: run ec200a-cli init"
+        );
+        let app = self.name.as_str();
+        let mut cargo = Command::new("cargo");
+        cargo
+            .args([
+                "build",
+                "--offline",
+                "--locked",
+                "--release",
+                "--target",
+                TARGET,
+                "--target-dir",
+            ])
+            .arg(&self.target);
+        let profile = if let Some(path) = &self.manifest {
+            cargo
+                .current_dir(path.parent().unwrap())
+                .arg("--manifest-path")
+                .arg(path)
+                .arg("--bin")
+                .arg(app);
+            for k in ["TMP", "TEMP", "TMPDIR"] {
+                cargo.env(k, &self.dist);
+            }
+            "external"
+        } else {
+            cargo.current_dir(sdk).args(["-p", app]);
+            app
+        };
+        let objcopy = tool("objcopy")?;
+        let nm = tool("nm")?;
+        let python = python(sdk);
+        let script = |file: &str| {
+            let mut py = Command::new(&python);
+            py.env("PYTHONIOENCODING", "utf-8")
+                .env("EC200A_NM", &nm)
+                .arg("-B")
+                .arg(tools.join(file));
+            py
+        };
+        self.prepare_output()?;
+        run(&mut cargo)?;
+        // Write only to a private staging directory. Publish checksums last.
+        let stage = tempfile::Builder::new()
+            .prefix(".building-")
+            .tempdir_in(&self.dist)?;
+        let dir = stage.path();
+        let elf = self.target.join(TARGET).join("release").join(app);
+        let raw = dir.join(format!("{app}.raw.bin"));
+        let bin = dir.join("app.bin");
+        run(Command::new(objcopy)
+            .args(["-O", "binary"])
+            .arg(&elf)
+            .arg(&raw))?;
+        fs::copy(&elf, dir.join(format!("{app}.elf")))?;
+        run(script("lzma_alone.py").arg(&raw).arg(&bin))?;
+        run(script("check_image.py")
+            .args(["--app", profile, "--elf"])
+            .arg(&elf)
+            .arg("--raw")
+            .arg(&raw)
+            .arg("--expect-bin")
+            .arg(&bin)
+            .arg("--report")
+            .arg(dir.join("check.txt")))?;
+        let mut artifacts = vec![raw, bin.clone()];
+        for roundtrip in [false, true] {
+            let (suffix, report) = if roundtrip {
+                ("orig_roundtrip", "_orig_roundtrip")
+            } else {
+                (app, "")
+            };
+            let zip = dir.join(format!("{PREFIX}_{suffix}.zip"));
+            let fbf = dir.join(format!("{PREFIX}_{suffix}_fbf.bin"));
+            let mut pack = script("pack_zip.py");
+            let mut verify = script("verify_zip.py");
+            if roundtrip {
+                pack.arg("--roundtrip");
+            } else {
+                pack.arg("--app").arg(&bin);
+                verify.arg("--expect-app").arg(&bin);
+            }
+            run(pack
+                .arg("--out")
+                .arg(&zip)
+                .arg("--fbf-out")
+                .arg(&fbf)
+                .arg("--report")
+                .arg(dir.join(format!("layout{report}.txt"))))?;
+            run(verify
+                .arg("--zip")
+                .arg(&zip)
+                .arg("--report")
+                .arg(dir.join(format!("verify{report}.txt"))))?;
+            artifacts.extend([zip, fbf]);
+        }
+        let mut sums = String::new();
+        for file in artifacts {
+            let hash = sha256(&fs::read(&file)?);
+            sums.push_str(&format!(
+                "{hash}  {}\n",
+                file.file_name().unwrap().to_string_lossy()
+            ));
+        }
+        let files = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
+        for file in files {
+            if !file.file_type()?.is_file() {
+                bail!("unexpected build output");
+            }
+            fs::rename(file.path(), self.dist.join(file.file_name()))?;
+        }
+        create(&self.dist.join("SHA256SUMS.txt"), sums.as_bytes())?;
+        println!("BUILD PASS  app={app}\n{}\n{sums}", self.dist.display());
+        Ok(())
+    }
+}
