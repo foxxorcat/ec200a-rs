@@ -81,14 +81,14 @@ Pop-Location
 
 | 位置 | [核] 本机证据 | [推] 适用性 |
 |---|---|---|
-| `E:/串口调试工具/QPYcom_V4.2.0/exes/blf_tools/SWDConsole.exe` | x86，7,515,648 B，SHA-256 前 16 位 `13fc957a9d93305a`。有 BLF、FBF 两种用法及 WTPTP 设备、传输、烧录、成功、失败字符串 | 第一候选。此处 SWDConsole 做 USB 下载，名称不能用于判断 ARM SWD 调试支持 |
-| `E:/迅雷下载/QFlash_V8.2_CN/QFlash_V8.2/` | `IFL_SWD.dll` 提供 `ReadBLF`。`WtptpDownLoad.dll` 为 x86 5.0.0.2，导出 `InitializeBL`、`SetUSBPhyAddrEnable`、`SetWtptpLogPath`、`TerminateBL`。另有 `aboot.dll` 和 `ASR/1/adownload1.exe`。本机另见 6.1、7.4 版工具 | GUI 全包恢复基线。7.4、8.2 的调用和部分参数见 §1.4.3。完整结构体、回调生存期和版本兼容性仍 [未]，不从 PowerShell 猜 ABI 调用 |
-| `E:/aboot-tools-2021.04.06-win-x64/` | `aboot.exe`、`adownload.exe`、`aboot.dll`、`platform/aboot/include/aboot.h` 和 AbootUG。QPYcom 的 `exes/aboot/` 也有 adownload | 适用于另一类发行包。头文件不能直接解释 WTPTP 接口 |
-| `C:/Program Files (x86)/Quectel/Quectel_Windows_USB_Driver(A)_Customer/DriverInstaller/windows10/WTPTP_WinUSB.inf` | INF 列出多组设备 ID | 只能证明存在驱动文件。[未] 针对当前 USB 实例的实装和绑定状态 |
+| `QPYcom_V4.2.0/exes/blf_tools/SWDConsole.exe` | x86，7,515,648 B，SHA-256 前 16 位 `13fc957a9d93305a`。有 BLF、FBF 两种用法及 WTPTP 设备、传输、烧录、成功、失败字符串 | 第一候选。此处 SWDConsole 做 USB 下载，名称不能用于判断 ARM SWD 调试支持 |
+| `QFlash_V8.2_CN/QFlash_V8.2/` | `IFL_SWD.dll` 提供 `ReadBLF`。`WtptpDownLoad.dll` 为 x86 5.0.0.2，导出 `InitializeBL`、`SetUSBPhyAddrEnable`、`SetWtptpLogPath`、`TerminateBL`。另有 `aboot.dll` 和 `ASR/1/adownload1.exe`。本机另见 6.1、7.4 版工具 | GUI 全包恢复基线。7.4、8.2 的调用和部分参数见 §1.4.3。完整结构体、回调生存期和版本兼容性仍 [未]，不从 PowerShell 猜 ABI 调用 |
+| `aboot-tools-2021.04.06-win-x64/` | `aboot.exe`、`adownload.exe`、`aboot.dll`、`platform/aboot/include/aboot.h` 和 AbootUG。QPYcom 的 `exes/aboot/` 也有 adownload | 适用于另一类发行包。头文件不能直接解释 WTPTP 接口 |
+| `Quectel/Quectel_Windows_USB_Driver(A)_Customer/DriverInstaller/windows10/WTPTP_WinUSB.inf` | INF 列出多组设备 ID | 只能证明存在驱动文件。[未] 针对当前 USB 实例的实装和绑定状态 |
 
 [核] 静态读取 `QPYcom.exe` 内 Python 3.6 模块 `wxglade_out` 的常量和字节码。`qpyTools.blfFwDownload` 使用 `mkdtemp`、`copyfile`、`copytree`，复制工具及固件父目录，保留目录结构。`fw_download` 字节码偏移 320–356 比较 `platform.upper() == "ASR1803S"`，构造 `[download_name, "-f", fw_name]`，用 `Add an WTPTP device: Device 1` 标识接入，偏移 1018–1026 交给 `runCommand`。该分支未附加 COM 号、速率、`-n` 或 `-t`。这比单看 EXE 名称更能确认机型适配。
 
-[核] 随附 [SWDConsole.exe](../../tools/swdconsole/SWDConsole.exe) 为上述 QPYcom 原文件，版本 `4.9.1.3`（2021-09-07），SHA-256 为 `13fc957a9d93305a51badafebbc52f7e414ba8997ddd67fc3c7b1545fa1388e3`。`tools/swdconsole/` 仅跟踪此 EXE，共 7,515,648 B。CLI 使用隔离副本，原路径下的 `temp/` 已忽略，前次现场未清除。厂商程序仍受原许可约束，对外分发前需确认许可。
+[核] 验证使用 QPYcom 原文件 `SWDConsole.exe`，版本 `4.9.1.3`（2021-09-07），7,515,648 B，SHA-256 为 `13fc957a9d93305a51badafebbc52f7e414ba8997ddd67fc3c7b1545fa1388e3`。公开源码版不分发厂商程序。请按厂商许可自备并置于 `tools/swdconsole/SWDConsole.exe`。CLI 使用隔离副本，原路径下的 `temp/` 已忽略。
 
 [核] PE 普通导入表的 19 个模块均为 Windows 系统组件，未见延迟导入。清单为 `SETUPAPI`、`WINUSB`、`KERNEL32`、`USER32`、`GDI32`、`MSIMG32`、`COMDLG32`、`WINSPOOL.DRV`、`ADVAPI32`、`SHELL32`、`COMCTL32`、`SHLWAPI`、`ole32`、`OLEAUT32`、`VERSION`、`OLEACC`、`gdiplus`、`IMM32` 和 `WINMM`。BLF 路线没有发现必需的 QPYcom 私有 DLL 或配置文件。系统驱动另装，未随仓库提供。
 
@@ -133,7 +133,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 [核] 五个 app 都识别 `BOOT`。`bringup` 扫描历史缓冲中的四字节子串，其余四个有命令解析和 `PING`。见 [下载入口](../../crates/ec200a-hal/src/download.rs)、[启动 ABI §5](../abi/boot_abi.md)。它写 `[0x07C7F048]=0x444B4E4F`，执行屏障和缓存维护，经 `ql_power_reset` 约 1 s 后复位。OBM `0x07805848` 检查标记，`0x07805F40` 清除，`0x07806A18 → 0x07806788` 等 USB 枚举。无主机时约 0.88–0.95 s 超时。此时间只对应 OBM 的枚举等待，不能作为整个 Windows 下载协议的超时值。
 
-[核] 本机 `E:/迅雷下载/QFlash_V7.4_CN/QFlash_V7.4/log/Debug_Log_File.log` 中 2026-12-26 的一个成功样本经过以下阶段。22:41:03.942 出现 `SetUEReset:BlfFilename`，22:41:05.989 开始 `Downloading Data`，22:41:07.321 到 100% 并开始 `Burning Flash`，22:42:12.076 首见烧录 100%，22:42:13.926 才到 `Passed Successfully` 和 `FW upgrade success`。约 70 s 的单次 GUI 样本可以指导超时设计，不能证明这次使用的具体包、CLI 的耗时或参数兼容性。
+[核] 本机 `QFlash_V7.4_CN/QFlash_V7.4/log/Debug_Log_File.log` 中 2026-12-26 的一个成功样本经过以下阶段。22:41:03.942 出现 `SetUEReset:BlfFilename`，22:41:05.989 开始 `Downloading Data`，22:41:07.321 到 100% 并开始 `Burning Flash`，22:42:12.076 首见烧录 100%，22:42:13.926 才到 `Passed Successfully` 和 `FW upgrade success`。约 70 s 的单次 GUI 样本可以指导超时设计，不能证明这次使用的具体包、CLI 的耗时或参数兼容性。
 
 [核] 在仓库根设置 §1 的 `$cli`，`--app` 仅选择 `bringup`、`embassy_demo`、`os_demo`、`net_demo`、`periph_demo` 之一。以下两条命令均离线。加 `--build` 需要 [build.ps1](../../tools/build.ps1) 的完整环境。
 
@@ -304,7 +304,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 [核] `IFL_SWD!SetEraseFlashStatus`（`0x100C30C0`）确实可能改变主机端待发内容。它按 TIMH 和版本找关联项，匹配后以 `rb+` 打开文件，读入 `0x70C` B，`0x100C32D7..E7` 同步修改 `params+0x30` 的 bit0 和该块 `+0x44` 的字，`0x100C3311/317` 执行 `fwrite/fflush`。这发生在 `ReadBLF` 之后，不能修复前面的重叠报错。未在仓库复刻或调用该写操作。
 
-[核] §1.3 本机 QFlash 7.4 成功日志中的 `SetUEReset:BlfFilename` 与上述分支一致，日志路径在 `E:\` 后截断。[未] 不能恢复当次完整包名、GUI 擦除选项或实际下发清单。**[推] QFlash 的成功不能证明它直接把 ZIP 或现成 FBF 交给 `-d`。** 本项目缺两项厂商包成员，失败残留 `BinFile.bin` 只有 113,328 B。不能将残留、改名的 FBF 或自造 INI 拼成下载包。没有兼容的参数定义及回调生存期证据，不直接调用这两套 DLL。
+[核] §1.3 本机 QFlash 7.4 成功日志中的 `SetUEReset:BlfFilename` 与上述分支一致，日志路径在盘符和根分隔符后截断。[未] 不能恢复当次完整包名、GUI 擦除选项或实际下发清单。**[推] QFlash 的成功不能证明它直接把 ZIP 或现成 FBF 交给 `-d`。** 本项目缺两项厂商包成员，失败残留 `BinFile.bin` 只有 113,328 B。不能将残留、改名的 FBF 或自造 INI 拼成下载包。没有兼容的参数定义及回调生存期证据，不直接调用这两套 DLL。
 
 #### 1.4.4 隔离验证 BLF 准备流程与设备访问边界
 
@@ -319,10 +319,10 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 [核] 使用 Frida 17.4.0，仅在该子进程恢复执行前设置文件 API 跟踪和设备隔离。设备通知禁用，SetupAPI 返回空的设备信息集，另禁用接口打开及 WinUSB 初始化与读写。普通文件 API 的参数和结果不改。日志中两次通知、两次取空集均发生在 `ReadBLF` 成功之后，没有设备打开、WinUSB 调用或传输。**验证覆盖实际包处理和空设备等待，不覆盖真实驱动或设备。**
 
-[核] `0x00406400` 收到的目录长 145，以下是同一次运行中 `_wfopen` 和 `DeleteFileW` 的完整宽字符串路径，长 165。时间相对主机启动跟踪计时，含约 0.72 s 的启动及准备跟踪开销。
+[核] `0x00406400` 收到的目录长 145，以下是同一次运行中 `_wfopen` 和 `DeleteFileW` 的宽字符串路径，原长 165。示例已隐藏用户目录及随机标识。时间相对主机启动跟踪计时，含约 0.72 s 的启动及准备跟踪开销。
 
 ```text
-%TEMP%\ec200a-flash-4e38d39b035b4179a9e0c35d9c2fbda9\QPY_OCPU_BETA0002_EC200A_CNHA_FW\QPY_OCPU_BETA0002_EC200A_CNHA_FW\marvellswd_testfile
+%TEMP%\ec200a-flash-<id>\QPY_OCPU_BETA0002_EC200A_CNHA_FW\QPY_OCPU_BETA0002_EC200A_CNHA_FW\marvellswd_testfile
 ```
 
 | 相对秒 | 调用及返回点 | 返回值 / 线程 LastError |
@@ -351,7 +351,7 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 ### 2.1 模组引脚能确认到哪一级
 
-[核] 本机 `C:/Program Files/SEGGER/JLink/` 有 `JLink.exe`、`JLinkGDBServerCL.exe`、`JLink_x64.dll` 和 `JLinkDevices.xml`。DLL 中存在 `Cortex-R5` 字样，在该 DLL 和 XML 中未找到 `ASR1803` 或 `EC200A` 的明确命名。PATH 所见 `jlink` 还可能是 JDK 工具，后续需指定 SEGGER 绝对路径。[未] 不能据此判断探针型号、R5 调试授权、目标复位策略、专用 Flash 算法或设备脚本可用。
+[核] 本机 `SEGGER/JLink/` 有 `JLink.exe`、`JLinkGDBServerCL.exe`、`JLink_x64.dll` 和 `JLinkDevices.xml`。DLL 中存在 `Cortex-R5` 字样，在该 DLL 和 XML 中未找到 `ASR1803` 或 `EC200A` 的明确命名。PATH 所见 `jlink` 还可能是 JDK 工具，后续需指定 SEGGER 绝对路径。[未] 不能据此判断探针型号、R5 调试授权、目标复位策略、专用 Flash 算法或设备脚本可用。
 
 [核] 核对本机归档中的《Quectel EC200A 系列 QuecOpen 硬件设计手册 V1.2》引脚表、`EC200UA_C4-P01` 开发板原理图文本及 [引脚与外设](../hal/pinout_periph.md)。在本机可查文本中没有找到把 JTAG 信号和物理引脚对应起来的表格或网名。底板图也不能证明屏蔽罩内的连接。物理 11/12 是 1.8 V 的 `DBG_RXD/DBG_TXD` 调试 UART，20 是 `RESET_N`，115 是 `USB_BOOT`。它们不能充当 JTAG 接线依据。保留脚、启动绑带和复用脚不做试探性驱动。
 

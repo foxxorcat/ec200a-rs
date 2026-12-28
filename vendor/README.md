@@ -1,6 +1,9 @@
 # EC200A-CNHA 原厂构建输入
 
-[工具链与擦写边界](../docs/tooling/dev_debug_toolchain.md)说明两种包的分工和校验方法。仓库直接保存下列两份原始发布包，普通 Git 克隆即可取得完整文件。无需从官网下载、解压或重打包。两份 ZIP 由厂商提供，保留包内的 Beta 软件声明，向外分发前请核对厂商许可。
+[工具链与擦写边界](../docs/tooling/dev_debug_toolchain.md)说明两种包的分工和校验方法。公开源码版不分发下列文件。请将获授权的两份 ZIP 按原文件名放在本目录，不要解压或重打包。私有开发副本如已有原件，直接核对下方摘要。
+
+- [移远原厂 BETA0002 下载地址](https://www.quectel.com.cn/wp-content/uploads/2026/03/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip)。下表和 SHA-256 来自本项目已验证的本地原件。请核对实际下载文件，摘要不同即停止。
+- BETA0001 仅作布局参考，需另从获授权的渠道取得。两包内的 `Quectel_Disclaimer_for_Software_BETA_Version.pdf` 限功能验证，禁止用于批量生产。下载地址和项目双许可均不授予厂商文件再分发权。
 
 | 原厂 ZIP | 字节数 | 构建用途 |
 |---|---:|---|

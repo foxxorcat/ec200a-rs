@@ -48,9 +48,15 @@
 - [核] 加开 `embassy` 后先 `async_io::init()`，`AsyncTlsStream::connect(...).await` 消耗 `AsyncTcpStream`，保留其原槽位，实现 `embedded_io_async::{Read, Write}`。取消已开始的握手会清理整条连接。取消进行中的读写会使流失效，调用方应立即丢弃。加密计算仍在调用任务执行。
 - [核] 同步 DNS 持有 lwIP 全局锁。`lwip_close` 的 `0x065FC04A → 0x066935C4 → 0x06589F3E → 0x0658A00E` 路径等待 TCPIP 工作完成，`0x06589710..26` 把 0 等待值转为无限等待。[推] 20 ms 只限制一次 select，无法限制锁竞争、DNS、证书运算和 close 等内部步骤。创建、读写和销毁均在 IRQ 开启的任务上下文执行，不能持有网络锁再调用 TLS。
 
+<a id="demo-roots"></a>
+
 ## 5. net_demo 的信任根与实机验收
 
 [核] [demo-roots.pem](../../apps/net_demo/src/demo-roots.pem) 的前五张来自本机 Git for Windows 的 `mingw64/etc/ssl/certs/ca-bundle.crt`。其余 14 张来自本机 certifi 2024.02.02 的 Mozilla 公共 CA 集合，前五张也已逐张与该集合比对。19 张均检查了 CA 基本约束、有效期、自签名和 DER 的 SHA-256。生产部署应按实际站点和更新策略维护更小的信任集。
+
+**第三方许可告知**　随示例保留的证书子集取自上述公共信任集合。保留 [certifi](https://github.com/certifi/python-certifi) 对 Mozilla 证书集合的 MPL-2.0 告知，PEM 源文件见上方链接。各证书的权利归相应权利人，项目的 MIT / Apache-2.0 双许可不替换第三方条款。
+
+> This Source Code Form is subject to the terms of the Mozilla Public License, v. 2.0. If a copy of the MPL was not distributed with this file, You can obtain one at https://mozilla.org/MPL/2.0/.
 
 | 根证书 | SHA-256 |
 |---|---|

@@ -10,7 +10,7 @@ cargo build --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --re
 $cli = Join-Path $sdk "tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli.exe"
 ```
 
-保留 SDK 目录和其中的 CLI。使用绝对路径调用它，切换工作目录后仍能定位 SDK 下的构建脚本、[原厂 ZIP](../../vendor/README.md) 和 SWDConsole。
+保留 SDK 目录和其中的 CLI。使用绝对路径调用它，切换工作目录后仍能定位 SDK 下的构建脚本以及自行准备的[原厂 ZIP](../../vendor/README.md) 和 [SWDConsole](dev_debug_toolchain.md)（预检也需要）。
 
 ## 2. 在仓库旁新建项目
 

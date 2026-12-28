@@ -6,7 +6,7 @@
 ## 5 条铁律
 
 1. **禁止根目录散落过程文档。**
-   仓库根目录只允许：`AGENTS.md`、`README.md`、`Cargo.toml`、`Cargo.lock`、`.gitignore`、`.gitattributes`、
+   仓库根目录只允许：`AGENTS.md`、`README.md`、`LICENSE-MIT`、`LICENSE-APACHE`、`Cargo.toml`、`Cargo.lock`、`.gitignore`、`.gitattributes`、
    `.cargo/`、`crates/`、`apps/`、`tools/`、`docs/`、`vendor/`、`dist/`。
    调研笔记、实验记录、临时报告一律不要放根目录；需要长期保留的结论写进 `docs/` 对应主题文件。
 
@@ -20,8 +20,9 @@
    `*_fbf.bin`、`*.zip`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`
    全部写入 `dist/<App>/`。外部独立项目在自身的 `dist/<binary>/` 或指定的独占输出目录构建。
    不得清空外部路径。独立项目集成测试仅用仓库外自建的临时项目，退出时清理。不要提交构建产物。
-   [vendor/README.md](vendor/README.md) 列出的两个原厂 ZIP 是只读构建输入，按原始字节入库。不得用生成的刷机包替换。
-   厂商主机工具仅例外保留 `tools/swdconsole/SWDConsole.exe`（4.9.1.3，7,515,648 B，摘要见开发与调试工具链 §1.1）。
+   [vendor/README.md](vendor/README.md) 列出的两个原厂 ZIP 是只读构建输入，私有开发副本按原始字节保存。不得用生成的刷机包替换。
+   私有开发副本的厂商主机工具仅例外保留 `tools/swdconsole/SWDConsole.exe`（4.9.1.3，7,515,648 B，摘要见开发与调试工具链 §1.1）。
+   公开源码版不得包含这三份厂商文件、带原厂镜像的构建产物或含这些文件的历史。检查所有待发布引用，勿直接公开开发仓库。
 
 4. **文档原地更新，不堆勘误。**
    `docs/` 里的文档只保留**当前最终事实**：发现错误就直接改正文（连同表格/数字/哈希），
@@ -121,7 +122,7 @@ tools/ec200a-cli/           Windows 独立主机包，new / build / flash / moni
 tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/tooling/dev_debug_toolchain.md
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       README.md 总索引，hal/ 接口与选脚、abi/ 底座与导出、net/ 网络、tooling/ 主机工具链
-vendor/                     随仓库保存的 BETA0001 布局参考包和 BETA0002 源包，摘要见 vendor/README.md
+vendor/                     本地只读的 BETA0001 布局参考包和 BETA0002 源包，摘要见 vendor/README.md
 dist/<App>/                 构建产物（gitignore）
 ```
 
@@ -237,7 +238,7 @@ dist/<App>/                 构建产物（gitignore）
   `..._<App>_fbf.bin`、`..._orig_roundtrip.zip`（纯 BETA0002 底座回环验证包）、
   `app.bin`、`<App>.raw.bin`、`<App>.elf`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`。
 * **Git**：提交前核对 `git status`，`target/`、`dist/`、`tools/scratch/` 已忽略。
-  提交说明写清改动点与 `build.ps1` 结果。除上述两个原厂 ZIP 和厂商主机工具外，不提交二进制、压缩包或设备 Dump。
+  提交说明写清改动点与 `build.ps1` 结果。除私有开发副本中的上述两个原厂 ZIP 和厂商主机工具外，不提交二进制、压缩包或设备 Dump。
 * **Git 提交标题**必须使用 Conventional Commits 格式 `<type>(<scope>): <subject>`，包括纯文档提交。
   `type` 仅允许 `feat`、`fix`、`refactor`、`perf`、`docs`、`test`、`build`、`ci`、`chore`、`style`、`revert` 和 `diag`（诊断与定位）。
   `scope` 必填，用小写模块或目录名，如 `cli`、`tools`、`net`、`net_demo`。英文冒号后空一格，`subject` 简述具体改动。

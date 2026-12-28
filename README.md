@@ -1,8 +1,10 @@
 # ec200a-rs
 
+> **非官方独立开源项目** · [MIT 或 Apache-2.0](#许可与第三方材料)。本项目与 Quectel（移远通信）、ASR 无关联，未经两家公司背书。公开源码版不分发原厂固件或下载工具。刷机可能导致设备变砖、数据丢失，错误接线或电平可能损坏硬件。请自行确认授权、备份和恢复手段并承担风险。
+
 在 **EC200A-CNHA（ASR1803S，ARMv7-R）** 上用 Rust 编写 `no_std` 应用。原厂 OSLO 负责启动、ThreadX、蜂窝协议栈和 lwIP，Rust 接管 APP 入口。仓库提供三个底层 crate、五个可运行的示例，以及 Windows 主机工具 `ec200a-cli`。
 
-**适用底座为 BETA0002 发布包中的 BETA0905。** 地址、结构体和调用约定均按该版本核对。两份[原厂 ZIP 与 SHA-256](vendor/README.md) 已随仓库保存。BETA0001 只提供打包布局，禁止使用其中的 BETA0606 镜像。
+**适用底座为 BETA0002 发布包中的 BETA0905。** 地址、结构体和调用约定均按该版本核对。打包需要两份原厂 ZIP。[从移远下载 BETA0002](https://www.quectel.com.cn/wp-content/uploads/2026/03/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip)，另从获授权的渠道取得 BETA0001，按[文件名与 SHA-256](vendor/README.md) 核对后原样放入 `vendor/`。BETA0001 仅提供打包布局，禁止使用其中的 BETA0606 镜像。
 
 [首次构建](#首次构建) · [5 分钟新建独立项目](docs/tooling/quickstart.md) · [选择示例](#选择示例) · [主机工具](#主机工具) · [串口命令](#串口命令) · [开发与验证](#开发与验证) · [文档索引](#文档索引)
 
@@ -40,7 +42,7 @@ pwsh -NoProfile -File tools/build.ps1 -App bringup
 | `<App>.raw.bin`、`app.bin`、`*_<App>_fbf.bin` | 平坦镜像、LZMA 压缩后的 APP、更新 APP 窗口及校验字段的 FBF |
 | `SHA256SUMS.txt` | raw、APP、ZIP、FBF 和回环包的摘要。ELF 需单独用 `Get-FileHash` 核对 |
 
-要在自己的仓库开发，按[5 分钟新建独立项目](docs/tooling/quickstart.md)用 `ec200a-cli new` 生成带独立锁文件的零分配工程。用 `ec200a-cli flash --project . --build --dry-run` 完成离线构建、打包和预检。SDK 提供链接脚本和原厂 ZIP。
+要在自己的仓库开发，按[5 分钟新建独立项目](docs/tooling/quickstart.md)用 `ec200a-cli new` 生成带独立锁文件的零分配工程。用 `ec200a-cli flash --project . --build --dry-run` 完成离线构建、打包和预检。SDK 自动导出链接脚本，打包复用 SDK 本地的两份原厂 ZIP。
 
 ## 选择示例
 
@@ -54,7 +56,7 @@ pwsh -NoProfile -File tools/build.ps1 -App bringup
 
 ## 主机工具
 
-[ec200a-cli](tools/ec200a-cli/) 是独立的 Windows Cargo 包，拥有自己的锁文件。根工作区通过 `workspace.exclude` 隔离主机依赖。若将仓库放在另一个 Cargo workspace 内，外层配置可能干扰独立 CLI 构建。以下示例沿用刚构建的 `bringup`，只做预检。
+[ec200a-cli](tools/ec200a-cli/) 是独立的 Windows Cargo 包，拥有自己的锁文件。根工作区通过 `workspace.exclude` 隔离主机依赖。若将仓库放在另一个 Cargo workspace 内，外层配置可能干扰独立 CLI 构建。以下示例沿用刚构建的 `bringup`，只做预检。预检也需要下载引擎。请从有权使用的 QPYcom 发行包取得 `SWDConsole.exe`，放在 `tools/swdconsole/`，并核对[版本与 SHA-256](docs/tooling/dev_debug_toolchain.md) §1.1。
 
 ```powershell
 # 仅首次缺少主机依赖缓存时需要联网执行下一行
@@ -68,7 +70,7 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 
 > **全包下载有擦写风险。** 去掉 `--dry-run` 将启动真实下载流程，`--app` 仅选择固件包。引导区、FS_U、FS_B、WIFI 和 CALW 都可能被改写。先阅读[刷机条件与实测](docs/tooling/dev_debug_toolchain.md) §1.3–1.4，确认备份、独立恢复途径、供电和唯一目标设备。`--probe-console` 也会启动真实引擎。
 
-- **下载**使用仓库内的 SWDConsole 和 Windows ConPTY（Windows 10 1809 起或 Windows 11）。`--repl-port COMx` 指定 REPL 口，`--ping` 在重枚举后最多探测 30 秒，`bringup` 不支持。存活探测失败时先看串口日志，不要自动重刷。
+- **下载**使用本地准备的 SWDConsole 和 Windows ConPTY（Windows 10 1809 起或 Windows 11）。`--repl-port COMx` 指定 REPL 口，`--ping` 在重枚举后最多探测 30 秒，`bringup` 不支持。存活探测失败时先看串口日志，不要自动重刷。
 - **监控**用 `& $cli monitor --timestamps --reconnect` 自动选择唯一 REPL。可加 `--port COM19 --baud 115200` 指定端口和速率，`--log <路径>` 追加接收日志。回车发送一行，Ctrl+C 退出。真实下载可加 `--monitor` 在成功后直接接管串口。
 - **接收**用 `ramdump` 等待已进入原厂 Dump 模式的 `2C7C:6000` 设备。它会发送协议控制字节，不负责触发断言。实机准备与恢复流程见[工具链 §4.3.4](docs/tooling/dev_debug_toolchain.md)。
 - **回放**用 `gdb` 读取私有 Dump 或黑匣子文本。提供配对 ELF 后自动启动 PATH 中的 `arm-none-eabi-gdb`，无需连接模组。将下面的目录和 ELF 换成自己的配对文件。
@@ -154,3 +156,9 @@ python -B tools/test_hal.py
 | 片内能力与外设 | [片上外设、低功耗、选脚与验收](docs/hal/power_and_onchip_periph.md) · [QuecPython 模块、USB、短信和 NV](docs/abi/qpy_onchip_abi.md) · [引脚与总线](docs/hal/pinout_periph.md) · [RMII、低功耗与文件系统](docs/abi/eth_pm_abi.md) |
 | 网络 | [蜂窝信号](docs/net/cellular_abi.md) · [PDP、lwIP 和异步调度](docs/net/net_abi.md) · [TLS](docs/net/tls_abi.md) · [RNDIS、转发与防火墙](docs/net/net_firewall_abi.md) |
 | OSLO 接口 | [能力评估](docs/abi/oslo_capabilities.md) · [导出表说明](docs/abi/oslo_exports.md) · [导出 CSV](docs/abi/oslo_exports.csv) · [ql 系列符号表](docs/abi/ql_symbols.csv) |
+
+## 许可与第三方材料
+
+本项目原创代码和文档采用 `MIT OR Apache-2.0`，可任选 [MIT](LICENSE-MIT) 或 [Apache License 2.0](LICENSE-APACHE)。依赖及第三方材料仍适用各自条款。示例的公共根证书来源、MPL-2.0 告知和指纹见[信任根说明](docs/net/tls_abi.md#demo-roots)。
+
+公开发布前须排除私有开发副本中的两份原厂 ZIP、`SWDConsole.exe`、带原厂镜像的构建产物及包含它们的历史。下载链接仅供取得原件，不授予再分发权。原包内的 Beta 声明限功能验证，禁止用于批量生产。
