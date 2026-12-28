@@ -199,6 +199,9 @@ unsafe fn dispatch(cmd: &[u8]) {
 // Background ThreadX thread: mutex + queue producer, cross-thread block_on
 // ===========================================================================
 
+/// # Safety
+/// Start one background producer after publishing SHARED and initializing
+/// the Embassy time driver. The shared queue and mutex must outlive the task.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn os_bg_entry(_arg: usize) {
     let sh = shared();
@@ -260,7 +263,7 @@ async fn stats_task() {
         }
 
         tick = tick.wrapping_add(1);
-        if tick % 10 == 0 {
+        if tick.is_multiple_of(10) {
             print_stats();
         }
     }
@@ -326,6 +329,9 @@ fn idle() -> ! {
     }
 }
 
+/// # Safety
+/// The runtime must call this once on the APP thread after OSLO hand-off,
+/// with interrupts enabled and exclusive access to Port3 initialization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_main(_arg: usize) {
     unsafe {

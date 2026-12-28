@@ -196,6 +196,9 @@ async fn command_task() {
 // Application task entry (called by ec200a-rt's `[app+8]` task creation)
 // ===========================================================================
 
+/// # Safety
+/// The runtime must call this once on the APP thread after OSLO hand-off,
+/// with interrupts enabled and exclusive access to Port3 initialization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_main(_arg: usize) {
     unsafe {

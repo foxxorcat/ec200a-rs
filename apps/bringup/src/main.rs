@@ -152,6 +152,10 @@ unsafe fn poll_rx(rx: &mut Rx) {
 
 /// Application task.  `_arg` is the (null) argument passed to
 /// `ql_rtos_task_create`; never returns.
+///
+/// # Safety
+/// The runtime must call this once on the APP thread after OSLO hand-off,
+/// with interrupts enabled and exclusive access to Port3 initialization.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rust_main(_arg: usize) {
     unsafe {
