@@ -26,6 +26,6 @@ python -B tools/tests/check_docs.py
 
 - [test_hal.py](tests/test_hal.py) 编译 [ARM 契约](tests/hal_contracts.rs)和[主机测试](tests/hal_host.rs)，并调用可独立运行的 [test_proxy.py](tests/test_proxy.py)。[UDP 替身](tests/udp_mock.rs)由两套主机测试共用。
 - [test_vendor_inputs.py](tests/test_vendor_inputs.py) 默认使用临时样本。将 `EC200A_VENDOR_CACHE` 指向含[原厂下载包](../vendor/README.md)的目录可额外验证真实缓存及复用，全程禁止网络回退。
-- [check_docs.py](tests/check_docs.py) 检查仓库内的 Markdown 相对链接和锚点。CLI 集成测试的工具与产物要求见[开发与验证](../README.md#开发与验证)。
+- [check_docs.py](tests/check_docs.py) 检查仓库内的 Markdown 相对链接和锚点。CLI 集成测试的工具与产物要求见[开发与测试](../README.md#开发与测试)。
 
 `tools/.venv/`、`tools/swdconsole/` 和 `tools/scratch/` 仅供本机使用，不提交环境、厂商工具或原始日志。

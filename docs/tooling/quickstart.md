@@ -1,6 +1,6 @@
 # 5 分钟新建独立项目
 
-适用于 EC200A-CNHA 的 BETA0905 底座。Windows x64 主机准备好 [Rust 和 Python](../../README.md#首次构建) 后，在 SDK 根目录运行。命令无需 `.ps1` 或特定终端，预检全程无需模组。
+适用于 EC200A-CNHA 的 BETA0905 底座。Windows x64 主机准备好 [Rust 和 Python](../../README.md#快速开始) 后，在 SDK 根目录运行。命令无需 `.ps1` 或特定终端，预检全程无需模组。
 
 ## 1. 新建、构建并预检
 

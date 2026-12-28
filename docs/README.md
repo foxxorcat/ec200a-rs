@@ -24,6 +24,7 @@
 
 - [工具索引](../tools/README.md)列出构建脚本、离线测试和文档检查入口。
 - [5 分钟新建独立项目](tooling/quickstart.md)用 `cargo ec200a init` 一次准备 SDK、新建、构建并预检，也可使用离线缓存。
+- [示例串口命令](tooling/demo_commands.md)列出五个示例的连接方法、网络命令、外设环回接线及可能写入数据或复位的操作。
 - [下载、调试与故障回放](tooling/dev_debug_toolchain.md)涵盖全包擦写范围、CLI 验收、JTAG、原厂 Dump 和 GDB。
 - [原厂输入](../vendor/README.md)记录包的用途与摘要。[IDA 工具](../tools/ida/README.md)说明如何只读复核 ABI。
 
