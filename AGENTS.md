@@ -16,28 +16,26 @@
    一次性试验放 `tools/scratch/`（已 gitignore），用完即弃。
 
 3. **构建产物放在专用输出目录。**
-   `cargo build` 产物在 `target/`（gitignore）。仓库示例由 `build.ps1` 把 ELF 副本、`*.raw.bin`、`app.bin`、
+   `cargo build` 产物在 `target/`（gitignore）。仓库示例由 `ec200a-cli build` 把 ELF 副本、`*.raw.bin`、`app.bin`、
    `*_fbf.bin`、`*.zip`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`
    全部写入 `dist/<App>/`。外部独立项目在自身的 `dist/<binary>/` 或指定的独占输出目录构建。
    不得清空外部路径。独立项目集成测试仅用仓库外自建的临时项目，退出时清理。不要提交构建产物。
-   [vendor/README.md](vendor/README.md) 列出的两个原厂 ZIP 是只读构建输入，私有开发副本按原始字节保存。不得用生成的刷机包替换。
-   私有开发副本的厂商主机工具仅例外保留 `tools/swdconsole/SWDConsole.exe`（4.9.1.3，7,515,648 B，摘要见开发与调试工具链 §1.1）。
-   公开源码版不得包含这三份厂商文件、带原厂镜像的构建产物或含这些文件的历史。检查所有待发布引用，勿直接公开开发仓库。
+   由 `cargo ec200a init` 按[来源和摘要](vendor/README.md)准备本地参考包与下载引擎。严禁将厂商文件、带原厂镜像的构建产物、私有备份或含这些文件的历史纳入公开仓库。
 
 4. **文档原地更新，不堆勘误。**
    `docs/` 里的文档只保留**当前最终事实**：发现错误就直接改正文（连同表格/数字/哈希），
    不要追加 "勘误/更正/历史记录/旧版本" 之类的段落或作废表格。过时内容直接删除；
    需要考古请查只读归档（见下）。
 
-5. **每次改代码必须通过 `tools/build.ps1`。**
+5. **每次改代码必须通过 Rust CLI 的五应用构建。**
    任何对 `crates/`、`apps/`、`tools/`、`Cargo.toml`、链接脚本的改动，提交前必须运行：
 
-   ```powershell
-   pwsh -File tools/build.ps1 -App bringup
-   pwsh -File tools/build.ps1 -App embassy_demo
-   pwsh -File tools/build.ps1 -App os_demo
-   pwsh -File tools/build.ps1 -App net_demo
-   pwsh -File tools/build.ps1 -App periph_demo
+   ```text
+   cargo --offline ec200a build --app bringup
+   cargo --offline ec200a build --app embassy_demo
+   cargo --offline ec200a build --app os_demo
+   cargo --offline ec200a build --app net_demo
+   cargo --offline ec200a build --app periph_demo
    ```
 
    要求每个应用的 `check.txt`（汇编/ABI/镜像检查：通用 + 该 app 专属断言）、`verify.txt`（ZIP 校验）、
@@ -111,18 +109,20 @@ apps/periph_demo/           零分配强类型/异步外设验证（Peripherals:
                             WDT 与监督复位每次启动二选一。WDT STALL 必须在 30 s 内另发确认行，复位试验最后做。
                             环回各串 1 kΩ，GPIO28/PWM0(脚1)→GPIO29(脚2)、UART1 63/66、SPI0 38/39。
                             I2C 41/42 需外部 1.8 V 上拉
-tools/build.ps1             唯一构建入口（cargo → llvm-objcopy → LZMA → check → pack → verify；
-                            -App bringup|embassy_demo|os_demo|net_demo|periph_demo，外部项目用 -ManifestPath 和可选 -OutDir）
+tools/ec200a-cli/src/build.rs   Rust 主机构建入口（Cargo → objcopy → LZMA → check → pack → verify → 回环）
+                                内置应用用 --app，独立项目用 --project / --manifest-path 和可选 --out-dir
+tools/vendor_inputs.py      init 的下载、摘要核对与本地参考包转换，测试见 tools/test_vendor_inputs.py
+tools/build.ps1             旧调用方兼容转发，不含构建逻辑，CLI 无需该文件
 tools/lzma_alone.py         raw → LZMA-alone app.bin
 tools/test_hal.py           ARM Trait 约束与借用反例、主机外设测试、TCP 与代理模拟（含 test_proxy.py）
 tools/check_image.py        汇编/ABI/镜像核对（Capstone + nm；通用 ABI/防呆/heap/LZMA + 按 --app 专属断言）
 tools/pack_zip.py           生成单层 ZIP（布局借 BETA0001，镜像 100% 取 BETA0002）
 tools/verify_zip.py         ZIP 校验（硬断言 FBF == 9,534,100 B）
-tools/ec200a-cli/           Windows 独立主机包，new / build / flash / monitor / ramdump / gdb，独立锁文件
+tools/ec200a-cli/           Windows 独立主机包，init / new / build / flash / monitor / ramdump / gdb，独立锁文件
 tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/tooling/dev_debug_toolchain.md
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       README.md 总索引，hal/ 接口与选脚、abi/ 底座与导出、net/ 网络、tooling/ 主机工具链
-vendor/                     本地只读的 BETA0001 布局参考包和 BETA0002 源包，摘要见 vendor/README.md
+vendor/                     仅本机保留 BETA0002 SDK 参考包，摘要见 vendor/README.md
 dist/<App>/                 构建产物（gitignore）
 ```
 
@@ -131,8 +131,8 @@ dist/<App>/                 构建产物（gitignore）
 * 本仓库所有地址/镜像属 **BETA0002 / BETA0905**：FBF `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_fbf.bin`
   = **9,534,100 B**，OSLO `FALCON_CP_MIFI_TX_lzma.bin` = **6,111,232 B**，APP 窗口 `0x60000`，
   resolver 槽 `[0x06BF2F84] = 0x06ACB071`。
-* `vendor/QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip`（FBF **BETA0606** 9,418,516 B / OSLO 6,021,120 B）
-  **只作为单层 ZIP 布局/压缩模板**，禁止取其任何镜像字节。`tools/verify_zip.py` 会硬拒绝 9,418,516 B 的 FBF。
+* BETA0001 历史包（FBF **BETA0606** 9,418,516 B / OSLO 6,021,120 B）
+  **仅在 `tools/vendor_inputs.py` 记录单层布局和压缩规则**，禁止取其任何镜像字节。`tools/verify_zip.py` 会硬拒绝 9,418,516 B 的 FBF。
 * 改 `ec200a-sys` 地址前，必须先在归档的 BETA0905 反汇编里核对（`docs/abi/ql_symbols.csv` 为准）。
 
 ## 只读逆向归档（不要修改/删除）
@@ -163,7 +163,7 @@ dist/<App>/                 构建产物（gitignore）
   `test = false`（lib 另有 `doctest = false`、`bench = false`）——**不要删掉这些字段**，否则
   `cargo check --all-targets` / rust-analyzer 会报 `can't find crate for test`。
   `cargo check --all-targets`、`cargo build --release`、`cargo test` 都应静默成功；逻辑验证不靠
-  `cargo test`。修改 HAL 时运行 `python -B tools/test_hal.py`，并保留 `tools/build.ps1` 的镜像与 ZIP 校验。
+  `cargo test`。修改 HAL 时运行 `python -B tools/test_hal.py`，并保留 Rust CLI 的镜像与 ZIP 校验。
   edition 2024 写法：`unsafe fn` 内的 unsafe 操作也要显式 `unsafe { }` 块；`extern` 块写 `unsafe extern`；
   属性写 `#[unsafe(no_mangle)]` / `#[unsafe(link_section = ...)]` / `#[unsafe(naked)]`。
 * **文档**　[分类总索引](docs/README.md)、[HAL 接口与迁移](docs/hal/hal_api.md)（Trait、错误和编译期借用边界）、
@@ -238,7 +238,7 @@ dist/<App>/                 构建产物（gitignore）
   `..._<App>_fbf.bin`、`..._orig_roundtrip.zip`（纯 BETA0002 底座回环验证包）、
   `app.bin`、`<App>.raw.bin`、`<App>.elf`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`。
 * **Git**：提交前核对 `git status`，`target/`、`dist/`、`tools/scratch/` 已忽略。
-  提交说明写清改动点与 `build.ps1` 结果。除私有开发副本中的上述两个原厂 ZIP 和厂商主机工具外，不提交二进制、压缩包或设备 Dump。
+  提交说明写清改动点与五应用构建结果。不提交二进制、压缩包或设备 Dump。
 * **Git 提交标题**必须使用 Conventional Commits 格式 `<type>(<scope>): <subject>`，包括纯文档提交。
   `type` 仅允许 `feat`、`fix`、`refactor`、`perf`、`docs`、`test`、`build`、`ci`、`chore`、`style`、`revert` 和 `diag`（诊断与定位）。
   `scope` 必填，用小写模块或目录名，如 `cli`、`tools`、`net`、`net_demo`。英文冒号后空一格，`subject` 简述具体改动。

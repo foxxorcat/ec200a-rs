@@ -355,7 +355,7 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   REPL 稳定输出 `pure rust alive #<n>`（每秒递增）；发送 `BOOT` 后打印
   `"DL magic set, reset to download"` 并切换出下载口。
 * 版本防呆：在 BETA0606 镜像上（同址 `[0x06BF2F84]=0x04000092`）不建任务、不复位，OSLO/AT 存活。
-* `tools/build.ps1` 五个应用的 `check.txt` 均通过，`bringup` 33/33，`embassy_demo` 42/42，
+* `ec200a-cli build` 五个应用的 `check.txt` 均通过，`bringup` 33/33，`embassy_demo` 42/42，
   `os_demo` 36/36，`net_demo` 45/45，`periph_demo` 41/41。各自的 `verify.txt` 23/23 和
   `verify_orig_roundtrip.txt` 22/22 均通过。
 * `embassy_demo` **真机验证通过**（`96d69b2` 构建：raw 13,016 B / heap 1,296,880 B）：`Timer::after_secs(1)`

@@ -292,7 +292,7 @@ python -B tools/test_hal.py
 
 [核] 本机 Rust 1.97.1，按 feature 依赖闭包去重后的 **1,000 组配置** 均通过 HAL Clippy 与 Rustdoc 的 `-D warnings`。组合是 5 种外设状态（关、periph、eh02、pwm、eh02+pwm）× 2 种 power-control × 5 种网络状态（关、net、tls、cellular-control、tls + cellular-control）× 2 种 embassy × 2 种 eio06 × 5 种随机数状态（关、rng、两个旧版本各自单开、两者同时开）。Rustdoc 使用 `--no-deps`。四路并行时有一次搜索索引分配失败，保留已通过的 496 组，原失败配置和其余 503 组均单路生成文档。两类检查分别对照清单核验，无重复或遗漏。全开配置另通过 ARM release 构建。`ec200a-rt` 另通过全 feature Clippy 和 Rustdoc。Windows 主机链接器仍输出 `corrupt .drectve at end of def file` 警告。
 
-[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。基线由 `3c87a4e` 的 88 个输入文件独立构建，逐文件核对 Git 对象 ID 并使用全新目标目录。P2 和 P3 的五套原始镜像与 `app.bin` 分别逐字节相同。拆分两项控制权限后再次对照 `7ea03ec`，下表五套原始镜像及 `app.bin` 仍逐字节相同，两份主仓库锁文件也保持不变。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。主机 CLI 离线运行 `--include-ignored`，41 个单元测试、6 个离线集成测试和 1 个外部项目测试通过。历史 32 MiB Dump 使用同版归档 ELF，187 线程、7/7 处 OSLO CFI、线程 1/184/186/187 回放通过。该样本用于回归旧布局，未包含新增 Rust Panic。
+[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `ec200a-cli build`。下表为 LZMA 压缩后的 `app.bin` 字节数。基线由 `3c87a4e` 的 88 个输入文件独立构建，逐文件核对 Git 对象 ID 并使用全新目标目录。P2 和 P3 的五套原始镜像与 `app.bin` 分别逐字节相同。拆分两项控制权限后再次对照 `7ea03ec`，下表五套原始镜像及 `app.bin` 仍逐字节相同，两份主仓库锁文件也保持不变。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。主机 CLI 离线运行 `--include-ignored`，41 个单元测试、6 个离线集成测试和 1 个外部项目测试通过。历史 32 MiB Dump 使用同版归档 ELF，187 线程、7/7 处 OSLO CFI、线程 1/184/186/187 回放通过。该样本用于回归旧布局，未包含新增 Rust Panic。
 
 | 应用 | `3c87a4e` (B) | P2 + P3 (B) | 增量 (B) | 镜像检查通过数 | 两版 `app.bin` 的 SHA-256 |
 |---|---:|---:|---:|---:|---|

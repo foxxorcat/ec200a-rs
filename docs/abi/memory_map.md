@@ -100,7 +100,7 @@ OSLO 镜像最高地址 ≈ `0x06BF9854`。本仓库用到的固定地址（`cra
 * **heap 区** `[__heap_start, __heap_end) = [ALIGN8(__bss_end), 0x07470000)`：link.ld 导出符号，
   `ec200a_rt::heap_region()` 返回 `(start, size)`。`ec200a-rt`/`ec200a-hal` **不含分配器**；
   由应用决定用量并声明自己的 `#[global_allocator]`（`apps/embassy_demo` 用 `embedded_alloc::LlffHeap` 取整段）。
-* 镜像实例（`tools/build.ps1` 产物）：
+* 镜像实例（`ec200a-cli build` 产物）：
 
   | 应用 | raw 文件 | `.bss` | `__heap_start` | heap 大小 |
   |---|---|---|---|---|

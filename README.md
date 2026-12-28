@@ -4,49 +4,41 @@
 
 在 **EC200A-CNHA（ASR1803S，ARMv7-R）** 上用 Rust 编写 `no_std` 应用。原厂 OSLO 负责启动、ThreadX、蜂窝协议栈和 lwIP，Rust 接管 APP 入口。仓库提供三个底层 crate、五个可运行的示例，以及 Windows 主机工具 `ec200a-cli`。
 
-**适用底座为 BETA0002 发布包中的 BETA0905。** 地址、结构体和调用约定均按该版本核对。打包需要移远提供的 [BETA0002](https://www.quectel.com.cn/wp-content/uploads/2026/03/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip) 和 [BETA0001](https://developer.quectel.com/wp-content/uploads/2024/09/QPY_OCPU_BETA0001_EC200A_CNHA_FW.zip)。按[原厂文件名与 SHA-256](vendor/README.md#固件包) 核对后原样放入 `vendor/`。BETA0001 仅提供打包布局，禁止使用其中的 BETA0606 镜像。
+**适用底座为 BETA0002 发布包中的 BETA0905。** 地址、结构体和调用约定均按该版本核对。首次初始化由 Rust CLI 从移远下载 [BETA0002 与 QPYcom](vendor/README.md#固件包)，核对 SHA-256 后在本地准备构建输入。BETA0001 只提供已核对的布局规则，不需要下载，禁止混入 BETA0606 镜像。
 
 [首次构建](#首次构建) · [5 分钟新建独立项目](docs/tooling/quickstart.md) · [选择示例](#选择示例) · [主机工具](#主机工具) · [串口命令](#串口命令) · [开发与验证](#开发与验证) · [HAL 路线图](#hal-路线图) · [文档索引](#文档索引)
 
 ## 首次构建
 
-下面的命令在仓库根目录用 **PowerShell 7** 执行。构建和离线预检都不需要连接模组。
+在 Windows x64 上安装近期稳定版 Rust（rustup、Cargo 和主机链接器）与 64 位 Python 3，确保 `cargo` 和 `python` 在 PATH 中。实测 Rust 1.97.1、Python 3.12。以下命令在 **SDK 根目录**执行，无需 PowerShell，也无需连接模组。
 
-| 工具 | 要求 |
-|---|---|
-| Rust 与 Cargo | 支持 edition 2024 的近期稳定版，实测 1.97.1。固件目标由 [.cargo/config.toml](.cargo/config.toml) 固定为 `armv7r-none-eabi` |
-| Python 3 | 需要 `capstone` 和标准库 `lzma`，实测 Python 3.12、Capstone 5.0.7。可用 `-Python <python.exe 路径>` 或 `EC200A_PYTHON` 指定解释器 |
-| 二进制工具 | PATH 中提供 `llvm-objcopy` 和 `llvm-nm`，或 `arm-none-eabi-objcopy` 和 `arm-none-eabi-nm`。也可用 `EC200A_OBJCOPY`、`EC200A_NM` 指定完整路径 |
+**新建自己的项目**只需一条命令。目标目录须不存在。首次使用前请阅读[厂商 Beta 使用限制](vendor/README.md)，原包限功能验证，禁止批量生产。
 
-首次准备环境时按需安装目标和 Python 包，并缓存固件依赖。已备齐缓存可跳过这一步。
-
-```powershell
-rustup target add armv7r-none-eabi
-python -m pip install capstone
-python -c "import capstone, lzma"
-cargo fetch --locked --target armv7r-none-eabi
+```text
+cargo ec200a init ../my-board --name my-board
 ```
 
-先构建最小心跳应用。将 `bringup` 换成下表中的应用名即可构建其他示例。
+看到 `BUILD PASS  app=my-board` 和 `DRY RUN PASS app=my-board` 即完成。项目和产物在 `../my-board/`，日后改代码直接执行 `cargo --offline ec200a flash --project ../my-board --build --dry-run`。详见[独立项目指南与离线缓存](docs/tooling/quickstart.md)。
 
-```powershell
-pwsh -NoProfile -File tools/build.ps1 -App bringup
+**只想试内置示例**时，省略 `init` 的项目路径。已做过初始化就从第二行开始。
+
+```text
+cargo ec200a init
+cargo --offline ec200a build --app bringup
 ```
 
-[构建脚本](tools/build.ps1) 完成编译、压缩、镜像检查、打包和原包回环。检查 `dist/bringup/` 中的 `check.txt`、`verify.txt` 和 `verify_orig_roundtrip.txt`，三份报告都应显示 PASS。主机预检需要这三份报告，请保留默认回环步骤。
+[Cargo 别名](.cargo/config.toml)用独立锁文件构建并运行主机 CLI。`init` 按需补齐 ARM 目标、LLVM 工具、固件依赖和 Capstone。首次联网时会校验[下载文件与本地参考包](vendor/README.md)。后续[构建](tools/ec200a-cli/src/build.rs)直接调 Cargo、二进制工具和 Python，依次完成编译、压缩、镜像检查、打包和原包回环。`dist/bringup/` 中的 `check.txt`、`verify.txt` 和 `verify_orig_roundtrip.txt` 都应显示 PASS。
 
 | `dist/<App>/` 中的产物 | 用途 |
 |---|---|
 | `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_<App>.zip` | 该应用的全包下载镜像。`*_orig_roundtrip.zip` 仅用于校验原厂包回环 |
-| `<App>.elf` | 保留调试符号，须与运行固件配对。**重新构建同名应用会清空该输出目录**，调试前请另存 ELF |
+| `<App>.elf` | 保留调试符号，须与运行固件配对。**重新构建会替换同名产物**，调试前请另存 ELF |
 | `<App>.raw.bin`、`app.bin`、`*_<App>_fbf.bin` | 平坦镜像、LZMA 压缩后的 APP、更新 APP 窗口及校验字段的 FBF |
-| `SHA256SUMS.txt` | raw、APP、ZIP、FBF 和回环包的摘要。ELF 需单独用 `Get-FileHash` 核对 |
-
-要在自己的仓库开发，按[5 分钟新建独立项目](docs/tooling/quickstart.md)用 `ec200a-cli new` 生成带独立锁文件的零分配工程。用 `ec200a-cli flash --project . --build --dry-run` 完成离线构建、打包和预检。SDK 自动导出链接脚本，打包复用 SDK 本地的两份原厂 ZIP。
+| `SHA256SUMS.txt` | raw、APP、ZIP、FBF 和回环包的摘要。ELF 需单独核对 |
 
 ## 选择示例
 
-| `-App` | 适合验证 | 上电行为与第一条检查 |
+| `--app` | 适合验证 | 上电行为与第一条检查 |
 |---|---|---|
 | [bringup](apps/bringup/src/main.rs) | 最小启动、USB port 3 | 每秒输出 `pure rust alive #…`。仅轮询，不支持 `PING` |
 | [embassy_demo](apps/embassy_demo/src/main.rs) | Embassy 定时器和应用层堆 | 每秒输出心跳与堆统计，`MEM` 查询堆范围及用量 |
@@ -56,14 +48,10 @@ pwsh -NoProfile -File tools/build.ps1 -App bringup
 
 ## 主机工具
 
-[ec200a-cli](tools/ec200a-cli/) 是独立的 Windows Cargo 包，拥有自己的锁文件。根工作区通过 `workspace.exclude` 隔离主机依赖。若将仓库放在另一个 Cargo workspace 内，外层配置可能干扰独立 CLI 构建。以下示例沿用刚构建的 `bringup`，只做预检。预检也需要下载引擎。请从 [QPYcom 4.2.0](vendor/README.md#主机工具) 取得 `SWDConsole.exe`，放在 `tools/swdconsole/`，并核对[版本与 SHA-256](docs/tooling/dev_debug_toolchain.md) §1.1。
+[ec200a-cli](tools/ec200a-cli/) 是独立的 Windows Cargo 包，拥有自己的锁文件。根工作区通过 `workspace.exclude` 隔离主机依赖。以下命令复用刚构建的 `bringup`。预检会校验 `init` 提取的 [SWDConsole](docs/tooling/dev_debug_toolchain.md#11-本机引擎和实际参数) 的副本。
 
-```powershell
-# 仅首次缺少主机依赖缓存时需要联网执行下一行
-cargo fetch --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --locked
-cargo build --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --release --offline --locked
-$cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli.exe"
-& $cli flash --app bringup --dry-run
+```text
+cargo --offline ec200a flash --app bringup --dry-run
 ```
 
 看到 `DRY RUN PASS app=bringup` 表示镜像、布局、目录可写性和引擎副本通过检查。`--dry-run` 不枚举 USB、不开串口、不启动下载器。
@@ -71,13 +59,13 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 > **全包下载有擦写风险。** 去掉 `--dry-run` 将启动真实下载流程，`--app` 仅选择固件包。引导区、FS_U、FS_B、WIFI 和 CALW 都可能被改写。先阅读[刷机条件与实测](docs/tooling/dev_debug_toolchain.md) §1.3–1.4，确认备份、独立恢复途径、供电和唯一目标设备。`--probe-console` 也会启动真实引擎。
 
 - **下载**使用本地准备的 SWDConsole 和 Windows ConPTY（Windows 10 1809 起或 Windows 11）。`--repl-port COMx` 指定 REPL 口，`--ping` 在重枚举后最多探测 30 秒，`bringup` 不支持。存活探测失败时先看串口日志，不要自动重刷。
-- **监控**用 `& $cli monitor --timestamps --reconnect` 自动选择唯一 REPL。可加 `--port COM19 --baud 115200` 指定端口和速率，`--log <路径>` 追加接收日志。回车发送一行，Ctrl+C 退出。真实下载可加 `--monitor` 在成功后直接接管串口。
+- **监控**用 `cargo --offline ec200a monitor --timestamps --reconnect` 自动选择唯一 REPL。可加 `--port COM19 --baud 115200` 指定端口和速率，`--log <路径>` 追加接收日志。回车发送一行，Ctrl+C 退出。真实下载可加 `--monitor` 在成功后直接接管串口。
 - **接收**用 `ramdump` 等待已进入原厂 Dump 模式的 `2C7C:6000` 设备。它会发送协议控制字节，不负责触发断言。实机准备与恢复流程见[工具链 §4.3.4](docs/tooling/dev_debug_toolchain.md)。
 - **回放**用 `gdb` 读取私有 Dump 或黑匣子文本。提供配对 ELF 后自动启动 PATH 中的 `arm-none-eabi-gdb`，无需连接模组。将下面的目录和 ELF 换成自己的配对文件。
 
-```powershell
-& $cli gdb --ramdump tools/scratch/capture --elf dist/net_demo/net_demo.elf
-& $cli gdb --crash tools/scratch/crash.log --elf dist/periph_demo/periph_demo.elf
+```text
+cargo --offline ec200a gdb --ramdump tools/scratch/capture --elf dist/net_demo/net_demo.elf
+cargo --offline ec200a gdb --crash tools/scratch/crash.log --elf dist/periph_demo/periph_demo.elf
 ```
 
 在 GDB 中用 `info threads` 选择任务，执行 `thread N`、`bt`、`info registers`，最后 `detach`。线程号随快照变化。原始内存和串口日志可能包含凭据及设备标识，仅保存在本机忽略目录 `tools/scratch/`。
@@ -138,7 +126,7 @@ $cli = "./tools/ec200a-cli/target/$(rustc --print host-tuple)/release/ec200a-cli
 
 裸机目标没有 `libtest`。`tools/test_hal.py` 编译 ARM 多版本泛型约束和误用反例，并在主机运行 RNG、外设、TCP 和代理测试。固件还需检查五个应用的构建报告。主机 CLI 集成测试需要五套 `dist/` 产物以及 PATH 中的 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。常规测试不需要连接硬件。独立项目集成测试还需要首次构建所列工具，会在仓库外建临时工程并自动清理。构建示例与 GDB 回放请分开运行，避免同时改写已打开的 ELF。
 
-```powershell
+```text
 cargo check --workspace --offline --locked
 cargo test --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple --offline --locked
 python -B tools/test_hal.py
@@ -172,7 +160,7 @@ python -B tools/test_hal.py
 
 本项目原创代码和文档采用 `MIT OR Apache-2.0`，可任选 [MIT](LICENSE-MIT) 或 [Apache License 2.0](LICENSE-APACHE)。依赖及第三方材料仍适用各自条款。示例的公共根证书来源、MPL-2.0 告知和指纹见[信任根说明](docs/net/tls_abi.md#demo-roots)。
 
-公开发布前须排除私有开发副本中的两份原厂 ZIP、`SWDConsole.exe`、带原厂镜像的构建产物及包含它们的历史。下载链接仅供取得原件，不授予再分发权。原包内的 Beta 声明限功能验证，禁止用于批量生产。
+厂商 ZIP、`SWDConsole.exe` 和带原厂镜像的构建产物只保存在本机，不得提交或打入源码发布包。下载链接仅供取得原件，不授予再分发权。原包内的 Beta 声明限功能验证，禁止用于批量生产。
 
 ## AI 协作致谢
 
