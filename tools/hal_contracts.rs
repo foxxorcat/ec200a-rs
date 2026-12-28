@@ -235,13 +235,14 @@ pub fn diagnostics(
     Ok(())
 }
 
-pub fn recovery(modem: &ec200a_hal::net::cellular::Modem) {
-    use ec200a_hal::{
-        net::cellular::{RadioMode, RecoveryPolicy},
-        sys,
-    };
+pub fn power_control() {
+    use ec200a_hal::sys;
     let _: fn(sys::ShutdownReady) -> ! = sys::power_down;
     let _: fn(sys::ShutdownReady) -> ! = sys::reboot;
+}
+
+pub fn recovery(modem: &ec200a_hal::net::cellular::Modem) {
+    use ec200a_hal::net::cellular::{RadioMode, RecoveryPolicy};
     let _ = modem.radio_state();
     let _ = modem.set_cfun(RadioMode::Full);
     let _ = modem.stop_data_call_confirmed(0, 1000);

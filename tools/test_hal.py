@@ -10,38 +10,49 @@ ROOT = Path(__file__).resolve().parents[1]
 OUT = ROOT / 'target' / 'hal_host'
 
 
-def power_disabled():
+def arm_compiler(*features, all_features=False):
+    # Use cargo's actual ARM metadata, including feature selection and re-exports.
+    args = ['--features', ','.join(features)] if features else []
+    if all_features:
+        args = ['--all-features']
     lines = subprocess.check_output(
         ['cargo', 'check', '--offline', '--locked', '-p', 'ec200a-hal',
-         '--no-default-features', '--message-format=json'], cwd=ROOT).splitlines()
+         '--no-default-features', *args, '--message-format=json'], cwd=ROOT).splitlines()
     lib, = [Path(p) for item in map(json.loads, lines)
             if item['reason'] == 'compiler-artifact' and item['target']['name'] == 'ec200a_hal'
             for p in item['filenames'] if p.endswith('.rmeta')]
-    for name in ['reboot', 'power_down']:
-        src = f'#![no_std]\npub fn check() {{ let _ = ec200a_hal::sys::{name}; }}'
-        proc = subprocess.run(['rustc', '--edition=2024', '--target=armv7r-none-eabi',
-            '--crate-type=lib', '--emit=metadata', '--out-dir', OUT, '-L', f'dependency={lib.parent}',
-            '--extern', f'ec200a_hal={lib}', '--error-format=json', '-'], input=src.encode(),
-            stderr=subprocess.PIPE, cwd=ROOT)
-        codes = [d['code']['code'] for d in map(json.loads, proc.stderr.splitlines())
-                 if d.get('code') and d['level'] == 'error']
-        if not proc.returncode or codes != ['E0425']:
-            raise RuntimeError(f'{name} not gated: {proc.stderr!r}')
-        print(f'PASS: {name} disabled by default (E0425)')
+    return ['rustc', '--edition=2024', '--target=armv7r-none-eabi', '--crate-type=lib',
+            '--emit=metadata', '--out-dir', OUT, '-L', f'dependency={lib.parent}',
+            '-L', f'dependency={lib.parents[3] / "debug" / "deps"}',
+            '--extern', f'ec200a_hal={lib}']
+
+
+def control_contracts():
+    # Compile each symbol separately so a missing module or a wrong error code
+    # cannot mask a privilege leak. Also test net + power without cellular.
+    for features in [(), ('power-control',), ('cellular-control',), ('net',),
+                     ('net', 'power-control')]:
+        cmd = arm_compiler(*features)
+        checks = [('sys::' + name, None if 'power-control' in features else 'E0425')
+                  for name in ('reboot', 'power_down')]
+        if 'cellular-control' in features or 'net' in features:
+            checks.extend(('net::cellular::Modem::' + name,
+                           None if 'cellular-control' in features else 'E0599')
+                          for name in ('stop_data_call_confirmed', 'recover_ipv4',
+                                       'radio_state', 'set_cfun'))
+        for path, expected in checks:
+            src = f'#![no_std]\npub fn check() {{ let _ = ec200a_hal::{path}; }}'
+            proc = subprocess.run([*cmd, '--error-format=json', '-'], input=src.encode(),
+                                  stderr=subprocess.PIPE, cwd=ROOT)
+            codes = [d['code']['code'] for d in map(json.loads, proc.stderr.splitlines())
+                     if d.get('code') and d['level'] == 'error']
+            if (proc.returncode != 0) != bool(expected) or codes != ([expected] if expected else []):
+                raise RuntimeError(f'{features} {path}: {proc.stderr!r}')
+            print(f'PASS: {features or "default"} {path} {expected or "available"}', flush=True)
 
 
 def contracts():
-    # Use cargo's actual ARM metadata, including feature selection and re-exports.
-    lines = subprocess.check_output(
-        ['cargo', 'check', '--offline', '--locked', '-p', 'ec200a-hal',
-         '--all-features', '--message-format=json'], cwd=ROOT).splitlines()
-    lib, = [Path(p) for item in map(json.loads, lines)
-            if item['reason'] == 'compiler-artifact' and item['target']['name'] == 'ec200a_hal'
-            for p in item['filenames'] if p.endswith('.rmeta')]
-    cmd = ['rustc', '--edition=2024', '--target=armv7r-none-eabi', '--crate-type=lib',
-           '--emit=metadata', '--out-dir', OUT, '-L', f'dependency={lib.parent}',
-           '-L', f'dependency={lib.parents[3] / "debug" / "deps"}',
-           '--extern', f'ec200a_hal={lib}', 'tools/hal_contracts.rs']
+    cmd = [*arm_compiler(all_features=True), 'tools/hal_contracts.rs']
     subprocess.run(cmd, check=True, cwd=ROOT)
     for case, expected in [('drop_async_listener', 'E0505'), ('drop_sync_listener', 'E0505'),
                            ('release_port3', 'E0505'), ('reuse_uart_rx', 'E0499'),
@@ -62,7 +73,7 @@ def contracts():
 
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
-    power_disabled()
+    control_contracts()
     contracts()
     deps = test_proxy.trait_deps('embedded_io', 'embedded_io_async',
                                 'embedded_io_06', 'embedded_io_async_06', 'embedded_hal_02',
@@ -70,7 +81,7 @@ def main():
                                 'rand_core', 'rand_core_06', 'rand_core_09')
     exe = OUT / ('hal_host.exe' if sys.platform == 'win32' else 'hal_host')
     subprocess.run(['rustc', '--edition=2024', '--test', '--cfg', 'feature="periph"',
-                    '--cfg', 'feature="power-control"',
+                    '--cfg', 'feature="cellular-control"',
                     '--cfg', 'feature="embassy"', '--cfg', 'feature="rng"', '--cfg', 'feature="pwm"',
                     '--cfg', 'feature="eh02"', '--cfg', 'feature="eio06"',
                     '--cfg', 'feature="rand-core-06"', '--cfg', 'feature="rand-core-09"',

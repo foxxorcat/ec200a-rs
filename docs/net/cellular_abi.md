@@ -86,7 +86,7 @@
 
 ## 6. 显式控制和有界恢复
 
-[核] [恢复接口](../../crates/ec200a-hal/src/net/cellular/recovery.rs) 仅在 `net + power-control` 下编译。所有操作从 IRQ 开启的单一管理任务显式调用。使用已有 `at_transaction` 的非阻塞串行保护，冲突返回 `WouldBlock`。一次恢复的退避也占用该保护。旧版独立拨号、停拨和底座自动连接没有因此取得互斥。应用须先明确 CID 归属，禁并发改动，排空 RNDIS、socket 和业务请求。
+[核] [恢复接口](../../crates/ec200a-hal/src/net/cellular/recovery.rs) 仅在 `cellular-control` 下编译。该 feature 自动开启 `net`。普通 `net`、`tls` 或额外开启 `power-control` 均不会带出蜂窝控制权限。只需断网恢复的项目可单独开启 `cellular-control`，不暴露整机关机和复位 API。所有操作从 IRQ 开启的单一管理任务显式调用。使用已有 `at_transaction` 的非阻塞串行保护，冲突返回 `WouldBlock`。一次恢复的退避也占用该保护。旧版独立拨号、停拨和底座自动连接没有因此取得互斥。应用须先明确 CID 归属，禁并发改动，排空 RNDIS、socket 和业务请求。
 
 | 步骤 | [核] BETA0905 与 HAL 的约束 |
 |---|---|

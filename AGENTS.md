@@ -6,7 +6,7 @@
 ## 5 条铁律
 
 1. **禁止根目录散落过程文档。**
-   仓库根目录只允许：`AGENTS.md`、`README.md`、`Cargo.toml`、`Cargo.lock`、`.gitignore`、
+   仓库根目录只允许：`AGENTS.md`、`README.md`、`Cargo.toml`、`Cargo.lock`、`.gitignore`、`.gitattributes`、
    `.cargo/`、`crates/`、`apps/`、`tools/`、`docs/`、`vendor/`、`dist/`。
    调研笔记、实验记录、临时报告一律不要放根目录；需要长期保留的结论写进 `docs/` 对应主题文件。
 
@@ -65,6 +65,7 @@ crates/ec200a-hal/          硬件/OS/网络抽象（默认只依赖 ec200a-sys�
                             download — 软进下载（0x07C7F048=0x444B4E4F + cache flush + reset）；
                             os — 零分配 OS 原语（Semaphore/Mutex<T>+MutexGuard/Queue<T: Copy>/Task/
                               block_on/systicks；无 alloc、无 embassy-executor、无全局分配器）；
+                            power-control — 仅整机复位和关机。cellular-control — 启用 net 及显式停拨确认、恢复与射频操作。两项默认独立关闭
                             net（feature `net`，启用 embedded-io 和 embassy-sync）— 4G 蜂窝管理 + lwIP Socket：
                               cellular（Modem/DataCall/SIM/驻网/显式 PDP/IPv4+DNS/wait_register/身份与信号/运营商/小区/NITZ）、
                               usbnet（UsbNet/WorkType，内部 AT，显式模式与 CID 1 共享控制）、

@@ -629,7 +629,7 @@ fn copy_cstr(s: &str, buf: &mut [u8]) -> Result<(), Error> {
     Ok(())
 }
 
-#[cfg(feature = "power-control")]
+#[cfg(feature = "cellular-control")]
 mod recovery;
-#[cfg(feature = "power-control")]
+#[cfg(feature = "cellular-control")]
 pub use recovery::{RadioMode, RecoveryError, RecoveryPolicy};

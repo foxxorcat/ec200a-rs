@@ -574,12 +574,7 @@ mod ffi {
         } // Simulate garbage after a NUL.
         0
     }
-    pub unsafe fn ql_power_reset() {
-        unreachable!()
-    }
-    pub unsafe fn ql_power_down(_: u32) {
-        unreachable!()
-    }
+    // Deliberately omit the reset and power-down FFI in the cellular-only harness.
     pub static FUN: AtomicU32 = AtomicU32::new(1);
     pub unsafe fn ql_dev_get_modem_fun(out: *mut u32) -> i32 {
         unsafe { *out = FUN.load(SeqCst) };
@@ -1787,7 +1782,7 @@ fn adc_wrap_and_rtc_validation_keep_read_path_separate() {
 }
 
 #[test]
-fn confirmed_stop_backoff_and_exhaustion() {
+fn confirmed_stop_backoff_and_exhaustion_without_power_control() {
     use ffi::{DIALS, PDP, STOPS_PDP};
     use net::{
         cellular::{Modem, RadioMode, RecoveryError, RecoveryPolicy},

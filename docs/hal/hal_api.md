@@ -10,7 +10,8 @@
 |---|---|---|
 | 默认 | `os`、只读 `sys`、`port3` 的启动接口、`download` | 无 |
 | `periph` | `Peripherals`、GPIO、Delay、SPI、I²C、UART、`Port3`、ADC、RTC、WDT、PM、FS、NV | `embedded_hal` 1.0.0、`embedded_io` 0.7.1 |
-| `power-control` | `sys::reboot`、`sys::power_down`。再开 `net` 提供停拨确认、射频模式与受限 IPv4 恢复 | 不新增依赖 |
+| `power-control` | 仅 `sys::reboot`、`sys::power_down`，不启用网络 | 不新增依赖 |
+| `cellular-control` | 启用 `net`，提供停拨确认、射频模式与受限 IPv4 恢复，不启用整机电源操作 | 复用 `net` 依赖 |
 | `pwm` | 自动启用 `periph`，开放 PWM0 和 PWM1，独占引脚并共享时钟门控 | 不新增依赖 |
 | `net` | 蜂窝、事件、短信、网络管理、同步 TCP/UDP 和 DNS | `embedded_io` 0.7.1，保留 `net::embedded_io` |
 | `periph + embassy` | EXTI 等待、异步总线和串口 | 另有 `embedded_hal_async` 1.0.0、`embedded_io_async` 0.7.0 |
@@ -174,7 +175,7 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 
 [核] 仅 `power-control` 开启时提供 `sys::reboot(ShutdownReady::Drained) -> !` 与 `sys::power_down(ShutdownReady::Drained) -> !`。**#92 是无参复位，#91 是关机，HAL 固定 mode 1**。两者没有可依赖的成功返回值。只请求一次，异常返回则按秒休眠等待。没有写下载标记的路径。`Drained` 由应用主动声明，不能代替排空。仅限 IRQ 开启的控制任务，先停新请求、确认 NV 读回、关闭文件与共享网络、排空通信。关机前必须具备物理重新上电条件。[未] 受控复位和模式 1 关机的实板时间线。
 
-[核] `net + power-control` 才开放 `Modem::{stop_data_call_confirmed,recover_ipv4,radio_state,set_cfun}`。单一控制任务独占 CID，先处理 RNDIS 和既有 socket。#124 返回 0 后仍要回查 #126。`stop_data_call_confirmed` 超时返回 `Error::Timeout`。在恢复流程中包装为 `RecoveryError::Control(Error::Timeout)`，不继续重拨。每次恢复尝试包含一次停拨确认、退避、一次显式 IPv4 重拨及状态校验。`RecoveryPolicy` 要求 1…8 次和有限的等待参数。没有后台任务。底座调用可能阻塞，详见[蜂窝恢复契约](../net/cellular_abi.md#recovery)。[未] #123 与 #143 对冷启动配置的影响，不把它们当作临时 RAM 开关。
+[核] 仅 `cellular-control` 开放 `Modem::{stop_data_call_confirmed,recover_ipv4,radio_state,set_cfun}`。单一控制任务独占 CID，先处理 RNDIS 和既有 socket。#124 返回 0 后仍要回查 #126。`stop_data_call_confirmed` 超时返回 `Error::Timeout`。在恢复流程中包装为 `RecoveryError::Control(Error::Timeout)`，不继续重拨。每次恢复尝试包含一次停拨确认、退避、一次显式 IPv4 重拨及状态校验。`RecoveryPolicy` 要求 1…8 次和有限的等待参数。没有后台任务。底座调用可能阻塞，详见[蜂窝恢复契约](../net/cellular_abi.md#recovery)。[未] #123 与 #143 对冷启动配置的影响，不把它们当作临时 RAM 开关。
 
 ## 文件、配置与其他边界
 
@@ -272,11 +273,11 @@ cargo doc -p ec200a-hal --all-features --no-deps --offline --locked
 python -B tools/test_hal.py
 ```
 
-[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/hal_contracts.rs)，另要求 20 个反例分别触发指定的错误，包括默认不可调用两种电源操作、v2 超容量不可构造。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。另用编译反例拒绝 #140 硬件版本查询和 SN 直接 Debug 输出。主机用[外设模拟](../../tools/hal_host.rs) 执行 41 个测试，覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
+[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/hal_contracts.rs)，另要求 32 个反例分别触发指定的错误，包括 v2 超容量不可构造。默认、仅 `net` 或仅 `cellular-control` 时，整机复位和关机均不可用。仅 `net` 或 `net + power-control` 均不能调用四种蜂窝控制方法。正向测试单独验证 `cellular-control` 和 `power-control`。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。另用编译反例拒绝 #140 硬件版本查询和 SN 直接 Debug 输出。主机用[外设模拟](../../tools/hal_host.rs) 执行 41 个测试，覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
 
-[核] 本机 Rust 1.97.1，按 feature 依赖闭包去重后的 **600 组配置** 均通过 HAL Clippy 与 Rustdoc 的 `-D warnings`。组合是 5 种外设状态（关、periph、eh02、pwm、eh02+pwm）× 2 种 power-control × 3 种网络状态（关、net、tls）× 2 种 embassy × 2 种 eio06 × 5 种随机数状态（关、rng、两个旧版本各自单开、两者同时开）。全开配置另通过 ARM release 构建。`ec200a-rt` 另通过全 feature Clippy 和 Rustdoc。Windows 主机链接器仍输出 `corrupt .drectve at end of def file` 警告。
+[核] 本机 Rust 1.97.1，按 feature 依赖闭包去重后的 **1,000 组配置** 均通过 HAL Clippy 与 Rustdoc 的 `-D warnings`。组合是 5 种外设状态（关、periph、eh02、pwm、eh02+pwm）× 2 种 power-control × 5 种网络状态（关、net、tls、cellular-control、tls + cellular-control）× 2 种 embassy × 2 种 eio06 × 5 种随机数状态（关、rng、两个旧版本各自单开、两者同时开）。Rustdoc 使用 `--no-deps`。四路并行时有一次搜索索引分配失败，保留已通过的 496 组，原失败配置和其余 503 组均单路生成文档。两类检查分别对照清单核验，无重复或遗漏。全开配置另通过 ARM release 构建。`ec200a-rt` 另通过全 feature Clippy 和 Rustdoc。Windows 主机链接器仍输出 `corrupt .drectve at end of def file` 警告。
 
-[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。基线由 `3c87a4e` 的 88 个输入文件独立构建，逐文件核对 Git 对象 ID 并使用全新目标目录。P2 和 P3 的五套原始镜像与 `app.bin` 分别逐字节相同。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。主机 CLI 离线运行 `--include-ignored`，41 个单元测试、6 个离线集成测试和 1 个外部项目测试通过。历史 32 MiB Dump 使用同版归档 ELF，187 线程、7/7 处 OSLO CFI、线程 1/184/186/187 回放通过。该样本用于回归旧布局，未包含新增 Rust Panic。
+[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `tools/build.ps1`。下表为 LZMA 压缩后的 `app.bin` 字节数。基线由 `3c87a4e` 的 88 个输入文件独立构建，逐文件核对 Git 对象 ID 并使用全新目标目录。P2 和 P3 的五套原始镜像与 `app.bin` 分别逐字节相同。拆分两项控制权限后再次对照 `7ea03ec`，下表五套原始镜像及 `app.bin` 仍逐字节相同，两份主仓库锁文件也保持不变。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。主机 CLI 离线运行 `--include-ignored`，41 个单元测试、6 个离线集成测试和 1 个外部项目测试通过。历史 32 MiB Dump 使用同版归档 ELF，187 线程、7/7 处 OSLO CFI、线程 1/184/186/187 回放通过。该样本用于回归旧布局，未包含新增 Rust Panic。
 
 | 应用 | `3c87a4e` (B) | P2 + P3 (B) | 增量 (B) | 镜像检查通过数 | 两版 `app.bin` 的 SHA-256 |
 |---|---:|---:|---:|---:|---|
@@ -286,7 +287,7 @@ python -B tools/test_hal.py
 | net_demo | 54,537 | 54,537 | 0 | 45 | `5fbcdad2674c9a6a81d9f72b93178df0a2f2674540b545ae5481e35eed294cfd` |
 | periph_demo | 29,773 | 29,773 | 0 | 41 | `bf30c21aa9b36760504f2f5e13a24f06181bda9391467513e2869d1fa8a877cd` |
 
-[核] Windows 复现时保留 [`demo-roots.pem`](../../apps/net_demo/src/demo-roots.pem) 的 Git 原始 LF。`net_demo` 通过 `include_str!` 嵌入它，转换成 CRLF 会在 `.rodata` 中增加 448 B。隔离导出可用 `git -c core.autocrlf=false archive`，切换输入时使用独立 `CARGO_TARGET_DIR`，避免旧文件时间戳让 Cargo 沿用缓存。
+[核] Windows 复现时保留 [`demo-roots.pem`](../../apps/net_demo/src/demo-roots.pem) 的 Git 原始 LF。`net_demo` 通过 `include_str!` 嵌入它，转换成 CRLF 会在 `.rodata` 中增加 448 B。[根目录属性](../../.gitattributes) 将 `*.pem` 固定为 `text eol=lf`。在 `core.autocrlf=true` 下实测 `git archive` 中证书为 27,100 B、448 个 LF、零个 CR，与 Git 原始对象逐字节相同。切换输入时使用独立 `CARGO_TARGET_DIR`，避免旧文件时间戳让 Cargo 沿用缓存。
 
 [核] 五应用不会保留所有可选导出。另用 Rust 1.97.1 的 `armv7r-none-eabi` 全 feature release 库，以 `opt-level=z`、fat LTO、单 codegen unit 生成可重定位目标文件，引用三个标识查询和初始化后的同步 UDP 接收。反汇编确认三个 Thumb 跳板分别跳往 `0x06AC9EEB`、`0x06AC9F0D` 和 `0x06AC9F35`。该探针中 `discard` 压栈 8 个寄存器并另留 136 B，共 168 B，含 128 B 清理暂存。[未] 这是该函数自身栈帧，任务栈峰值还取决于调用链、OSLO 和优化配置。
 

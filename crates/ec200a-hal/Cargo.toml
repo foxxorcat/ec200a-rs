@@ -32,7 +32,9 @@ rand-core-09 = { package = "rand_core", version = "0.9", default-features = fals
 
 [features]
 default = []
+# Separate opt-ins for whole-module power and shared cellular link control.
 power-control = []
+cellular-control = ["net"]
 pwm = ["periph"]
 eh02 = ["periph", "dep:embedded-hal-02"]
 eio06 = ["dep:embedded-io-06", "dep:embedded-io-async-06"]
