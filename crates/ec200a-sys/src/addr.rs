@@ -624,10 +624,30 @@ pub const QL_I2C_WRITE_EXT: usize = 0x06AD_999D;
 ///                            u8 *rbuf, u32 rdlen, u32 delay_ms)`.
 pub const QL_I2C_READ_EXT_DELAY: usize = 0x06AD_9A71;
 
-/// `int ql_fopen(const char *path, const char *mode)` — file API
-/// (p4 thunk → p3 `FDI_fopen`; FAT-style metadata layer, see
-/// `docs/abi/eth_pm_abi.md` §7.2 — whether it lands on the FS_U littlefs volume is
-/// **[未]**).
+/// BETA0905 fixed-file FOTA. See `docs/abi/fota_abi.md` §§2–4.
+pub const QL_FOTA_IMAGE_VERIFY: usize = 0x06AD_9C69;
+pub const QL_UPDATER_FOTA_PARAM: usize = 0x06AD_9C6D;
+/// Download task active byte tested by #102. It is not a lock.
+pub const FOTA_DOWNLOADING: usize = 0x06B3_C2D3;
+/// Aligned code words sampled before entering the official local FOTA path.
+pub const FOTA_PROBES: &[(usize, u32)] = &[
+    (RESOLVER_SLOT_ADDR, RESOLVER_EXPECT),
+    (QL_RTOS_TASK_GET_CURRENT_REF - 1, 0xBE11_F031),
+    (QL_FOPEN - 1, 0xBF3C_F52F),
+    (QL_FCLOSE - 1, 0xB814_F530),
+    (QL_FREAD - 1, 0xB93D_F530),
+    (QL_FWRITE - 1, 0xBA10_F530),
+    (QL_REMOVE - 1, 0xBEB5_F530),
+    (QL_STAT - 1, 0xBF99_F530),
+    (QL_FOTA_IMAGE_VERIFY - 1, 0xBAB9_F760),
+    (QL_UPDATER_FOTA_PARAM - 1, 0xBFB5_F7B6),
+    (0x06A3_A20C, 0xF5CF_A0A2),
+    (0x06A9_0BE8, 0xFB65_F7FF),
+    (0x06AB_64A4, 0x200F_2100),
+];
+
+/// `int ql_fopen(const char *path, const char *mode)` — FDI file API.
+/// See `docs/abi/fota_abi.md` §9.5 for the FAT volume mapping.
 ///
 /// `mode` length 2..=3, **second char must be `b`/`B`**, third optional `+`:
 /// `"rb"`, `"wb"`, `"ab"`, `"qb"`, `"rb+"`, `"wb+"`, `"ab+"`, `"qb+"`.

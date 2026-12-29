@@ -133,6 +133,8 @@ FFI = {
     'ql_i2c_init': 0x06AD953B,
     'ql_i2c_write_ext': 0x06AD999D,
     'ql_i2c_read_ext_delay': 0x06AD9A71,
+    'ql_fota_image_verify': 0x06AD9C69,
+    'ql_updater_fota_param': 0x06AD9C6D,
     'ql_fopen': 0x06AD9BE1,
     'ql_fclose': 0x06AD9BE5,
     'ql_fread': 0x06AD9BE9,

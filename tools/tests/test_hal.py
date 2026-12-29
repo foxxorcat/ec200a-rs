@@ -109,6 +109,9 @@ def control_contracts(target):
         'audio::Audio::external', 'audio::Audio::internal', 'audio::Recorder::read_block',
         'audio::Audio::playback_blocking', 'audio::BlockingPlayback::write_block',
         'audio::Playback::write_block', 'audio::Playback::try_event',
+        'fota::Package::from_trusted_manifest', 'fota::Writer::create', 'fota::Writer::write',
+        'fota::Writer::verify', 'fota::verify_package', 'fota::commit_update',
+        'fota::remove_package', 'fota::CommitReturned::reboot',
         'console::write_all', 'console::Console::available', 'console::Console::try_read',
         'StaticCell::<u32>::new', 'StaticCell::<u32>::init', 'StaticCell::<u32>::try_init',
         'sys::reboot', 'sys::power_down', 'port3::Port3::open', 'console::Console::enter_download',
@@ -154,6 +157,9 @@ def contracts(target):
                            ('send_record', 'E0277'), ('send_playback', 'E0277'),
                            ('send_blocking', 'E0277'), ('blocking_event', 'E0599'),
                            ('audio_set_volume', 'E0425'),
+                           ('fota_reuse', 'E0382'), ('fota_no_check', 'E0308'),
+                           ('fota_send', 'E0277'), ('fota_borrow', 'E0499'),
+                           ('fota_http', 'E0425'),
                            ('debug_id', 'E0277'), ('display_id', 'E0277'),
                            ('debug_ids', 'E0277'), ('display_ids', 'E0277'),
                            ('oversized_nv', 'E0277'), ('reuse_fs', 'E0499'), ('reuse_pin', 'E0499'),
@@ -204,6 +210,10 @@ def main():
     subprocess.run(['rustc', '--edition=2024', '--test', '--cfg', 'feature="embassy"',
                     HERE / 'audio_host.rs', '-o', audio], cwd=ROOT, check=True)
     subprocess.run([audio, '--test-threads=1'], cwd=ROOT, check=True, timeout=30)
+    fota = out / ('fota_host.exe' if sys.platform == 'win32' else 'fota_host')
+    subprocess.run(['rustc', '--edition=2024', '--test', HERE / 'fota_host.rs', '-o', fota],
+                   cwd=ROOT, check=True)
+    subprocess.run([fota, '--test-threads=1'], cwd=ROOT, check=True, timeout=30)
     test_proxy.main()
 
 

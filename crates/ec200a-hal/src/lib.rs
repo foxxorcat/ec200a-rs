@@ -58,6 +58,7 @@ pub mod adc;
 pub mod audio;
 pub mod delay;
 pub mod download;
+pub mod fota;
 pub mod fs;
 pub mod gpio;
 pub mod i2c;

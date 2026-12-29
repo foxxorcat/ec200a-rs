@@ -5,8 +5,7 @@
 //! * Paths are **flat root names** (`"periph_fs.bin"`): the underlying layer
 //!   skips a leading `/` or `\` and rejects any other `/` `\` `?` `*`, so
 //!   directories are not addressable.
-//! * `ql_fopen` uses FAT-style metadata (`FDI_*` layer); whether it lands on
-//!   the FS_U littlefs volume is unconfirmed (`docs/abi/eth_pm_abi.md` §7.2).
+//! * `ql_fopen` uses the FDI FAT volume (`docs/abi/fota_abi.md` §9.5).
 //! * Nothing here touches raw flash; there is **no** `ql_ftell` — use
 //!   [`stat`] for the size and track the position yourself.
 
@@ -94,6 +93,13 @@ impl File {
 
     /// Read up to `buf.len()` bytes; returns `0` at EOF.
     pub fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        self.read_count(buf)
+    }
+
+    // Inline the shared FDI call in the private streaming reader so its use
+    // does not move the public File::read in existing LTO firmware images.
+    #[inline(always)]
+    pub(crate) fn read_count(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         let rc = unsafe { ffi::ql_fread(buf.as_mut_ptr(), 1, buf.len() as u32, self.fp) };
         if rc < 0 {
             Err(Error(rc))
@@ -142,6 +148,13 @@ impl File {
 
     /// Close the handle explicitly (the same as dropping it).
     pub fn close(self) {}
+
+    /// Report the close result without retrying a consumed handle in Drop.
+    pub(crate) fn close_checked(self) -> Result<(), Error> {
+        let file = core::mem::ManuallyDrop::new(self);
+        // SAFETY: sole owner of this open FDI handle, consumed exactly once.
+        Error::check(unsafe { ffi::ql_fclose(file.fp) })
+    }
 }
 
 impl Drop for File {

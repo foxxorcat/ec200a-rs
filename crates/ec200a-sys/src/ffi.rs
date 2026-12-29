@@ -41,6 +41,8 @@ oslo_binding!(ql_dev_get_firmware_version, QL_DEV_GET_FIRMWARE_VERSION);
 oslo_binding!(ql_dev_get_model, QL_DEV_GET_MODEL);
 oslo_binding!(ql_dev_get_sn, QL_DEV_GET_SN);
 oslo_binding!(ql_power_down, QL_POWER_DOWN);
+oslo_binding!(ql_fota_image_verify, QL_FOTA_IMAGE_VERIFY);
+oslo_binding!(ql_updater_fota_param, QL_UPDATER_FOTA_PARAM);
 oslo_binding!(ql_dev_get_modem_fun, QL_DEV_GET_MODEM_FUN);
 oslo_binding!(ql_dev_set_modem_fun, QL_DEV_SET_MODEM_FUN);
 oslo_binding!(ql_sim_get_imsi, QL_SIM_GET_IMSI);
@@ -760,10 +762,16 @@ unsafe extern "C" {
         delay_ms: u32,
     ) -> i32;
 
-    /// `int ql_fopen(const char *path, const char *mode)` — FS_U file API
-    /// (p4 thunk → p3 `FDI_fopen`; FAT-style metadata layer, see
-    /// `docs/abi/eth_pm_abi.md` §7.2 — whether it lands on the FS_U littlefs volume
-    /// is **[未]**).
+    /// #104. Requires sole access to a complete, authenticated BETA0905
+    /// package. Checks the file type and old image. Does not authenticate it.
+    pub fn ql_fota_image_verify() -> i32;
+
+    /// #105. Requires a verified official package and quiescent system.
+    /// May change persistent state even on error. Never retry automatically.
+    pub fn ql_updater_fota_param() -> i32;
+
+    /// `int ql_fopen(const char *path, const char *mode)` — FDI file API.
+    /// See `docs/abi/fota_abi.md` §9.5 for the FAT volume mapping.
     ///
     /// `mode` length 2..=3, **second char must be `b`/`B`**, third optional
     /// `+`: `"rb"`, `"wb"`, `"ab"`, `"qb"`, `"rb+"`, `"wb+"`, `"ab+"`, `"qb+"`.

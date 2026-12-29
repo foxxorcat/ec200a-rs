@@ -6,12 +6,13 @@
 
 ### 新增
 
+- [核] 实验性 [`ec200a_hal::fota`](docs/hal/hal_api.md#fota) 支持官方包分块暂存、可信摘要回读、旧镜像检查和显式持久化提交。提交与复位独立，每次启动最多调用一次 #104 和一次 #105。未开放厂商 HTTP 下载或裸 NOR 擦写。[未] 实板安装、断电恢复与回滚。
 - [核] 实验性 [`ec200a_hal::audio`](docs/hal/hal_api.md#audio) 支持 8/16 kHz 单声道 PCM 整块录放、只读音量与路由查询。`Audio::playback_blocking` 可反复开关，不消耗回调名额。`Audio::playback` 事件按代际隔离，每次启动最多注册 64 次，`embassy` 可异步等待。关闭不保证队列排空。[未] 实板音频质量、外部时钟和关闭时序。
 - [核] [`ec200a-cli stacks`](docs/tooling/dev_debug_toolchain.md#stacks) 离线扫描 ThreadX 栈，区分可测水位、零余量风险与未知值。可用配对 ELF 标记应用线程，并与 `size --call-graph` 对照。
 
 ### 文档
 
-- [核] [厂商 FOTA 核查](docs/abi/fota_abi.md) 区分 TRFU 描述项与升级参数区，修正 NOR 接口和保护范围。[未] 单 APP 更新、断电回滚和文件保留。未开放升级或裸擦写接口。
+- [核] [厂商 FOTA 核查](docs/abi/fota_abi.md) 区分 TRFU 描述项与升级参数区，补充 FDI 本地提交、下载任务生命周期和同底座示例的差分输入对照。[未] APP 单分区安装和文件保留。
 
 ## [0.1.0]
 

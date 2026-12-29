@@ -384,9 +384,39 @@ fn inspect() -> Result<(eth::Snapshot, Option<eth::Phy>), eth::Error> {
 
 [核] 仍保留若干低层名称和诊断出口。`port()` 返回 OSLO 编号，可能和模组丝印不同。`fd() -> i32`、`File::handle() -> u16`、`Task/Queue/Semaphore::handle() -> *mut u8` 无所有权转移，不能据此自行关闭或在所有者释放后使用。`Task::current()` 可能为空。OS 操作使用 `os::Error`。栈信号量版 `os::block_on` 仅适用于所有唤醒都在返回前结束的 future。网络、定时器及其他可能迟到的唤醒使用 Embassy 或 `os::block_on::block_on_static` 和线程独占的常驻信号量。锁守卫不得跨 `.await`，`WakerSlot` 在临界区外执行 Waker 回调。
 
+<a id="fota"></a>
+
+### 本地官方 FOTA 包（实验性）
+
+[核] [`ec200a_hal::fota`](../../crates/ec200a-hal/src/fota.rs) 在两种模式下都是阻塞接口。只接收 FDI 根文件 `PACKAGE_PATH`（`QUEC_fota_pkg.bin`），拒绝其他名称、目录、盘符或别名。每个阶段检查 SVC、IRQ 开启、BETA0905 指纹、当前任务和厂商下载活动字节。Rust 侧零分配，底座仍会申请堆内存。详见[调用链和局限](../abi/fota_abi.md#local-fota)。
+
+**[推] 仅用于有授权和独立恢复途径的维护窗口。** 应用先认证发布清单，核对 SKU、底座、旧 APP 身份、目标版本、受影响分区及防降级策略。长度和 SHA-256 必须来自该清单，不能直接信任随下载送来的摘要。排除前一次遗留的待处理升级，备份数据，确保供电稳定。整个操作至重启需停用其他文件写者、厂商下载任务和相关 AT 操作。模块内互斥与两次回读无法阻止外部任务在底座重开文件时替换它。
+
+[核] 对已写完并关闭的包，校验和授权提交分成两步。以下函数只取得校验令牌，调用方可在提交前终止。
+
+```rust
+use ec200a_hal::{fota::{self, Error, Package, Verified}, fs::Fs};
+
+fn check_local<'a, 'd>(fs: &'a mut Fs<'d>, len: u32, trusted_sha256: [u8; 32])
+    -> Result<Verified<'a, 'd>, Error>
+{
+    let package = Package::from_trusted_manifest(len, trusted_sha256)?;
+    fota::verify_package(fs, fota::PACKAGE_PATH, package)
+}
+```
+
+| 阶段 | [核] API 与失败处理 |
+|---|---|
+| 暂存 | `Package::from_trusted_manifest` 只接受 `0x808..=0x3A0000` B 且总长为 8 的倍数。这是保守限制，物理上限不代表剩余空间。`Writer::create(&mut fs, fota::PACKAGE_PATH, package)` 截断旧文件，`write(&chunk)` 逐块追加并关闭，拒绝空块与超长块。写错后对象不可续用，丢弃不删文件。仅在确认没有待处理升级时用 `remove_package` 显式清理。 |
+| 校验 | `Writer::verify()` 或 `verify_package` 核对文件长度、完整回读、SHA-256 和关闭结果后调用 #104。`Error::Verify(0x204)` 表示标识不符，`0x205` 表示旧镜像不符。因工作区回收未证实，每次启动最多实际调用一次 #104，拒绝也计入。成功返回的 `Verified` 独占借用 `Fs`，不可复制、跨线程或重复提交。 |
+| 高风险提交 | 业务确认后才能调用 `fota::commit_update(verified, fota::Confirm::PersistUpdate)`。再次完整回读后才进 #105。可能在认证完成前改变持久状态。`Error::Commit(rc)` 保留原始非零结果。只要调用过 #105，即使报错也禁止在本次启动经模块重写、清理或重试。 |
+| 复位与验收 | `Ok(receipt)` 只表示 #105 返回 0。应用独立确认 I/O 已排空后可显式调用 `receipt.reboot(ec200a_hal::sys::ShutdownReady::Drained)` 请求 #92。无自动复位。复位后 UPTE 持久化参数连续第 12 次失败可进入无返回等待。重启后必须独立核对底座、APP 构建标识、配置及业务健康。 |
+
+[核] 未开放 #101…#103 下载、#107 或裸 NOR 接口。可用自有传输层提供分块数据。[未] 尚无实板提交、安装、掉电恢复或回滚保证。参见[验收边界](roadmap_and_gaps.md#fota)。
+
 ### NV v2 和显式 Panic 转存
 
-[核] [v2](../../crates/ec200a-hal/src/fs/nv/v2.rs) 仅接受 512 和 1,024 B。用 `NvWorkspace::new()` 在静态区常量初始化，分别占 1,074 / 2,098 B。由一个普通任务独占，避免在小栈上构造或搬动工作区。写前重扫 A/B，未知 I/O 或同序异文时拒写。独立文件保存 v1 和两档 v2，升级由应用显式读旧、写新、核对并保留旧槽。#445 仍会按原厂头分配 OSLO 堆。[未] 卷映射、容量余量与断电可靠性。详见[记录格式](roadmap_and_gaps.md#nv-扩容与跨复位记录)。
+[核] [v2](../../crates/ec200a-hal/src/fs/nv/v2.rs) 仅接受 512 和 1,024 B。用 `NvWorkspace::new()` 在静态区常量初始化，分别占 1,074 / 2,098 B。由一个普通任务独占，避免在小栈上构造或搬动工作区。写前重扫 A/B，未知 I/O 或同序异文时拒写。独立文件保存 v1 和两档 v2，升级由应用显式读旧、写新、核对并保留旧槽。#445 仍会按原厂头分配 OSLO 堆。[核] 与 FOTA 暂存共用 FDI。[未] 物理块映射、容量余量与断电可靠性。详见[记录格式](roadmap_and_gaps.md#nv-扩容与跨复位记录)。
 
 [核] 同一 EVB 上，`NV2` 以独立键 `accp23` 在两档空槽上各写两份不同的满载数据。下表从 `rtc::Instant` 取 #111 差值，按标称 32,768 Hz 换算。计时覆盖单次 `save` 及其内部回读，另做的逐字节 `load` 比较和同值保存不计入。
 

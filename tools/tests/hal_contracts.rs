@@ -468,6 +468,36 @@ pub fn console_contract(mut p: Peripherals) -> Result<(), ec200a_hal::periph::Er
     console.enter_download()
 }
 
+pub fn fota_contract(
+    fs: &mut Fs<'_>,
+    len: u32,
+    sha256: [u8; 32],
+    data: Option<&[u8]>,
+) -> Result<ec200a_hal::fota::CommitReturned, ec200a_hal::fota::Error> {
+    use ec200a_hal::fota::{self, Confirm::PersistUpdate, PACKAGE_PATH, Package, Writer};
+    let package = Package::from_trusted_manifest(len, sha256)?;
+    let verified = if let Some(data) = data {
+        let mut w = Writer::create(fs, PACKAGE_PATH, package)?;
+        for chunk in data.chunks(512) {
+            w.write(chunk)?;
+        }
+        w.verify()?
+    } else {
+        fota::verify_package(fs, PACKAGE_PATH, package)?
+    };
+    #[cfg(fota_http)]
+    let _ = fota::http_download;
+    #[cfg(fota_borrow)]
+    fota::remove_package(fs, PACKAGE_PATH)?;
+    #[cfg(fota_no_check)]
+    let _ = fota::commit_update(package, PersistUpdate);
+    #[cfg(fota_send)]
+    let _ = &verified as &dyn Send;
+    #[cfg(fota_reuse)]
+    let _ = fota::commit_update(verified, PersistUpdate);
+    fota::commit_update(verified, PersistUpdate)
+}
+
 #[cfg(bare_download)]
 pub fn bare_port(port: Port3<'_>) {
     port.enter_download();
