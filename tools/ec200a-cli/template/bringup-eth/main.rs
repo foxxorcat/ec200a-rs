@@ -3,6 +3,7 @@
 //! other networking before changing the interface or measuring sleep current.
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 mod commands;
 mod sleep;
@@ -11,7 +12,6 @@ use commands::{Change, Command, Input};
 use core::net::Ipv4Addr;
 use ec200a_hal::{
     adc::{Adc, Channel},
-    download,
     net::{
         self,
         eth::{self, EthNetif, StaticIpv4},
@@ -98,13 +98,7 @@ fn prompt(repl: &mut Port3<'_>, change: Change) -> bool {
 #[ec200a_rt::entry]
 fn main() -> ! {
     let mut p = Peripherals::take().unwrap();
-    // SAFETY: sole REPL owner, task context, no RX callback installed.
-    let rc = unsafe {
-        port3::enable_tx();
-        port3::open()
-    };
-    assert!(matches!(rc, 0 | -2));
-    let mut repl = Port3::new(p.port3);
+    let mut repl = Port3::open(p.port3).unwrap();
     let pm = Pm::new(p.pm);
     let mut last_sleep: Option<sleep::Report> = None;
     let mut input = Input::new();
@@ -115,11 +109,10 @@ fn main() -> ! {
         // cable state while armed, even if the user sends no more characters.
         if input.waiting() {
             input.expire(systicks());
-            // SAFETY: this task owns the open Port3, no other reader exists.
-            let available = unsafe { port3::rx_len() };
-            if available < 0 || !pm.usb_connected() {
+            let available = repl.available();
+            if available.is_err() || !pm.usb_connected() {
                 input.corrupt();
-            } else if available == 0 {
+            } else if available == Ok(0) {
                 let _ = Task::sleep_ms(50);
                 continue;
             }
@@ -137,10 +130,7 @@ fn main() -> ! {
                 Command::Ping => {
                     let _ = repl.write_all(b"PONG\r\n");
                 }
-                Command::Boot => {
-                    // SAFETY: complete line, no concurrent storage or network work.
-                    unsafe { download::enter_download() }
-                }
+                Command::Boot => repl.enter_download(),
                 Command::Sys => {
                     let _ = writeln!(
                         repl,

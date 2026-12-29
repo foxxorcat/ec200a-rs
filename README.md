@@ -74,30 +74,25 @@ CLI 烧录已预检的包，等待 USB 重新枚举，然后用 `PING` 探测应
 ```rust
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
-use ec200a_hal::{download, prelude::*};
+use ec200a_hal::{console::Console, prelude::*};
 
 // The runtime starts this task only after checking the BETA0905 hand-off.
 #[ec200a_rt::entry]
 fn main() -> ! {
     let p = Peripherals::take().unwrap();
-    // SAFETY: sole REPL owner, task context, no RX callback installed.
-    let rc = unsafe {
-        port3::enable_tx();
-        port3::open()
-    };
-    if !matches!(rc, 0 | -2) {
+    let Ok(mut repl) = Port3::open(p.port3) else {
         loop {
             let _ = Task::sleep_ms(1000);
         }
-    }
-    let mut repl = Port3::new(p.port3);
+    };
     let _ = repl.write_all(b"EC200A ready\r\n");
     serve(repl)
 }
 ```
 
-这里的 `unsafe` 只用于打开 USB 串口。`0` 表示打开成功，`-2` 表示已打开。后面的 `serve` 按行处理命令，请保留 `BOOT` 分支以便再次进入下载模式。
+`Port3::open` 检查运行环境并打开 USB 串口，也接受已打开的端口。`serve` 按行处理命令，请保留显式 `BOOT` 分支以便再次进入下载模式。
 
 需要并发时，可用 `spawn_task!` 启动独立的 ThreadX 线程，也可用 `#[embassy_executor::main(...)]` 启动异步执行器。见[入口与线程示例](docs/hal/hal_api.md#入口与线程)。
 

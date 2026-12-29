@@ -1,28 +1,23 @@
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
-use ec200a_hal::{download, prelude::*};
+use ec200a_hal::{console::Console, prelude::*};
 
 // The runtime starts this task only after checking the BETA0905 hand-off.
 #[ec200a_rt::entry]
 fn main() -> ! {
     let p = Peripherals::take().unwrap();
-    // SAFETY: sole REPL owner, task context, no RX callback installed.
-    let rc = unsafe {
-        port3::enable_tx();
-        port3::open()
-    };
-    if !matches!(rc, 0 | -2) {
+    let Ok(mut repl) = Port3::open(p.port3) else {
         loop {
             let _ = Task::sleep_ms(1000);
         }
-    }
-    let mut repl = Port3::new(p.port3);
+    };
     let _ = repl.write_all(b"EC200A ready\r\n");
     serve(repl)
 }
 
-fn serve(mut repl: Port3<'_>) -> ! {
+fn serve(mut repl: Console<'_>) -> ! {
     let mut line = [0; 32];
     let mut used = 0;
     let mut buf = [0; 64];
@@ -39,10 +34,7 @@ fn serve(mut repl: Port3<'_>) -> ! {
                     Some(b"PING") => {
                         let _ = repl.write_all(b"PONG\r\n");
                     }
-                    Some(b"BOOT") => {
-                        // SAFETY: explicit full command, no storage activity.
-                        unsafe { download::enter_download() }
-                    }
+                    Some(b"BOOT") => repl.enter_download(),
                     _ => {}
                 }
                 used = 0;

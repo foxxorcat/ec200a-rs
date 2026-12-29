@@ -1,9 +1,10 @@
 //! Async USB console. Keep blocking driver work on a separate ThreadX task.
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
 use core::sync::atomic::{AtomicU32, Ordering};
-use ec200a_hal::{download, prelude::*};
+use ec200a_hal::prelude::*;
 
 static WORK: AtomicU32 = AtomicU32::new(0);
 
@@ -29,16 +30,10 @@ async fn main(spawner: embassy_executor::Spawner) {
 #[embassy_executor::task]
 async fn console() {
     let p = Peripherals::take().unwrap();
-    // SAFETY: sole owner, task context, callback installed only after open.
-    let rc = unsafe {
-        port3::enable_tx();
-        port3::open()
-    };
-    assert!(matches!(rc, 0 | -2));
-    let mut repl = Port3::new(p.port3);
+    let mut repl = Port3::open(p.port3).unwrap();
     // read_async falls back to timed waits if RX notifications are unavailable.
     let _ = repl.enable_async();
-    let _ = embedded_io_async::Write::write_all(&mut repl, b"EC200A async ready\r\n").await;
+    let _ = embedded_io_async::Write::write_all(&mut *repl, b"EC200A async ready\r\n").await;
     let mut line = [0; 16];
     let mut used = 0;
     let mut byte = [0];
@@ -47,7 +42,7 @@ async fn console() {
             Ok(1) if matches!(byte[0], b'\r' | b'\n') => {
                 match line.get(..used) {
                     Some(b"PING") => {
-                        let _ = embedded_io_async::Write::write_all(&mut repl, b"PONG\r\n").await;
+                        let _ = embedded_io_async::Write::write_all(&mut *repl, b"PONG\r\n").await;
                     }
                     Some(b"WORK") => {
                         let mut buf = [0; 32];
@@ -56,13 +51,10 @@ async fn console() {
                         {
                             let used = 32 - free.len();
                             let _ =
-                                embedded_io_async::Write::write_all(&mut repl, &buf[..used]).await;
+                                embedded_io_async::Write::write_all(&mut *repl, &buf[..used]).await;
                         }
                     }
-                    Some(b"BOOT") => {
-                        // SAFETY: explicit full line, no storage activity.
-                        unsafe { download::enter_download() }
-                    }
+                    Some(b"BOOT") => repl.enter_download(),
                     _ => {}
                 }
                 used = 0;

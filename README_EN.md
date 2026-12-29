@@ -74,30 +74,25 @@ These are the first 23 lines of the [project template](tools/ec200a-cli/template
 ```rust
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
-use ec200a_hal::{download, prelude::*};
+use ec200a_hal::{console::Console, prelude::*};
 
 // The runtime starts this task only after checking the BETA0905 hand-off.
 #[ec200a_rt::entry]
 fn main() -> ! {
     let p = Peripherals::take().unwrap();
-    // SAFETY: sole REPL owner, task context, no RX callback installed.
-    let rc = unsafe {
-        port3::enable_tx();
-        port3::open()
-    };
-    if !matches!(rc, 0 | -2) {
+    let Ok(mut repl) = Port3::open(p.port3) else {
         loop {
             let _ = Task::sleep_ms(1000);
         }
-    }
-    let mut repl = Port3::new(p.port3);
+    };
     let _ = repl.write_all(b"EC200A ready\r\n");
     serve(repl)
 }
 ```
 
-The `unsafe` block sets up the USB serial port. A return code of `0` means the port opened successfully and `-2` means it was already open. The rest of the template implements `serve`, which processes one command per line. Keep its `BOOT` handler so you can re-enter download mode.
+`Port3::open` checks the runtime context and opens the USB serial port. It also accepts an already open port. The `serve` loop processes one command per line. Keep its explicit `BOOT` handler so you can re-enter download mode.
 
 For concurrency, use `spawn_task!` to start a ThreadX thread or `#[embassy_executor::main(...)]` to run the async executor. See the [entry point and thread examples](docs/hal/hal_api.md#入口与线程).
 
