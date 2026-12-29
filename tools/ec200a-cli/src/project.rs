@@ -1,6 +1,6 @@
-//! Standalone cargo packages consume the SDK by path, with their own lockfile,
+//! Standalone cargo packages consume the SDK by path or Git, with their own lockfile,
 //! target, and dist. Only the SDK provides tools and vendor archives.
-use crate::{create, root, safe_name};
+use crate::{Sdk, create, safe_name};
 use anyhow::{Context, Result, ensure};
 use std::{
     fs,
@@ -38,21 +38,83 @@ impl Template {
 
     fn write_sources(self, src: &Path) -> Result<()> {
         let main: &[u8] = match self {
-            Self::Sync => include_bytes!("../template/main.rs"),
-            Self::Embassy => include_bytes!("../template/embassy.rs"),
+            Self::Sync => include_str!("../template/main.rs").as_bytes(),
+            Self::Embassy => include_str!("../template/embassy.rs").as_bytes(),
             Self::BringupEth => {
                 create(
                     &src.join("commands.rs"),
-                    include_bytes!("../template/bringup-eth/commands.rs"),
+                    include_str!("../template/bringup-eth/commands.rs").as_bytes(),
                 )?;
                 create(
                     &src.join("sleep.rs"),
-                    include_bytes!("../template/bringup-eth/sleep.rs"),
+                    include_str!("../template/bringup-eth/sleep.rs").as_bytes(),
                 )?;
-                include_bytes!("../template/bringup-eth/main.rs")
+                include_str!("../template/bringup-eth/main.rs").as_bytes()
             }
         };
         create(&src.join("main.rs"), main)
+    }
+}
+
+const DEFAULT_URL: &str = concat!(env!("CARGO_PKG_REPOSITORY"), ".git");
+
+#[derive(clap::Args, Default)]
+pub(crate) struct Dependencies {
+    /// Git repository for the SDK. Standalone default: the public ec200a-rs repository.
+    #[arg(long, requires = "dir", value_name = "URL")]
+    sdk_url: Option<String>,
+    /// Select a Git release tag for both SDK crates.
+    #[arg(long, requires="dir", conflicts_with_all=["sdk_rev","sdk_branch"])]
+    sdk_tag: Option<String>,
+    /// Select a Git revision for both SDK crates.
+    #[arg(long, requires = "dir", conflicts_with = "sdk_branch")]
+    sdk_rev: Option<String>,
+    /// Track a branch when generating the project lockfile.
+    #[arg(long, requires = "dir")]
+    sdk_branch: Option<String>,
+    /// Use a local SDK checkout for dependencies without changing the tool state directory.
+    #[arg(long, requires="dir", value_name="DIR", conflicts_with_all=["sdk_url","sdk_tag","sdk_rev","sdk_branch"])]
+    sdk_path: Option<PathBuf>,
+}
+
+impl Dependencies {
+    fn selector(&self) -> Option<(&'static str, &str)> {
+        [
+            ("tag", &self.sdk_tag),
+            ("rev", &self.sdk_rev),
+            ("branch", &self.sdk_branch),
+        ]
+        .into_iter()
+        .find_map(|(k, v)| v.as_deref().map(|s| (k, s)))
+    }
+    pub fn local(&self, sdk: &Sdk) -> Option<PathBuf> {
+        self.sdk_path.clone().or_else(|| {
+            (sdk.repo && self.sdk_url.is_none() && self.selector().is_none())
+                .then(|| sdk.root.clone())
+        })
+    }
+    fn declaration(&self, sdk: &Sdk, krate: &str) -> Result<String> {
+        if let Some(dir) = self.local(sdk) {
+            let path = absolute(dir)?.join("crates").join(krate);
+            ensure!(
+                path.join("Cargo.toml").is_file(),
+                "missing SDK dependency {krate} at {}",
+                path.display()
+            );
+            let path = path
+                .to_str()
+                .context("SDK path must be UTF-8")?
+                .replace(std::path::MAIN_SEPARATOR, "/");
+            return Ok(format!("path = {}", serde_json::to_string(&path)?));
+        }
+        let url = self.sdk_url.as_deref().unwrap_or(DEFAULT_URL);
+        ensure!(!url.trim().is_empty(), "empty --sdk-url");
+        let mut git = format!("git = {}", serde_json::to_string(url)?);
+        if let Some((key, value)) = self.selector() {
+            ensure!(!value.trim().is_empty(), "empty --sdk-{key}");
+            git.push_str(&format!(", {key} = {}", serde_json::to_string(value)?));
+        }
+        Ok(git)
     }
 }
 
@@ -66,6 +128,11 @@ pub struct New {
     /// Starter firmware for the new project.
     #[arg(long, value_enum, default_value = "sync")]
     pub(crate) template: Template,
+    #[command(flatten)]
+    pub(crate) deps: Dependencies,
+    /// Resolve only from existing Cargo registry and Git caches.
+    #[arg(long)]
+    pub(crate) offline: bool,
 }
 
 fn validate(name: &str) -> Result<()> {
@@ -79,8 +146,7 @@ fn validate(name: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn new(options: New) -> Result<()> {
-    let sdk = root()?;
+pub fn new(options: New, sdk: &Sdk) -> Result<()> {
     let dir = absolute(options.dir)?;
     let name = options
         .name
@@ -95,24 +161,12 @@ pub fn new(options: New) -> Result<()> {
     );
     let parent = dir.parent().context("missing project parent")?;
     fs::create_dir_all(parent)?;
-    // Publish only after Cargo has resolved every dependency offline.
+    // Publish only after Cargo has locked and cached the target dependencies.
     let stage = tempfile::Builder::new()
         .prefix("ec200a-new-")
         .tempdir_in(parent)?;
     let tmp = stage.path();
-    let dependency = |krate: &str| -> Result<String> {
-        let path = sdk.join("crates").join(krate);
-        ensure!(
-            path.join("Cargo.toml").is_file(),
-            "missing SDK dependency {krate}"
-        );
-        Ok(serde_json::to_string(
-            &path
-                .to_str()
-                .context("SDK path must be UTF-8")?
-                .replace(std::path::MAIN_SEPARATOR, "/"),
-        )?)
-    };
+    let dependency = |krate: &str| options.deps.declaration(sdk, krate);
     let manifest =
         options
             .template
@@ -127,17 +181,25 @@ pub fn new(options: New) -> Result<()> {
     create(&tmp.join(".gitignore"), b"/target/\n/dist/\n")?;
     create(
         &tmp.join("build.rs"),
-        include_bytes!("../template/build.rs"),
+        include_str!("../template/build.rs").as_bytes(),
     )?;
     options.template.write_sources(&tmp.join("src"))?;
-    ensure!(
-        Command::new("cargo")
-            .current_dir(tmp)
-            .args(["generate-lockfile", "--offline"])
-            .status()?
-            .success(),
-        "could not resolve template dependencies offline"
-    );
+    let offline = options.offline || (sdk.repo && options.deps.local(sdk).is_some());
+    for args in [
+        &["generate-lockfile"][..],
+        &["fetch", "--locked", "--target", crate::build::TARGET],
+    ] {
+        let mut cargo = Command::new("cargo");
+        cargo.current_dir(tmp).args(args);
+        if offline {
+            cargo.arg("--offline");
+        }
+        ensure!(
+            cargo.status()?.success(),
+            "could not {} for the template (check the SDK source and Cargo caches)",
+            args[0]
+        );
+    }
     fs::rename(tmp, &dir).with_context(|| format!("creating {}", dir.display()))?;
     let _ = stage.keep();
     println!(
@@ -159,23 +221,13 @@ pub(crate) const APPS: [&str; 5] = [
 #[derive(clap::Args)]
 pub struct Source {
     /// Built-in SDK example.
-    #[arg(long, required_unless_present="manifest_path",conflicts_with="manifest_path",value_parser=APPS)]
+    #[arg(long, conflicts_with="manifest_path",value_parser=APPS)]
     pub(crate) app: Option<String>,
-    /// Standalone project directory or Cargo.toml (single binary).
-    #[arg(
-        long,
-        visible_alias = "project",
-        required_unless_present = "app",
-        value_name = "PATH"
-    )]
+    /// Standalone project directory or Cargo.toml (default: current directory).
+    #[arg(long, visible_alias = "project", value_name = "PATH")]
     pub(crate) manifest_path: Option<PathBuf>,
     /// Exact external output directory. Default: <project>/dist/<binary>.
-    #[arg(
-        long,
-        requires = "manifest_path",
-        conflicts_with = "app",
-        value_name = "DIR"
-    )]
+    #[arg(long, conflicts_with = "app", value_name = "DIR")]
     pub(crate) out_dir: Option<PathBuf>,
 }
 
@@ -202,16 +254,20 @@ pub struct Project {
     pub(crate) target: PathBuf,
 }
 impl Source {
-    pub fn resolve(&self, sdk: &Path) -> Result<Project> {
+    pub fn resolve(&self, sdk: &Sdk) -> Result<Project> {
         if let Some(app) = &self.app {
+            ensure!(
+                sdk.repo,
+                "--app requires an ec200a-rs checkout. Use --sdk-root DIR or build a standalone project with --project DIR"
+            );
             return Ok(Project {
                 name: app.clone(),
-                dist: sdk.join("dist").join(app),
+                dist: sdk.root.join("dist").join(app),
                 manifest: None,
-                target: sdk.join("target"),
+                target: sdk.root.join("target"),
             });
         }
-        let mut path = absolute(self.manifest_path.as_ref().context("missing manifest")?)?;
+        let mut path = absolute(self.manifest_path.as_deref().unwrap_or(Path::new(".")))?;
         if path.is_dir() {
             path.push("Cargo.toml");
         }
@@ -298,7 +354,7 @@ mod tests {
             (Template::Embassy, true, false),
             (Template::BringupEth, false, true),
         ] {
-            let cargo = template.manifest("sample", "rt", "hal");
+            let cargo = template.manifest("sample", "path = rt", "path = hal");
             assert!(!cargo.contains('@'));
             assert_eq!(cargo.contains("embassy-executor = \"=0.10.0\""), executor);
             assert!(!cargo.contains("[features]"));
@@ -311,11 +367,48 @@ mod tests {
                 };
                 assert!(cargo.contains(&format!("ec200a-{name} = {{ path = {name}{expected} }}")));
             }
-            let out = crate::scratch(&crate::root().unwrap(), "template-").unwrap();
+            let out = crate::common::test_dir("template-");
             template.write_sources(out.path()).unwrap();
             assert!(out.path().join("main.rs").is_file());
             for path in ["commands.rs", "sleep.rs"] {
                 assert_eq!(out.path().join(path).is_file(), ethernet);
+            }
+        }
+    }
+
+    #[test]
+    fn standalone_git_templates() {
+        let sdk = Sdk {
+            root: PathBuf::new(),
+            repo: false,
+        };
+        let mut deps = Dependencies::default();
+        assert_eq!(
+            deps.declaration(&sdk, "ec200a-hal").unwrap(),
+            r#"git = "https://github.com/foxxorcat/ec200a-rs.git""#
+        );
+        deps.sdk_url = Some("file:///local/sdk".into());
+        for (key, value) in [("rev", "abcd"), ("tag", "v0.1.0"), ("branch", "main")] {
+            deps.sdk_tag = (key == "tag").then(|| value.into());
+            deps.sdk_rev = (key == "rev").then(|| value.into());
+            deps.sdk_branch = (key == "branch").then(|| value.into());
+            for template in [Template::Sync, Template::Embassy, Template::BringupEth] {
+                let manifest = template.manifest(
+                    "board",
+                    &deps.declaration(&sdk, "ec200a-rt").unwrap(),
+                    &deps.declaration(&sdk, "ec200a-hal").unwrap(),
+                );
+                assert_eq!(
+                    manifest
+                        .matches(&format!(r#"git = "file:///local/sdk", {key} = "{value}""#))
+                        .count(),
+                    2
+                );
+                assert!(!manifest.contains("{ path = "));
+                assert_eq!(
+                    manifest.matches("features = ").count(),
+                    2 * matches!(template, Template::Embassy) as usize
+                );
             }
         }
     }

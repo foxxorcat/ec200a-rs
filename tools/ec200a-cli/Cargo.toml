@@ -3,6 +3,7 @@ name = "ec200a-cli"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
+repository = "https://github.com/foxxorcat/ec200a-rs"
 publish = false
 
 # An SDK checkout may itself live under an unrelated Cargo workspace.

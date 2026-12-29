@@ -18,16 +18,16 @@ const LIMIT: u32 = 0x07470000;
 const NOTE: &str = "Single-function static frame lower bounds from recognized ARM/Thumb-2 entry instructions only. Excludes later or dynamic adjustments, call chains, indirect calls, recursion and OSLO stack use.";
 
 #[derive(clap::Args)]
-#[command(group(clap::ArgGroup::new("input").required(true).args(["app", "manifest_path", "elf"])))]
+#[command(group(clap::ArgGroup::new("input").args(["app", "manifest_path", "elf"])))]
 pub struct Options {
     /// Existing SDK example in dist/<app>.
     #[arg(long, value_parser=project::APPS)]
     app: Option<String>,
-    /// Standalone project or its Cargo.toml.
+    /// Standalone project or its Cargo.toml (default: current directory).
     #[arg(long = "project", visible_alias = "manifest-path", value_name = "DIR")]
     manifest_path: Option<PathBuf>,
     /// Custom output directory of an external project.
-    #[arg(long, requires = "manifest_path", conflicts_with_all = ["app", "elf"])]
+    #[arg(long, conflicts_with_all = ["app", "elf"])]
     out_dir: Option<PathBuf>,
     /// Inspect a linked ARM ELF directly, without a project or vendor SDK inputs.
     #[arg(long, conflicts_with = "build")]
@@ -284,11 +284,11 @@ fn demangle(path: &Path, frames: &mut [Frame]) -> Result<()> {
     Ok(())
 }
 
-pub fn run(a: Options) -> Result<()> {
+pub fn run(a: Options, sdk_root: Option<&Path>) -> Result<()> {
     let path = if let Some(elf) = a.elf {
         std::path::absolute(elf)?
     } else {
-        let sdk = crate::root()?;
+        let sdk = crate::Sdk::discover(sdk_root)?;
         let p = project::Source {
             app: a.app,
             manifest_path: a.manifest_path,

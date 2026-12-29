@@ -3,6 +3,7 @@ name = "ec200a-rt"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "EC200A runtime: APP header, entry shims, .bss init, base guard, panic handler"
 
 [dependencies]

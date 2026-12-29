@@ -4,16 +4,31 @@ use std::io::{Seek, SeekFrom};
 #[test]
 fn reject_ambiguous_flags_and_timeouts() {
     let parse = |s: &str| {
-        Cli::try_parse_from(normalize(
+        Args::try_parse_from(normalize(
             std::iter::once("ec200a-cli")
                 .chain(s.split_whitespace())
                 .map(Into::into)
                 .collect(),
         ))
+        .map(|args| args.command)
     };
-    for bad in [
-        "doctor --build",
+    for ok in [
+        "build",
         "size",
+        "flash --dry-run",
+        "--sdk-root sdk doctor",
+        "new app --sdk-tag v0.1.0",
+        "init app --sdk-url file:///local --sdk-rev abc --offline",
+    ] {
+        assert!(parse(ok).is_ok(), "{ok}");
+    }
+    for bad in [
+        "new app --sdk-path here --sdk-tag v0.1.0",
+        "new app --sdk-url file:///local --sdk-path here",
+        "init app --sdk-branch main --sdk-rev abc",
+        "init app --sdk-tag v1 --sdk-branch main",
+        "new app --sdk-tag v1 --sdk-rev abc",
+        "doctor --build",
         "size --app bringup --project dir",
         "size --app bringup --elf raw",
         "size --elf raw --build",
@@ -29,7 +44,6 @@ fn reject_ambiguous_flags_and_timeouts() {
         "flash --app net_demo --app os_demo",
         "flash --app net_demo --skip-boot --repl-port COM19",
         "flash --app invalid",
-        "flash --dry-run",
         "flash --no-flash-tools --app net_demo",
         "flash --dry-run --no-flash-tools --swd-console file --app net_demo",
         "flash --app os_demo --project dir",

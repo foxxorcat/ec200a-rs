@@ -10,7 +10,7 @@ mod tests;
 use crate::{
     Path, PathBuf, create, env, fs, io,
     platform::{self, Device},
-    root, sha256,
+    sha256,
 };
 use anyhow::{Context, Result, bail, ensure};
 use serialport::{ClearBuffer, SerialPort};
@@ -73,6 +73,7 @@ pub(super) fn engine(root: &Path, app: &str, a: &Options) -> Result<(PathBuf, bo
     Ok((engine, builtin))
 }
 pub(super) fn finish(
+    root: &Path,
     stage: tempfile::TempDir,
     blf: &Path,
     engine: &Path,
@@ -90,7 +91,7 @@ pub(super) fn finish(
     if a.dry_run {
         return dry_run_pass(stage, app);
     }
-    let result = download(&exe, blf, stage.path(), timeout, a);
+    let result = download(root, &exe, blf, stage.path(), timeout, a);
     if let Err(e) = cleanup(stage) {
         result.with_context(|| format!("cleanup also failed: {e:#}"))?;
         return Err(e);
@@ -224,7 +225,14 @@ impl Progress {
         code == Some(0) && self.failure.is_none() && self.completed && (skip || self.attempted)
     }
 }
-fn download(exe: &Path, blf: &Path, stage: &Path, timeout: u32, options: &Options) -> Result<()> {
+fn download(
+    root: &Path,
+    exe: &Path,
+    blf: &Path,
+    stage: &Path,
+    timeout: u32,
+    options: &Options,
+) -> Result<()> {
     let skip = options.skip_boot;
     platform::check_download_tools().context("checking for conflicting download tools")?;
     println!("Download tool process check passed");
@@ -248,7 +256,7 @@ fn download(exe: &Path, blf: &Path, stage: &Path, timeout: u32, options: &Option
         .map(|p| platform::serial(p, 1500, false))
         .transpose()
         .context("opening REPL before SWDConsole launch")?;
-    let scratch = root()?.join("tools/scratch");
+    let scratch = root.join("tools/scratch");
     fs::create_dir_all(&scratch)?;
     let (raw, path) = tempfile::Builder::new()
         .prefix("swd-")

@@ -141,11 +141,11 @@ fn probe_is_separate_from_download_and_dry_run() {
         "--timeout",
         "3",
     ];
-    assert!(crate::Cli::try_parse_from(args).is_ok());
+    assert!(crate::Args::try_parse_from(args).is_ok());
     for flag in ["--skip-boot", "--ping", "--dry-run", "--build", "--monitor"] {
-        assert!(crate::Cli::try_parse_from(args.into_iter().chain([flag])).is_err());
+        assert!(crate::Args::try_parse_from(args.into_iter().chain([flag])).is_err());
     }
-    assert!(crate::Cli::try_parse_from(args.into_iter().chain(["--repl-port", "COM19"])).is_err());
+    assert!(crate::Args::try_parse_from(args.into_iter().chain(["--repl-port", "COM19"])).is_err());
 }
 
 #[derive(Default)]

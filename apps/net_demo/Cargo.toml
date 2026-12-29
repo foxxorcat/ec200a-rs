@@ -3,6 +3,7 @@ name = "net_demo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "EC200A 4G demo: SIM/registration/PDP + IPv4/DNS + sync/async TCP HTTP (zero-alloc shell on port 3)"
 
 [[bin]]

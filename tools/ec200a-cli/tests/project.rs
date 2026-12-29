@@ -6,6 +6,13 @@ fn invoke(dir: &Path, args: &[&str], success: bool) -> String {
         .current_dir(dir)
         .env_remove("CARGO_TARGET_DIR")
         .env("CARGO_NET_OFFLINE", "true")
+        .arg("--sdk-root")
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(2)
+                .unwrap(),
+        )
         .args(args)
         .output()
         .unwrap();

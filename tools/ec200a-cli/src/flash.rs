@@ -5,7 +5,7 @@ pub(crate) use plan::{REFERENCE, TOP};
 pub(crate) use windows::ENGINE;
 #[cfg(windows)]
 mod windows;
-use crate::{Path, PathBuf, fs, platform, root, scratch};
+use crate::{Path, PathBuf, fs, platform, scratch};
 use anyhow::{Context, Result, bail, ensure};
 
 const PROBE: &str = "marvellswd_testfile";
@@ -68,7 +68,7 @@ fn cleanup(stage: tempfile::TempDir) -> Result<()> {
     stage.close().context("clean up flash staging directory")
 }
 
-pub fn run(a: Options) -> Result<()> {
+pub fn run(a: Options, sdk: &crate::Sdk) -> Result<()> {
     #[cfg(unix)]
     {
         ensure!(
@@ -77,8 +77,8 @@ pub fn run(a: Options) -> Result<()> {
         );
         ensure!(a.swd_console.is_none(), "--swd-console is Windows-only");
     }
-    let root = root()?;
-    let project = a.source.resolve(&root)?;
+    let root = &sdk.root;
+    let project = a.source.resolve(sdk)?;
     let app = project.name.as_str();
     let timeout = a.timeout;
     ensure!(
@@ -90,7 +90,7 @@ pub fn run(a: Options) -> Result<()> {
         "bringup does not support PING"
     );
     if a.build {
-        project.build(&root)?;
+        project.build(sdk)?;
     }
     project.check_output()?;
     let skip_engine = cfg!(unix) || a.no_flash_tools;
@@ -98,16 +98,16 @@ pub fn run(a: Options) -> Result<()> {
     let engine = if skip_engine {
         None
     } else {
-        Some(windows::engine(&root, app, &a)?)
+        Some(windows::engine(root, app, &a)?)
     };
     let stage = tempfile::Builder::new()
         .prefix("ec200a-flash-")
         .tempdir()
         .or_else(|e| {
             eprintln!("TEMP unavailable ({e}), staging in tools/scratch");
-            scratch(&root, "fw-")
+            scratch(root, "fw-")
         })?;
-    let blf = plan::stage(&root, &project.dist, app, stage.path())
+    let blf = plan::stage(root, &project.dist, app, stage.path())
         .context("checking package and erase plan")?;
     if skip_engine {
         probe_directory(&blf)?;
@@ -115,7 +115,7 @@ pub fn run(a: Options) -> Result<()> {
     }
     #[cfg(windows)]
     if let Some((engine, builtin)) = engine {
-        return windows::finish(stage, &blf, &engine, builtin, &a, app);
+        return windows::finish(root, stage, &blf, &engine, builtin, &a, app);
     }
     dry_run_pass(stage, app)
 }

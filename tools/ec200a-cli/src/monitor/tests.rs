@@ -4,7 +4,10 @@ use clap::Parser;
 
 #[test]
 fn options_and_offline_guard() {
-    let crate::Cli::Monitor(a) = crate::Cli::try_parse_from(["cli", "monitor"]).unwrap() else {
+    let crate::Cli::Monitor(a) = crate::Args::try_parse_from(["cli", "monitor"])
+        .unwrap()
+        .command
+    else {
         panic!()
     };
     assert_eq!(a.baud, 115200);
@@ -15,12 +18,12 @@ fn options_and_offline_guard() {
         "monitor --port x",
     ] {
         assert!(
-            crate::Cli::try_parse_from(std::iter::once("cli").chain(args.split_whitespace()))
+            crate::Args::try_parse_from(std::iter::once("cli").chain(args.split_whitespace()))
                 .is_err()
         );
     }
     assert!(
-        crate::Cli::try_parse_from([
+        crate::Args::try_parse_from([
             "cli",
             "monitor",
             "--baud",

@@ -33,6 +33,11 @@ struct Summary {
 }
 #[derive(Default, Serialize)]
 struct Report {
+    mode: &'static str,
+    home: PathBuf,
+    vendor: PathBuf,
+    scripts: PathBuf,
+    venv: PathBuf,
     checks: Vec<Check>,
     summary: Summary,
 }
@@ -216,7 +221,10 @@ fn writable(dir: &Path) -> io::Result<()> {
 fn directory(dir: &Path, allow_missing: bool) -> Result<String> {
     let absent = allow_missing && !dir.try_exists()?;
     let parent = if absent {
-        dir.parent().context("no parent")?
+        dir.ancestors()
+            .skip(1)
+            .find(|p| p.exists())
+            .context("no accessible parent")?
     } else {
         dir
     };
@@ -229,8 +237,16 @@ fn directory(dir: &Path, allow_missing: bool) -> Result<String> {
     ))
 }
 
-fn inspect(root: &Path) -> Report {
-    let mut r = Report::default();
+fn inspect(sdk: &crate::Sdk) -> Report {
+    let root = &sdk.root;
+    let mut r = Report {
+        mode: if sdk.repo { "repo" } else { "standalone" },
+        home: root.clone(),
+        vendor: root.join("vendor"),
+        scripts: sdk.scripts(),
+        venv: sdk.venv(),
+        ..Report::default()
+    };
     r.add("rustc", rustc(), true, "rustup update stable");
     r.add("cargo", cargo(), true, "rustup update stable");
     r.add(
@@ -254,7 +270,7 @@ fn inspect(root: &Path) -> Report {
             ),
         );
     }
-    let python = build::python(root);
+    let python = build::python(sdk);
     let probe = |code: &str| version(Command::new(&python), &["-B", "-c", code]);
     let py = probe(
         "import sys; assert sys.version_info.major == 3; print(sys.executable,sys.version.split()[0])",
@@ -269,7 +285,7 @@ fn inspect(root: &Path) -> Report {
         "capstone",
         probe("import capstone,lzma; print('Capstone',capstone.__version__,'+ lzma')"),
         true,
-        "cargo --offline ec200a init --offline --no-flash-tools --cache-dir <downloads> \
+        "ec200a-cli init --offline --no-flash-tools --cache-dir <downloads> \
          (include a Capstone 5.0.7 wheel or install it in EC200A_PYTHON)",
     );
     r.add(
@@ -286,7 +302,7 @@ fn inspect(root: &Path) -> Report {
         ),
         true,
         "Move any invalid reference aside, then run \
-         cargo --offline ec200a init --offline --no-flash-tools --cache-dir <downloads>",
+         ec200a-cli init --offline --no-flash-tools --cache-dir <downloads>",
     );
     #[cfg(windows)]
     r.add(
@@ -294,7 +310,7 @@ fn inspect(root: &Path) -> Report {
         verified(&root.join("tools/swdconsole/SWDConsole.exe"), flash::ENGINE),
         false,
         "For Windows downloads, move invalid inputs aside and run \
-         cargo --offline ec200a init --offline --cache-dir <downloads>",
+         ec200a-cli init --offline --cache-dir <downloads>",
     );
     #[cfg(unix)]
     {
@@ -323,12 +339,17 @@ fn inspect(root: &Path) -> Report {
     r
 }
 
-pub fn run(a: Options) -> Result<()> {
-    let report = inspect(&crate::root()?);
+pub fn run(a: Options, sdk: &crate::Sdk) -> Result<()> {
+    let report = inspect(sdk);
     let s = &report.summary;
     if a.json {
         println!("{}", serde_json::to_string(&report)?);
     } else {
+        println!("mode: {}", report.mode);
+        println!("EC200A_HOME: {}", report.home.display());
+        println!("vendor: {}", report.vendor.display());
+        println!("scripts: {}", report.scripts.display());
+        println!("venv: {}", report.venv.display());
         for c in report.checks {
             println!("{:<4} {:<20} {}", c.status, c.name, c.detail);
             if let Some(fix) = c.fix {

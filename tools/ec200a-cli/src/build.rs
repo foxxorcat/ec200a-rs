@@ -1,17 +1,12 @@
 //! Host-only SDK orchestration. No shell, USB, serial or vendor process.
 use crate::{
-    create, platform,
+    Sdk, create, platform,
     project::{self, Project},
-    root, sha256,
+    sha256,
 };
 use anyhow::{Context, Result, bail, ensure};
-use std::{
-    env, fs,
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{env, fs, path::PathBuf, process::Command};
 
-pub(super) const SCRIPTS: &str = "tools/build";
 pub(super) const TARGET: &str = "armv7r-none-eabi";
 const PREFIX: &str = "EC200ACNHAR01A01M16_OCPU_QPY_BETA0905";
 
@@ -24,6 +19,8 @@ pub struct Init {
     /// Starter firmware when creating a project (default: sync).
     #[arg(long, value_enum, requires = "dir")]
     template: Option<project::Template>,
+    #[command(flatten)]
+    deps: project::Dependencies,
     /// Never download SDK inputs, Python packages, Rust targets or crate sources.
     #[arg(long)]
     offline: bool,
@@ -41,7 +38,7 @@ fn run(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn python(sdk: &Path) -> PathBuf {
+pub(super) fn python(sdk: &Sdk) -> PathBuf {
     if let Some(p) = env::var_os("EC200A_PYTHON").filter(|p| !p.is_empty()) {
         return p.into();
     }
@@ -50,7 +47,7 @@ pub(super) fn python(sdk: &Path) -> PathBuf {
     } else {
         ("bin/python3", "python3")
     };
-    let venv = sdk.join("tools/.venv").join(path);
+    let venv = sdk.venv().join(path);
     if venv.is_file() {
         venv
     } else {
@@ -103,8 +100,7 @@ pub(super) fn tool(name: &str) -> Result<PathBuf> {
     Ok(path)
 }
 
-pub fn init(a: Init) -> Result<()> {
-    let sdk = root()?;
+pub fn init(a: Init, sdk: &Sdk) -> Result<()> {
     if let Some(path) = &a.dir {
         ensure!(
             !path.try_exists()?,
@@ -112,11 +108,14 @@ pub fn init(a: Init) -> Result<()> {
             path.display()
         );
     }
-    let mut prepare = Command::new(python(&sdk));
+    let mut prepare = Command::new(python(sdk));
     prepare
         .arg("-B")
-        .arg(sdk.join(SCRIPTS).join("vendor_inputs.py"))
+        .arg(sdk.prepare_scripts()?.join("vendor_inputs.py"))
         .arg("--setup-python");
+    if !sdk.repo {
+        prepare.arg("--venv").arg(sdk.venv());
+    }
     let no_flash_tools = cfg!(unix) || a.no_flash_tools;
     if no_flash_tools {
         prepare.arg("--no-flash-tools");
@@ -142,33 +141,43 @@ pub fn init(a: Init) -> Result<()> {
     }
     tool("objcopy")?;
     tool("nm")?;
-    let mut fetch = Command::new("cargo");
-    fetch
-        .current_dir(&sdk)
-        .args(["fetch", "--locked", "--target", TARGET]);
-    if a.offline {
-        fetch.arg("--offline");
+    if let Some(local) = a.deps.local(sdk) {
+        let mut fetch = Command::new("cargo");
+        fetch
+            .current_dir(local)
+            .args(["fetch", "--locked", "--target", TARGET]);
+        if a.offline {
+            fetch.arg("--offline");
+        }
+        run(&mut fetch)?;
     }
-    run(&mut fetch)?;
     if let Some(path) = a.dir {
         // Fixed arguments: initialization must never dispatch a live flash.
         let exe = env::current_exe()?;
-        project::new(project::New {
-            dir: path.clone(),
-            name: a.name,
-            template: a.template.unwrap_or_default(),
-        })?;
+        project::new(
+            project::New {
+                dir: path.clone(),
+                name: a.name,
+                template: a.template.unwrap_or_default(),
+                deps: a.deps,
+                offline: a.offline,
+            },
+            sdk,
+        )?;
         let mut check = Command::new(&exe);
         check
             .env("CARGO_NET_OFFLINE", "true")
             .args(["flash", "--build", "--dry-run", "--project"])
             .arg(path);
+        if sdk.repo {
+            check.arg("--sdk-root").arg(&sdk.root);
+        }
         if no_flash_tools {
             check.arg("--no-flash-tools");
         }
         run(&mut check)?;
     }
-    println!("SDK ready: {}", env::current_exe()?.display());
+    println!("SDK ready: {}", sdk.root.display());
     Ok(())
 }
 
@@ -208,11 +217,11 @@ impl Project {
         Ok(())
     }
 
-    pub fn build(&self, sdk: &Path) -> Result<()> {
+    pub fn build(&self, sdk: &Sdk) -> Result<()> {
         self.build_with_output(sdk, true)
     }
 
-    pub(super) fn build_with_output(&self, sdk: &Path, verbose: bool) -> Result<()> {
+    pub(super) fn build_with_output(&self, sdk: &Sdk, verbose: bool) -> Result<()> {
         // Keep stdout machine-readable for size --build --json. Capture the
         // scripts' detailed reports, retaining full diagnostics on failure.
         let run = |cmd: &mut Command| -> Result<()> {
@@ -229,9 +238,10 @@ impl Project {
             );
             Ok(())
         };
-        let scripts = sdk.join(SCRIPTS);
+        let scripts = sdk.prepare_scripts()?;
         ensure!(
-            sdk.join("vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip")
+            sdk.root
+                .join("vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip")
                 .is_file(),
             "missing firmware inputs: run ec200a-cli init"
         );
@@ -260,7 +270,7 @@ impl Project {
             }
             "external"
         } else {
-            cargo.current_dir(sdk).args(["-p", app]);
+            cargo.current_dir(&sdk.root).args(["-p", app]);
             app
         };
         let objcopy = tool("objcopy")?;

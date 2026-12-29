@@ -3,6 +3,7 @@ name = "embassy_demo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "EC200A embassy demo: ThreadX-backed embassy-executor + embassy-time, alloc, port 3 shell"
 
 [[bin]]

@@ -3,6 +3,7 @@ name = "bringup"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "EC200A pure-Rust bring-up app: REPL heartbeat + BOOT-triggered soft download"
 
 [[bin]]

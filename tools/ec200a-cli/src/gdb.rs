@@ -47,7 +47,7 @@ fn tcp(img: &Image, server: TcpListener) -> io::Result<()> {
     conn.set_nodelay(true)?;
     rsp::serve(img, &conn, &conn)
 }
-pub fn run(a: Options) -> Result<()> {
+pub fn run(a: Options, sdk_root: Option<&Path>) -> Result<()> {
     // The GDB pipe receives the same input via the environment, never a shell argument.
     let (kind, path) = if a.session {
         let kind = env::var("EC200A_SESSION_KIND")?;
@@ -117,7 +117,7 @@ pub fn run(a: Options) -> Result<()> {
         ensure!(elf.is_file(), "missing ELF");
         None
     };
-    let root = crate::root()?;
+    let root = crate::Sdk::discover(sdk_root)?.root;
     let tmp = scratch(&root, "gdb-")?;
     let relative = tmp
         .path()

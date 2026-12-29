@@ -3,6 +3,7 @@ name = "ec200a-hal"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "EC200A hardware-abstraction + zero-alloc OS/network layer: port 3, soft download, OS primitives (os), 4G/lwIP sockets (net)"
 
 [dependencies]

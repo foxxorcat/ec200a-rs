@@ -147,15 +147,15 @@ def python_in_venv(venv):
     return venv / 'Scripts' / 'python.exe' if os.name == 'nt' else venv / 'bin' / 'python3'
 
 
-def setup_python(cache, offline):
+def setup_python(cache, offline, venv=None):
     probe = ['-B', '-c', 'import capstone, lzma']
     if subprocess.run([sys.executable, *probe], stderr=subprocess.DEVNULL).returncode == 0:
         return
     if os.environ.get('EC200A_PYTHON'):
         raise ValueError('EC200A_PYTHON requires capstone and lzma. Unset it for automatic setup.')
-    venv = ROOT / 'tools' / '.venv'
+    venv = venv or ROOT / 'tools' / '.venv'
     python = python_in_venv(venv)
-    with tempfile.TemporaryDirectory(dir=ROOT / 'tools') as tmp:
+    with tempfile.TemporaryDirectory(dir=venv.parent) as tmp:
         # Only the Windows x64 wheel has a pinned file hash. On Unix let pip
         # match the host architecture and ABI. Never install a source package.
         if os.name == 'nt':
@@ -210,11 +210,12 @@ if __name__ == '__main__':
     parser.add_argument('--no-flash-tools', action='store_true',
                         help='Skip the Windows-only QPYcom download and SWDConsole extraction')
     parser.add_argument('--cache-dir', type=Path)
+    parser.add_argument('--venv', type=Path, help='Python environment for an installed CLI')
     args = parser.parse_args()
     try:
         prepare(ROOT, args.cache_dir, args.offline,
                 flash_tools=os.name == 'nt' and not args.no_flash_tools)
         if args.setup_python:
-            setup_python(args.cache_dir, args.offline)
+            setup_python(args.cache_dir, args.offline, args.venv)
     except (OSError, ValueError, zipfile.BadZipFile) as exc:
         raise SystemExit(f'SDK preparation failed: {exc}') from exc

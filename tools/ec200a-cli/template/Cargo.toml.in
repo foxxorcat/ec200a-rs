@@ -16,8 +16,8 @@ test = false
 bench = false
 
 [dependencies]
-@EXTRA@ec200a-rt = { path = @RT@@FEATURES@ }
-ec200a-hal = { path = @HAL@@FEATURES@ }
+@EXTRA@ec200a-rt = { @RT@@FEATURES@ }
+ec200a-hal = { @HAL@@FEATURES@ }
 
 [profile.release]
 opt-level = "z"

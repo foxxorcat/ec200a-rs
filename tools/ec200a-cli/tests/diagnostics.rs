@@ -20,7 +20,12 @@ fn doctor_reports_blockers_and_optional_tools_as_json() {
         .path()
         .join(format!("cli{}", std::env::consts::EXE_SUFFIX));
     fs::copy(env!("CARGO_BIN_EXE_ec200a-cli"), &exe).unwrap();
-    for stub in ["tools/ec200a-cli/Cargo.toml", "tools/build/check_image.py"] {
+    for stub in [
+        "tools/ec200a-cli/Cargo.toml",
+        "tools/build/check_image.py",
+        "crates/ec200a-rt/Cargo.toml",
+        "crates/ec200a-hal/Cargo.toml",
+    ] {
         let file = tmp.path().join(stub);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, []).unwrap();
@@ -36,6 +41,13 @@ fn doctor_reports_blockers_and_optional_tools_as_json() {
         .unwrap();
     assert_eq!(result.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    assert_eq!(report["mode"], "repo");
+    assert_eq!(
+        Path::new(report["home"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        tmp.path().canonicalize().unwrap()
+    );
     let checks = report["checks"].as_array().unwrap();
     let find = |name: &str| checks.iter().find(|c| c["name"] == name).unwrap();
     for key in ["python3", "nm", "capstone", "BETA0002"] {
@@ -176,6 +188,117 @@ fn size_follows_interworking_calls_and_labels_missing_edges() {
         assert_eq!(c["flags"][0], flag);
         assert_eq!(c["total_bytes"], 36);
     }
+}
+
+// No SDK registry dependencies, prebuilt images, Python modules or vendor tools.
+#[test]
+fn standalone_state_and_current_project() {
+    let temp = tempfile::tempdir()
+        .or_else(|_| {
+            let parent = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .ancestors()
+                .nth(3)
+                .unwrap();
+            tempfile::tempdir_in(parent)
+        })
+        .unwrap();
+    let cwd = temp.path();
+    let home = cwd.join("private state");
+    let sdk = cwd.join("local");
+    let exe = cwd.join(format!("installed{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_ec200a-cli"), &exe).unwrap();
+    let run = |dir: &Path, args: &[&str]| {
+        Command::new(&exe)
+            .current_dir(dir)
+            .env("EC200A_HOME", &home)
+            .env("CARGO_NET_OFFLINE", "true")
+            .env_remove("CARGO_TARGET_DIR")
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = run(cwd, &["doctor", "--json"]);
+    assert_eq!(out.status.code(), Some(1));
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["mode"], "standalone");
+    for (field, path) in [
+        ("home", home.clone()),
+        ("vendor", home.join("vendor")),
+        ("venv", home.join("venv")),
+    ] {
+        assert_eq!(Path::new(r[field].as_str().unwrap()), path);
+    }
+    let scripts = Path::new(r["scripts"].as_str().unwrap());
+    assert_eq!(scripts.parent().unwrap(), home.join("scripts"));
+    assert_eq!(scripts.file_name().unwrap().len(), 64);
+    assert!(!home.exists());
+    for cmd in ["size", "build", "flash"] {
+        let mut args = vec![cmd, "--app", "bringup"];
+        if cmd == "flash" {
+            args.push("--dry-run");
+        }
+        let out = run(cwd, &args);
+        assert!(
+            !out.status.success() && String::from_utf8_lossy(&out.stderr).contains("--sdk-root")
+        );
+    }
+    for name in ["ec200a-hal", "ec200a-rt"] {
+        let dir = sdk.join("crates").join(name);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname='{name}'\nversion='0.1.0'\nedition='2024'\n"),
+        )
+        .unwrap();
+        fs::write(dir.join("src/lib.rs"), "").unwrap();
+    }
+    let out = run(cwd, &["new", "board", "--offline", "--sdk-path", "local"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let board = cwd.join("board");
+    assert!(board.join("Cargo.lock").is_file());
+    let out = run(&board, &["build"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("missing firmware inputs"));
+    assert_eq!(fs::read_dir(scripts).unwrap().count(), 5);
+    let out = run(&board, &["flash", "--dry-run"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("no SDK build marker"));
+    let dist = board.join("dist/board");
+    fs::create_dir_all(&dist).unwrap();
+    fs::write(
+        dist.join(".ec200a-build"),
+        format!("{}\nboard\n", board.join("Cargo.toml").display()),
+    )
+    .unwrap();
+    fs::write(dist.join("board.elf"), image()).unwrap();
+    let out = run(&board, &["size", "--json", "--call-graph"]);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let size: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(size["static_bytes"], 32);
+    assert!(size["call_graph"]["deepest"].is_array());
+    // An explicit root selects the checkout even from a standalone project.
+    for stub in ["tools/ec200a-cli/Cargo.toml", "tools/build/check_image.py"] {
+        let file = sdk.join(stub);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, []).unwrap();
+    }
+    let out = run(&board, &["--sdk-root", "../local", "doctor", "--json"]);
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["mode"], "repo");
+    assert_eq!(
+        Path::new(report["home"].as_str().unwrap())
+            .canonicalize()
+            .unwrap(),
+        sdk.canonicalize().unwrap()
+    );
+    let out = run(&board, &["doctor", "--sdk-root", "..", "--json"]);
+    assert!(String::from_utf8_lossy(&out.stderr).contains("--sdk-root"));
 }
 
 // Guard the release LTO result, not a source-level estimate. Keep this out

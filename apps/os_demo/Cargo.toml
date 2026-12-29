@@ -3,6 +3,7 @@ name = "os_demo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "EC200A OS primitives demo: ThreadX mutex/queue + background task with cross-thread block_on(Timer) + embassy stats shell"
 
 [[bin]]

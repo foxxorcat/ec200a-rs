@@ -3,6 +3,7 @@ name = "periph_demo"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+repository.workspace = true
 description = "EC200A on-chip peripheral / FS / PM smoke test: GPIO+ExtInt, UART1, SPI0, I2C0, file API, PM diagnostics"
 
 [[bin]]
