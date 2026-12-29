@@ -86,3 +86,5 @@ pub(crate) mod worker;
 
 #[cfg(target_arch = "arm")]
 pub mod console;
+#[cfg(target_arch = "arm")]
+pub mod os_diag;

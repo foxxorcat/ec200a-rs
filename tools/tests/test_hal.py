@@ -143,6 +143,8 @@ def control_contracts(target):
         'console::write_all', 'console::Console::available', 'console::Console::try_read',
         'StaticCell::<u32>::new', 'StaticCell::<u32>::init', 'StaticCell::<u32>::try_init',
         'sys::reboot', 'sys::power_down', 'port3::Port3::open', 'console::Console::enter_download',
+        'os_diag::current_task_info', 'os_diag::current_task_stack_stats', 'os_diag::heap_stats',
+        'pm::boot_reason',
         'net::sms::read', 'net::sms::send_text', 'net::events::Event::sms_arrival',
         'net::cellular::Modem::identifiers', 'net::cellular::Modem::nitz_time',
         'net::cellular::SignalStrength::lte_rssi_dbm', 'pm::Pm::power_key_pressed',
@@ -187,6 +189,8 @@ def contracts(target):
                            ('send_blocking', 'E0277'), ('blocking_event', 'E0599'),
                            ('audio_set_volume', 'E0425'),
                            ('power_key_callback', 'E0599'), ('mutate_signal', 'E0594'),
+                           ('assume_peak', 'E0308'), ('foreign_tasks', 'E0425'),
+                           ('unchecked_boot', 'E0308'), ('fat_as_fdi', 'E0599'),
                            ('fota_reuse', 'E0382'), ('fota_no_check', 'E0308'),
                            ('fota_send', 'E0277'), ('fota_borrow', 'E0499'),
                            ('fota_http', 'E0425'),
@@ -233,6 +237,10 @@ def main():
     subprocess.run(['rustc', '--edition=2024', '--test', HERE / 'task_host.rs', '-o', task],
                    cwd=ROOT, check=True)
     subprocess.run([task], cwd=ROOT, check=True, timeout=30)
+    diag = out / ('os_diag_host.exe' if sys.platform == 'win32' else 'os_diag_host')
+    subprocess.run(['rustc', '--edition=2024', '--test', HERE / 'os_diag_host.rs', '-o', diag],
+                   cwd=ROOT, check=True)
+    subprocess.run([diag], cwd=ROOT, check=True, timeout=30)
     eth = out / ('eth_host.exe' if sys.platform == 'win32' else 'eth_host')
     subprocess.run(['rustc', '--edition=2024', '--test', HERE / 'eth_host.rs', '-o', eth],
                    cwd=ROOT, check=True)

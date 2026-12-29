@@ -1,5 +1,5 @@
 //! BETA0905 sleep policy. All mutations, including destructor cleanup, require
-//! a regular task with IRQ enabled. Every HAL entry shares one task mutex,
+//! a regular task with IRQ enabled. Policy changes share one task mutex,
 //! held only for a complete policy change, never for the life of a vote.
 //! Outside OSLO callers do not participate. Acquire before starting I/O.
 
@@ -235,4 +235,58 @@ pub(crate) fn read_power_key(read: impl Fn(usize) -> u32) -> Result<bool, Snapsh
         1 => Ok(true),
         _ => Err(SnapshotError::Unsupported),
     }
+}
+
+/// Module power-up or reset cause reported by BETA0905, not a D2 wake source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum BootReason {
+    PowerKey,
+    Reset,
+    Vbat,
+    Rtc,
+    /// OSLO returns one code for both causes.
+    WatchdogOrException,
+    Vbus,
+    /// Zero or an unrecognized code. Preserves all 32 bits of the OSLO result.
+    Unknown(u32),
+}
+
+impl From<crate::sys::PowerOnReason> for BootReason {
+    fn from(reason: crate::sys::PowerOnReason) -> Self {
+        use crate::sys::PowerOnReason as On;
+        match reason {
+            On::PowerKey => Self::PowerKey,
+            On::Reset => Self::Reset,
+            On::Vbat => Self::Vbat,
+            On::Rtc => Self::Rtc,
+            On::WatchdogOrException => Self::WatchdogOrException,
+            On::Vbus => Self::Vbus,
+            On::Unknown(raw) => Self::Unknown(raw as u32),
+        }
+    }
+}
+
+/// Read this boot's reason once through [OSLO #93](crate::sys::power_on_reason).
+/// This reads cached boot flags without locking, masking IRQs or clearing flags.
+/// It does not report wakeups from D2 or the previous shutdown cause.
+/// A firmware mismatch returns [`SnapshotError::Unsupported`] before calling OSLO.
+pub fn boot_reason() -> Result<BootReason, SnapshotError> {
+    read_boot_reason(
+        // SAFETY: boot establishes the code mapping. The probe list uses only
+        // fixed, aligned instruction words, literals and the resolver slot.
+        |address| unsafe { (address as *const u32).read_volatile() },
+        crate::sys::power_on_reason,
+    )
+}
+
+pub(crate) fn read_boot_reason(
+    read: impl Fn(usize) -> u32,
+    query: impl FnOnce() -> crate::sys::PowerOnReason,
+) -> Result<BootReason, SnapshotError> {
+    for &(address, expected) in &ec200a_sys::addr::BOOT_REASON_PROBES {
+        if read(address) != expected {
+            return Err(SnapshotError::Unsupported);
+        }
+    }
+    Ok(query().into())
 }

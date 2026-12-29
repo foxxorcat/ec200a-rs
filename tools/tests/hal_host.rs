@@ -1698,6 +1698,69 @@ fn rng_explicit_seed_and_clock_are_reproducible() {
 }
 
 #[test]
+fn boot_reason_checks_each_word_before_querying_oslo() {
+    use addr::BOOT_REASON_PROBES;
+    use pm::{BootReason, SnapshotError, read_boot_reason};
+    use std::cell::Cell;
+
+    let rows = include_str!("../../docs/abi/oslo_exports.csv");
+    let row = rows.lines().find(|line| line.starts_with("93,")).unwrap();
+    let mut fields = row.split(',');
+    let entry = format!("0x{:08X}", addr::QL_GET_POWERUP_REASON);
+    assert_eq!(fields.nth(2), Some(entry.as_str()));
+    assert_eq!(fields.nth(2), Some("ql_get_powerup_reason"));
+    assert_eq!(BOOT_REASON_PROBES[0].0, addr::QL_GET_POWERUP_REASON & !3);
+    assert_eq!(
+        BOOT_REASON_PROBES.last().unwrap().0,
+        addr::RESOLVER_SLOT_ADDR
+    );
+    let image = |address| {
+        assert_eq!(address & 3, 0);
+        BOOT_REASON_PROBES
+            .iter()
+            .find(|p| p.0 == address)
+            .unwrap()
+            .1
+    };
+    let calls = Cell::new(0);
+    let query = || {
+        calls.set(calls.get() + 1);
+        sys::power_on_reason()
+    };
+    for (bad, _) in BOOT_REASON_PROBES {
+        assert_eq!(
+            read_boot_reason(|a| image(a) ^ u32::from(a == bad), query),
+            Err(SnapshotError::Unsupported)
+        );
+    }
+    assert_eq!(calls.get(), 0);
+    assert_eq!(read_boot_reason(image, query), Ok(BootReason::Reset));
+    assert_eq!(calls.get(), 1);
+}
+
+#[test]
+fn boot_reason_retains_the_original_unknown_word() {
+    use pm::BootReason::*;
+    for (code, expected) in [
+        (0, Unknown(0)),
+        (1, PowerKey),
+        (2, Reset),
+        (3, Vbat),
+        (4, Rtc),
+        (5, WatchdogOrException),
+        (6, Vbus),
+        (7, Unknown(7)),
+        (-1, Unknown(u32::MAX)),
+        (i32::MIN, Unknown(0x8000_0000)),
+    ] {
+        assert_eq!(
+            pm::BootReason::from(sys::PowerOnReason::from(code)),
+            expected
+        );
+    }
+}
+
+#[test]
 fn power_key_checks_each_word_before_one_cached_read() {
     use addr::PWRKEY_PROBES;
     use pm::{SnapshotError::Unsupported, read_power_key};

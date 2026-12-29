@@ -157,6 +157,8 @@ pub fn uart(mut rx: UartRx<'_, Async>) {
 }
 
 pub fn filesystem(mut fs: Fs<'_>, file: &mut File) {
+    #[cfg(fat_as_fdi)]
+    let _ = fs.space_info();
     file.seek_from(0, SeekOrigin::Start).unwrap();
     let mut store = fs.nv("config").unwrap();
     #[cfg(reuse_fs)]
@@ -250,6 +252,43 @@ pub async fn datagrams(
         Err(Error::DatagramTooLarge(_)) | Ok(_) => Ok(()),
         Err(e) => Err(e),
     }
+}
+
+pub fn runtime_health() -> Result<(), ec200a_hal::os_diag::Error> {
+    use ec200a_hal::{os_diag, pm};
+    let boot: Result<pm::BootReason, pm::SnapshotError> = pm::boot_reason();
+    if let Ok(pm::BootReason::Unknown(raw)) = boot {
+        let _: u32 = raw;
+    }
+    #[cfg(unchecked_boot)]
+    let _: pm::BootReason = pm::boot_reason();
+    let task: os_diag::TaskInfo = os_diag::current_task_info()?;
+    let _: [u32; 7] = [
+        task.priority,
+        task.state,
+        task.run_count,
+        task.entry,
+        task.stack_size,
+        task.current_used,
+        task.created_count,
+    ];
+    #[cfg(foreign_tasks)]
+    let _ = os_diag::list_tasks_into;
+    let stack: os_diag::StackStats = os_diag::current_task_stack_stats()?;
+    let _: bool = stack.measured();
+    let _: (u32, u32) = (stack.stack_size, stack.current_used);
+    let _: (Option<u32>, Option<u32>) = (stack.peak_used, stack.free_bytes);
+    #[cfg(assume_peak)]
+    let _: u32 = stack.peak_used;
+    let heap: os_diag::HeapStats = os_diag::heap_stats()?;
+    let _: [u32; 5] = [
+        heap.total_bytes,
+        heap.used_bytes,
+        heap.free_bytes,
+        heap.peak_used,
+        heap.min_free_bytes,
+    ];
+    Ok(())
 }
 
 pub fn diagnostics(

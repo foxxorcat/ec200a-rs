@@ -877,3 +877,59 @@ pub mod eth {
         (0x06AD_B3DC, 0xB510_BD10),
     ];
 }
+
+/// BETA0905 #93 power-up decoder, its byte addresses and the resolver slot.
+pub const BOOT_REASON_PROBES: [(usize, u32); 11] = [
+    (QL_GET_POWERUP_REASON & !3, 0x494E_B510),
+    (0x06AB_64F0, 0x780A_484C),
+    (0x06AB_64F4, 0x7800_494D),
+    (0x06AB_6504, 0x7800_484A),
+    (0x06AB_6558, 0x2000_BD10),
+    (0x06AB_655C, 0x4833_BD10),
+    (0x06AB_6624, 0x06B2_15C8),
+    (0x06AB_6628, 0x06B2_15CA),
+    (0x06AB_662C, 0x06B2_15C9),
+    (0x06AB_6630, 0x06B2_15CB),
+    (RESOLVER_SLOT_ADDR, RESOLVER_EXPECT),
+];
+
+/// BETA0905 ThreadX and shared heap observations. See oslo_capabilities.md §1.2.
+pub mod os_diag {
+    pub const CURRENT: usize = 0x06B4_7A8C;
+    pub const CREATED_COUNT: usize = 0x06B4_7A98;
+    pub const SYSTEM_STATE: usize = 0x06B4_7AA8;
+    pub const THREAD_ID: u32 = 0x5448_5244;
+    pub const TASK_PROBES: &[(usize, u32)] = &[
+        (super::RESOLVER_SLOT_ADDR, super::RESOLVER_EXPECT),
+        (super::QL_RTOS_TASK_GET_CURRENT_REF - 1, 0xBE11_F031),
+        (0x0684_7F54, 0x6800_4801),
+        (0x0684_7F5C, CURRENT as u32),
+        (0x0694_188C, 0xE3A0_20EF),
+        (0x0694_18CC, 0xE584_700C),
+        (0x0694_18D0, 0xE584_5014),
+        (0x0694_18DC, 0xE584_0010),
+        (0x0694_190C, 0xE584_0030),
+        (0x0694_1A20, THREAD_ID),
+        (0x0694_1A28, CREATED_COUNT as u32),
+        (0x0694_1A30, SYSTEM_STATE as u32),
+    ];
+
+    pub const POOL: usize = 0x06FD_5000;
+    pub const POOL_END: usize = super::LOAD_BASE - 4;
+    pub const POOL_HANDLE: usize = 0x06B3_1928;
+    pub const ACTIVE_POOL: usize = 0xB002_00F0;
+    pub const POOL_ID: u32 = 0x4828_7997;
+    // The source of the relocated allocator is in p5. Check its counter
+    // updates as well as the exported getter, without calling private code.
+    pub const HEAP_PROBES: &[(usize, u32)] = &[
+        (super::QL_RTOS_GET_FREE_HEAP_SIZE - 1, 0xBD1E_F01E),
+        (0x06B0_4168, 0x6840_481C),
+        (0x06B0_41DC, (ACTIVE_POOL - 4) as u32),
+        (0x06B0_41E4, POOL_ID),
+        (0x06B0_415C, 0x172C_F8D0),
+        (0x06B0_4160, 0x0730_F8D0),
+        (0x06B0_35C0, 0x0730_F8C5),
+        (0x06B0_35CC, 0x0734_F8C5),
+        (0x06B0_3DE8, 0x0730_F8C6),
+    ];
+}
