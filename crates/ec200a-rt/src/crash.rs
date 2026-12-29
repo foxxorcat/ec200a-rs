@@ -46,16 +46,6 @@ fn flush_record() {
     unsafe { asm!("dsb sy", options(nostack, preserves_flags)) };
 }
 
-/// Copy the record before printing. No reference into retained RAM survives
-/// across a UART write or another capture.
-pub fn record() -> Option<CrashRecord> {
-    critical_section::with(|_| {
-        let _access = panic_record::access()?;
-        let snapshot = unsafe { read_volatile(RECORD) };
-        valid(&snapshot).then_some(snapshot)
-    })
-}
-
 /// Invalidate the retained record and confirm the magic word after DSB.
 /// A new capture sees an invalid header and starts again at generation one.
 /// A pending panic or a busy capture refuses clearing.

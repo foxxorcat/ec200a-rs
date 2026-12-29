@@ -57,13 +57,13 @@ impl Line {
             n: 0,
         }
     }
-    fn s(mut self, s: &[u8]) -> Self {
+    fn s(&mut self, s: &[u8]) -> &mut Self {
         let n = s.len().min(self.buf.len() - self.n);
         self.buf[self.n..self.n + n].copy_from_slice(&s[..n]);
         self.n += n;
         self
     }
-    fn u(self, mut v: u32) -> Self {
+    fn u(&mut self, mut v: u32) -> &mut Self {
         let mut t = [0u8; 10];
         let mut i = t.len();
         loop {
@@ -76,17 +76,17 @@ impl Line {
         }
         self.s(&t[i..])
     }
-    fn two_digits(self, v: u8) -> Self {
+    fn two_digits(&mut self, v: u8) -> &mut Self {
         self.s(&[b'0' + v / 10, b'0' + v % 10])
     }
-    fn i(self, v: i32) -> Self {
+    fn i(&mut self, v: i32) -> &mut Self {
         if v < 0 {
             self.s(b"-").u(v.unsigned_abs())
         } else {
             self.u(v as u32)
         }
     }
-    fn x(self, v: u32, digits: u32) -> Self {
+    fn x(&mut self, v: u32, digits: u32) -> &mut Self {
         const HEX: &[u8; 16] = b"0123456789abcdef";
         let mut out = [0u8; 10];
         out[0] = b'0';
@@ -99,7 +99,7 @@ impl Line {
         self.s(&out[..digits as usize + 2])
     }
 
-    fn send(self) {
+    fn send(&self) {
         unsafe {
             let _ = port3::write_all(&self.buf[..self.n]);
         }
@@ -119,65 +119,70 @@ fn put_err(tag: &[u8], rc: i32) {
         .send();
 }
 
+#[inline(never)]
 fn print_crash_record() {
     match crash::record() {
-        Some(r) => {
-            Line::new()
-                .s(b"CRASH generation=")
-                .u(r.generation)
-                .s(b" text_len=")
-                .u(r.text_len)
-                .s(b"\r\n")
-                .send();
-            Line::new()
-                .s(b"PC=")
-                .x(r.frame[15], 8)
-                .s(b" LR=")
-                .x(r.frame[14], 8)
-                .s(b" SP=")
-                .x(r.frame[13], 8)
-                .s(b"\r\n")
-                .send();
-            if !r.is_assert() {
-                Line::new()
-                    .s(b"SPSR=")
-                    .x(r.frame[16], 8)
-                    .s(b" DFSR=")
-                    .x(r.frame[17], 8)
-                    .s(b" DFAR=")
-                    .x(r.frame[18], 8)
-                    .s(b"\r\n")
-                    .send();
-            }
-            for (i, row) in r.frame[..12].chunks_exact(4).enumerate() {
-                let mut line = Line::new();
-                for (j, &word) in row.iter().enumerate() {
-                    let label: &[u8] = if j == 0 { b"R" } else { b" R" };
-                    line = line.s(label).u((4 * i + j) as u32).s(b"=").x(word, 8);
-                }
-                line.s(b"\r\n").send();
-            }
-            if r.stack_valid == 1 {
-                for (i, row) in r.stack.chunks_exact(4).enumerate() {
-                    let mut line = Line::new().s(b"[SP+").x((i * 16) as u32, 2).s(b"]");
-                    for &word in row {
-                        line = line.s(b" ").x(word, 8);
-                    }
-                    line.s(b"\r\n").send();
-                }
-            } else if r.is_assert() {
-                put_line(b"STACK", b"unavailable (invalid SP or 64-byte range)");
-            }
-            if crash::has_text(&r) {
-                // A full 256-byte record plus label and CRLF exceeds Line.
-                for part in [b"FATAL text: " as &[u8], crash::text(&r), b"\r\n"] {
-                    Line::new().s(part).send();
-                }
-            } else {
-                put_line(b"CRASH", b"no fatal text");
-            }
-        }
+        Some(r) => print_snapshot(&r),
         None => put_line(b"CRASH", b"no record"),
+    }
+}
+
+#[inline(never)]
+fn print_snapshot(r: &crash::CrashRecord) {
+    Line::new()
+        .s(b"CRASH generation=")
+        .u(r.generation)
+        .s(b" text_len=")
+        .u(r.text_len)
+        .s(b"\r\n")
+        .send();
+    Line::new()
+        .s(b"PC=")
+        .x(r.frame[15], 8)
+        .s(b" LR=")
+        .x(r.frame[14], 8)
+        .s(b" SP=")
+        .x(r.frame[13], 8)
+        .s(b"\r\n")
+        .send();
+    if !r.is_assert() {
+        Line::new()
+            .s(b"SPSR=")
+            .x(r.frame[16], 8)
+            .s(b" DFSR=")
+            .x(r.frame[17], 8)
+            .s(b" DFAR=")
+            .x(r.frame[18], 8)
+            .s(b"\r\n")
+            .send();
+    }
+    for (i, row) in r.frame[..12].chunks_exact(4).enumerate() {
+        let mut line = Line::new();
+        for (j, &word) in row.iter().enumerate() {
+            let label: &[u8] = if j == 0 { b"R" } else { b" R" };
+            line.s(label).u((4 * i + j) as u32).s(b"=").x(word, 8);
+        }
+        line.s(b"\r\n").send();
+    }
+    if r.stack_valid == 1 {
+        for (i, row) in r.stack.chunks_exact(4).enumerate() {
+            let mut line = Line::new();
+            line.s(b"[SP+").x((i * 16) as u32, 2).s(b"]");
+            for &word in row {
+                line.s(b" ").x(word, 8);
+            }
+            line.s(b"\r\n").send();
+        }
+    } else if r.is_assert() {
+        put_line(b"STACK", b"unavailable (invalid SP or 64-byte range)");
+    }
+    if crash::has_text(r) {
+        // A full 256-byte record plus label and CRLF exceeds Line.
+        for part in [b"FATAL text: " as &[u8], crash::text(r), b"\r\n"] {
+            Line::new().s(part).send();
+        }
+    } else {
+        put_line(b"CRASH", b"no fatal text");
     }
 }
 
@@ -739,13 +744,14 @@ fn print_pm(s: PmSnapshot) {
         .u(s.d2_returns)
         .s(b"\r\n")
         .send();
-    let mut line = Line::new().s(b"PM blocked_by");
+    let mut line = Line::new();
+    line.s(b"PM blocked_by");
     if s.blockers == 0 {
-        line = line.s(b" none");
+        line.s(b" none");
     }
     for (bit, name) in PmSnapshot::BLOCKER_NAMES.iter().enumerate() {
         if s.blockers & (1 << bit) != 0 {
-            line = line.s(b" ").s(name.as_bytes());
+            line.s(b" ").s(name.as_bytes());
         }
     }
     line.s(b"\r\n").send();
@@ -768,8 +774,8 @@ fn adc_stats(adc: &mut Adc<'_>, channel: Channel) -> Result<Line, ec200a_hal::pe
         sum_raw += u64::from(s.rtc_ticks);
         max_raw = max_raw.max(s.rtc_ticks);
     }
-    Ok(Line::new()
-        .s(b"ADC")
+    let mut line = Line::new();
+    line.s(b"ADC")
         .u(channel as u32)
         .s(b"=")
         .u(first.millivolts.into())
@@ -795,7 +801,8 @@ fn adc_stats(adc: &mut Adc<'_>, channel: Channel) -> Result<Line, ec200a_hal::pe
         .u(min_ms)
         .s(b"/")
         .u(min_raw)
-        .s(b"\r\n"))
+        .s(b"\r\n");
+    Ok(line)
 }
 
 fn cmd_adc(p: &mut Peripherals, arg: &[u8]) {
@@ -818,7 +825,7 @@ fn cmd_adc(p: &mut Peripherals, arg: &[u8]) {
 }
 
 impl Line {
-    fn calendar(self, time: DateTime) -> Self {
+    fn calendar(&mut self, time: DateTime) -> &mut Self {
         self.u(time.year.into())
             .s(b"-")
             .two_digits(time.month)
@@ -839,14 +846,13 @@ fn cmd_rtc(p: &mut Peripherals, previous: &mut Option<(DateTime, u32, rtc::Insta
         Ok((time, weekday)) => {
             let now = os::systicks();
             let raw = rtc::Instant::now();
-            let mut line = Line::new()
-                .s(b"RTC ")
+            let mut line = Line::new();
+            line.s(b"RTC ")
                 .calendar(time)
                 .s(b" weekday=")
                 .u(weekday.into());
             if let Some((last, tick, start)) = previous.replace((time, now, raw)) {
-                line = line
-                    .s(b" previous=")
+                line.s(b" previous=")
                     .calendar(last)
                     .s(b" elapsed_5ms_ticks=")
                     .u(now.wrapping_sub(tick))
@@ -857,7 +863,7 @@ fn cmd_rtc(p: &mut Peripherals, previous: &mut Option<(DateTime, u32, rtc::Insta
                     .s(b" elapsed_rtc_ticks=")
                     .u(raw.ticks_since(start));
             } else {
-                line = line.s(b" baseline raw_now=").u(raw.ticks());
+                line.s(b" baseline raw_now=").u(raw.ticks());
             }
             line.s(b"\r\n").send();
         }
@@ -868,9 +874,10 @@ fn cmd_rtc(p: &mut Peripherals, previous: &mut Option<(DateTime, u32, rtc::Insta
 
 fn cmd_rng() {
     let mut rng = ec200a_hal::rng::Rng::seed_from_u64(42);
-    let mut line = Line::new().s(b"RNG PCG32 non-crypto seed=42");
+    let mut line = Line::new();
+    line.s(b"RNG PCG32 non-crypto seed=42");
     for _ in 0..4 {
-        line = line.s(b" ").x(rng.next_u32(), 8);
+        line.s(b" ").x(rng.next_u32(), 8);
     }
     line.s(b"\r\n").send();
 }

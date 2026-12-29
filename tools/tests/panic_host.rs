@@ -48,7 +48,12 @@ fn transfer_once_preserves_layout_and_generation() {
     let mut work = NvWorkspace::new();
     let mut journal = fs.panic_journal();
     capture(Some(Location::caller()));
-    let first = saved();
+    {
+        let _busy=panic_record::access().unwrap();
+        assert!(record().is_none());
+    }
+    let first = record().unwrap();
+    assert_eq!(first.text, saved().text);
     assert_eq!(panic_record::has_pending(), Some(true));
     assert!(valid(&first));
     assert_eq!(first.frame, [0; 19]);
@@ -61,6 +66,7 @@ fn transfer_once_preserves_layout_and_generation() {
     assert_eq!(
         persist_pending(|bytes| {
             assert!(!critical_section::MASKED.get());
+            assert_eq!(record().unwrap().text,first.text);
             assert_eq!(
                 persist_pending::<()>(|_| unreachable!()),
                 Err(PersistError::Busy)

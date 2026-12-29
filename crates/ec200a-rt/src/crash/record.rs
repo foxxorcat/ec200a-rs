@@ -21,6 +21,26 @@ pub struct CrashRecord {
 
 const _: () = assert!(size_of::<CrashRecord>() == 420);
 
+/// Copy a validated record before printing. No retained RAM reference
+/// survives a UART write. Read one word at a time to avoid lowering a
+/// 420-byte volatile aggregate to hundreds of simultaneously live values.
+#[inline(never)]
+pub fn record() -> Option<CrashRecord> {
+    // SAFETY: all fields are integers/byte arrays, with no padding.
+    let mut snapshot: CrashRecord = unsafe { core::mem::zeroed() };
+    critical_section::with(|_| {
+        let _access = panic_record::access()?;
+        let dst = (&raw mut snapshot).cast::<u32>();
+        for i in 0..size_of::<CrashRecord>() / 4 {
+            // SAFETY: the capture lease protects the aligned retained record.
+            // Both objects contain exactly 105 initialized words.
+            unsafe { dst.add(i).write(read_volatile(RECORD.cast::<u32>().add(i))) };
+        }
+        Some(())
+    })?;
+    valid(&snapshot).then_some(snapshot)
+}
+
 fn checksum(record: &CrashRecord) -> u32 {
     let mut c = 0u32;
     let words = size_of::<CrashRecord>() / 4;
