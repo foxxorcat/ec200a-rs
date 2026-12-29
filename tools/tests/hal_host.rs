@@ -30,6 +30,49 @@ mod port3;
 #[path = "../../crates/ec200a-hal/src/spi.rs"]
 mod spi;
 mod spi_device_host;
+#[path = "../../crates/ec200a-hal/src/static_cell.rs"]
+mod static_cell;
+
+#[test]
+fn static_cell_rejects_reuse_and_reentry() {
+    static SLOT: static_cell::StaticCell<String> = static_cell::StaticCell::new();
+    let value = SLOT
+        .try_init_with(|| {
+            assert!(SLOT.try_init("nested".into()).is_none());
+            String::from("first")
+        })
+        .unwrap();
+    value.push('!');
+    assert!(SLOT.try_init_with(|| panic!("lost claim")).is_none());
+    assert!(SLOT.try_init(String::new()).is_none());
+    assert_eq!(value, "first!");
+    static OTHER: static_cell::StaticCell<u32> = static_cell::StaticCell::new();
+    assert_eq!(*OTHER.init(7), 7);
+    assert!(std::panic::catch_unwind(|| OTHER.init(8)).is_err());
+}
+
+#[test]
+fn static_cell_has_one_winner_across_threads() {
+    static SLOT: static_cell::StaticCell<std::cell::Cell<usize>> = static_cell::StaticCell::new();
+    let barrier = std::sync::Barrier::new(16);
+    thread::scope(|scope| {
+        let threads: Vec<_> = (0..16)
+            .map(|id| {
+                let start = &barrier;
+                scope.spawn(move || {
+                    start.wait();
+                    SLOT.try_init(std::cell::Cell::new(id)).map(|cell| {
+                        cell.set(id + 1);
+                        assert_eq!(cell.get(), id + 1);
+                    })
+                })
+            })
+            .collect();
+        let winners = threads.into_iter().filter_map(|t| t.join().unwrap()).count();
+        assert_eq!(winners, 1);
+    });
+}
+
 #[path = "../../crates/ec200a-hal/src/fs"]
 mod fs {
     pub struct Fs<'a>(pub &'a mut ());

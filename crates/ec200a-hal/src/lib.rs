@@ -46,6 +46,11 @@ pub use embedded_io_async;
 #[cfg(feature = "embassy")]
 pub use embedded_io_async_06;
 
+/// Use the SDK version of Embassy synchronization primitives without a second dependency.
+pub use embassy_sync;
+mod static_cell;
+pub use static_cell::StaticCell;
+
 mod compat02;
 mod io06;
 

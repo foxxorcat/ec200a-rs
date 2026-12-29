@@ -296,8 +296,32 @@ pub unsafe extern "C" fn entry8_body() -> u32 {
 }
 
 // ===========================================================================
-// 5. Heap region (addresses only — no allocator in rt/hal)
+// 5. Task diagnostics and heap region (no allocator in rt/hal)
 // ===========================================================================
+
+/// Record a startup failure in the APP task status word after OSLO hand-off.
+pub fn record_task_error(code: u32) {
+    // SAFETY: fixed retained field, after entry8, serialized on this core.
+    critical_section::with(|_| unsafe { diag::write(diag::OFF_TASK_RC, code) });
+}
+
+/// Record the most recent heartbeat enqueue status and sequence number.
+pub fn record_heartbeat(status: i32, tick: u32) {
+    // SAFETY: fixed diagnostic fields after hand-off. No OS calls while masked.
+    critical_section::with(|_| unsafe {
+        diag::write(diag::OFF_WRITE_RC, status as u32);
+        diag::write(diag::OFF_TICK, tick);
+    });
+}
+
+/// Snapshot the current ARM stack pointer for on-target diagnostics only.
+#[inline(always)]
+pub fn stack_pointer() -> usize {
+    let sp: usize;
+    // SAFETY: reads a register, without touching the stack or flags.
+    unsafe { asm!("mov {}, sp", out(reg) sp, options(nostack, preserves_flags)) };
+    sp
+}
 
 /// Heap region exported by `link.ld`: `[__heap_start, __heap_end)`, 8-byte
 /// aligned, strictly below `0x07470000` (OSLO data lives at `0x07480000`).

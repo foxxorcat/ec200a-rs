@@ -43,6 +43,10 @@ def macro_contracts(cmd):
         subprocess.run([*cmd, '--cfg', case, HERE / 'hal_contracts.rs'], check=True, cwd=ROOT)
         print(f'PASS: {case} + spawn_task ARM', flush=True)
 
+    reject(cmd, 'local_static_cell',
+           'pub fn test() { let s = ec200a_hal::StaticCell::new(); let _ = s.init(1u8); }', 'E0597')
+    reject(cmd, 'non_send_static_cell',
+           'static S: ec200a_hal::StaticCell<*const u8> = ec200a_hal::StaticCell::new();', 'E0277')
     private = 'expects a private, safe Rust fn'
     cases = [
         ('async', 'async fn main() {}', 'cannot wrap async fn'),
@@ -81,6 +85,8 @@ def control_contracts():
     # Runtime side effects are explicit calls in both modes. Only the async
     # API should depend on feature selection. Check each symbol independently.
     common = [
+        'console::write_all', 'console::Console::available', 'console::Console::try_read',
+        'StaticCell::<u32>::new', 'StaticCell::<u32>::init', 'StaticCell::<u32>::try_init',
         'sys::reboot', 'sys::power_down', 'port3::Port3::open', 'console::Console::enter_download',
         'net::sms::read', 'net::sms::send_text', 'net::events::Event::sms_arrival',
         'net::cellular::Modem::identifiers', 'net::cellular::Modem::nitz_time',

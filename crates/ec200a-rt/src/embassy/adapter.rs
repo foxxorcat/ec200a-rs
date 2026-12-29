@@ -48,7 +48,11 @@ impl Executor {
             || PEND_SEM.load(Ordering::Acquire) != 0
             || OWNER.compare_exchange(null_mut(), owner, Ordering::AcqRel, Ordering::Acquire).is_err()
             // SAFETY: the single winner initializes the static storage once.
-            || unsafe { super::init() } != 0
+            || {
+                let rc = unsafe { super::init() };
+                if rc != 0 { crate::record_task_error(rc as u32); }
+                rc != 0
+            }
         {
             loop {
                 // SAFETY: the application task can sleep with IRQ enabled.
