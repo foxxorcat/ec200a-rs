@@ -347,8 +347,9 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   以 volatile 写将 `0x07C7F200` 的 magic 置零。完成 14 次 DCCMVAC 和 DSB 后回读魔数，
   并确认 `record()` 为空才报告成功。下一次捕获从 `generation=1` 开始。
   `CRASH TEST` 写入测试记录，可手动热复位后用 `CRASH` 验证保留情况。
-  `DBG_MAIN` 将 `*(u32*)0x06B21780` 置为 `0xDEAFBEED`（fatal 改走主 UART/AT 脚67）。
-  普通 fatal 仍由 UART0（脚12）输出；`EE@Exception` 文本不含 DFSR/DFAR，需直接读帧。
+  [核] `DBG_MAIN` 将 `*(u32*)0x06B21780` 置为 `0xDEAFBEED`。此时 [fatal 发送路径](uart_debug_abi.md)
+  通过驱动表第 0 项写 UART0（TX 脚 12）。示例提示与 `crash::debug_main()` 注释中的 `main UART/AT` 与实际端口不符。
+  `EE@Exception` 文本不含 DFSR/DFAR，需直接读帧。
 * [核] 黑匣子接口默认可用，OSLO 钩子需应用显式注册。Rust Panic 摘要须在应用入口调用 `ec200a_rt::enable_panic_record()`，重新校验交接值与 resolver 后才启用。详见[两阶段转存](../hal/hal_api.md#nv-v2-和显式-panic-转存)。
   `0x079A6020` 增强 crash 区会在 phase2 回放后清区，不能替代本保留记录；普通帧和复位标记也不能
   依赖 pure_app 下次启动读取。详见 `tools/scratch/crash_hook_path.md`、`crash_output_channel.md`。

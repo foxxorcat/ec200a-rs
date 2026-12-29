@@ -76,7 +76,7 @@ cargo --offline ec200a monitor --timestamps --reconnect
 |---|---|---|
 | 睡眠投票 | `PM VOTE` | 保持 USB 连接。仅在 `USB_BUSY` 有效、自动睡眠关闭且未持有睡眠锁时测试。命令输出五个阶段的快照，最后恢复禁睡。 |
 | 文件 | `FS`、`FS_KEEP`、`FS_READ` | `FS` 写入、替换并清理测试文件。用 `FS_KEEP` 留存，重启后用 `FS_READ` 核对。 |
-| 崩溃记录 | `CRASH`、`CRASH CLR`、`CRASH TEST`、`DBG_MAIN` | 分别回放、清除、写入测试记录和将致命错误输出切到主 UART/AT 口。详见 [port 3 与黑匣子](../abi/usb_port3.md)。 |
+| 崩溃记录 | `CRASH`、`CRASH CLR`、`CRASH TEST`、`DBG_MAIN` | 分别回放、清除、写入测试记录和选择另一条 [UART0 异常输出路径](../abi/uart_debug_abi.md)。[核] `DBG_MAIN` 的提示文字有误，TX 仍指向脚 12。另见 [port 3 与黑匣子](../abi/usb_port3.md)。 |
 | 软件看门狗 | `WDT` 或 `WDT STALL` | 二选一，每次启动限一次。前者立即喂狗并请求停止。后者需要二次确认，**会故意停喂并等待复位**。 |
 
 需要验证复位时，把 `WDT STALL` 安排在最后。收到提示后，须在 30 秒内用下一行 `WDT STALL CONFIRM` 确认。先阅读[验收判据](../hal/power_and_onchip_periph.md#73-单独安排的有副作用试验)，确保当前没有未完成的写入。

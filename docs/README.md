@@ -14,6 +14,7 @@
 - [内存地图](abi/memory_map.md)、[启动交接和 RTOS](abi/boot_abi.md)、[USB port 3 与诊断记录](abi/usb_port3.md)按上电到应用接管的顺序说明运行条件。
 - [OSLO 全量清单](abi/oslo_inventory.md)按原始编号列出 475 项的指针、HAL/RT 使用点、拒绝原因及候选条件，另核对熵源、音调、蜂窝与外设。
 - [OSLO 能力](abi/oslo_capabilities.md)、[QuecPython 片内接口](abi/qpy_onchip_abi.md)、[以太网、低功耗与文件系统](abi/eth_pm_abi.md)记录各服务的调用前提与边界。
+- [UART0 调试日志与 UART2 归属](abi/uart_debug_abi.md)核对普通日志、异常输出与 AT 通道的占用边界，列出无 USB 调试的验证条件。
 - [音频、PCM 和 UART2 流控](abi/audio_pcm_abi.md)说明[录放接口](hal/hal_api.md#audio)的块长、迟到回调隔离、外接总线与引脚互斥。
 - [厂商 FOTA 与 APP 升级](abi/fota_abi.md)梳理包校验、升级参数分区和重启流程，列出数据保留与恢复待验项。
 - 接入 FFI 时同时核对[导出表说明](abi/oslo_exports.md)、[导出地址 CSV](abi/oslo_exports.csv) 和 [ql 符号 CSV](abi/ql_symbols.csv)。

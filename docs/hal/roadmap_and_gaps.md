@@ -35,7 +35,7 @@
 |---|---|
 | **RMII 以太网**　[核] `ethernet.YT8512H` 的 Q258…270 对应 #430…442。[`eth`](hal_api.md#rmii) 已接入诊断和部分控制。PHYAD 固定 0，脚 75 时钟输入、119 复位、120 中断。[推] 另留脚 62，先核对完整 ID 和[底座就绪状态](#rmii-和-phy)。[未] 目标板电平和链路。 | **盲调注册或占用 SPI2**　[核] `InitTask` 受 6 B 配置门控，#430 在判空前访问 PHY，配置可写 NV。SPI2 对应 ql port 1，pad 4…7 与 EMAC 重叠。不靠注册试探，不把后级 `0x118/0x11A` 当作首级可用 ID。 |
 | **Audio / PCM**　[核] [实验性 HAL](hal_api.md#audio) 提供 8/16 kHz 单声道整块录放、音量和通路只读查询，以及[按代际隔离的播放事件](#audio-与-pcm)。[未] 实板音频质量、外部时钟和停流时间。 | **PCM 与 SPI1 同占四脚**　[核] 24 DIN/MISO、25 DOUT/MOSI、26 SYNC/CS、27 CLK/CLK 共用。不能靠释放 Rust 借用推定已恢复复用，也不能把 PCM 导出当作原厂通话录音可用的证明。 |
-| **UART2 硬件流控**　[核] #42…48，[同步和异步构造](../../crates/ec200a-hal/src/uart.rs)独占 TX 67、RX 68、RTS 65、CTS 64，已开返回 −2 时拒绝接管。[未] AT 释放和背压时序。 | **UART0 通用串口**　[核] [调试口](#board) RX 11、TX 12，打开 port 0 会关底座日志，关闭时恢复。不分配通用令牌。UART2 的 DTR 66 也不能与 UART1 RX 同用。 |
+| **UART2 硬件流控**　[核] #42…48，[同步和异步构造](../../crates/ec200a-hal/src/uart.rs)独占 TX 67、RX 68、RTS 65、CTS 64，已开返回 −2 时拒绝接管。[未] AT 释放和背压时序。 | **UART0 通用串口**　[核] [调试口](../abi/uart_debug_abi.md) RX 11、TX 12，打开 port 0 只能屏蔽部分日志，异常路径仍可写 TX。不分配通用令牌。UART2 的 DTR 66 也不能与 UART1 RX 同用。 |
 | **外接 WLAN**　[核] `network.ASR5803W` 和 #448…471 覆盖外接驱动与 AP 配置。先核对[脚 118、127、129…136](pinout_periph.md#41-按功能分组的模块脚)及 GPIO22/6/7 占用。[未] 实装器件、供电和唤醒时序。 | **片内 Wi-Fi 扫描**　[核] [本机注册表和冻结名](../abi/qpy_onchip_abi.md#11-重点存在性与官网差异)未见 `wifiScan`。外接 WLAN 不作为片内扫描接口。#454 指向 AP 密码查询，不提供通用凭据转储。 |
 | **SPI1 仅待验收**　[核] Q200…203 对应 #292…295，已有 [`Spi1` 和 `PcmPins`](../../crates/ec200a-hal/src/peripherals.rs)，ql port **2**，SSP1，双向借用冲突编译反例已通过。[未] 目标板 25↔24 环回、26/27 片选与时钟时序，须先排除 PCM 占用。 | **CNHA 的 I²C1**　[核] #296…300 覆盖底层 I²C 族，第二控制器存在，CNHA 143/144 为 GRFC2/1。拒绝创建 I²C1 或探测射频引脚。[I²C0](#board) 用 41/42 和外部 1.8 V 上拉。 |
 | **可移除存储**　[核] `uos.VfsSd`、`VfsEmmc` 已注册，#63…81 有 FAT 文件、目录、容量及设备选择导出。现有 [`fs`](../../crates/ec200a-hal/src/fs.rs) 访问 FDI。#81 会改全局设备选择并可重配控制器，不能用于探测卡在位。先核 SD 的 23、28…34 脚，23 与 GPIO47 共用。[未] 对应卷、挂载契约及热拔时序。 | **非真熵 `CryptoRng`**　[核] 原 APP 注册了 `urandom`。HAL 的 [`rng`](hal_api.md#rng-与熵源) 使用显式种子的 PCG32，可重复。[未] 硬件真熵来源。[推] 不实现 `CryptoRng`，不用于密钥或认证挑战。 |
@@ -251,7 +251,7 @@
 
 | 通道 | [核] 导出和物理冲突 | [推] 画板及 API 决策 |
 |---|---|---|
-| UART0 | #42…48 提供 open/close、DCB、读写和回调，#49/50 为 FIFO、扩展回调，#52 查 RX 长度。port 0 是调试口，RX 11、TX 12。open 特判关底座日志，close 恢复，另有 #332/333 日志开关 | 预留调试测试点，不做通用串口令牌，不接生产总线或回环 |
+| UART0 | #42…48 提供 open/close、DCB、读写和回调，#49/50 为 FIFO、扩展回调，#52 查 RX 长度。port 0 是调试口，RX 11、TX 12。[核] [#332/333](../abi/uart_debug_abi.md) 不能隔离异常写入，#45 还可能改写运行表 | 预留调试测试点，不做通用串口令牌，不接生产总线或回环。[未] D2 下单向 Rust 日志的有界发送和功耗 |
 | UART2 | HAL 已有 `Uart2`，port 2 主 UART/AT，TX 67 GPIO14、RX 68 GPIO8。RTS 65 GPIO18 输入、CTS 64 GPIO19 输出。[流控配置和引脚复用](../abi/audio_pcm_abi.md)分开设置。DTR 66 与 UART1 RX 共脚。已移除仅凭布尔值启用流控的入口 | [核] `new_with_rts_cts` 和 `new_async_with_rts_cts` 要求四脚令牌。先完成 AT 通道交接。[未] 当前板 AT 释放、流控方向实测与 DTR 行为 |
 | I²C1 | #296 `0x06AD953A` 在检查端口前先索引 `0x06BF4134`，两项 `0xD4011000 / 0xD4010800`。port 1 写 pad 10/11。#297/298 读写族、#299/300 扩展写和延迟读。CNHA 手册脚 143/144 为 GRFC2/1，V1 表才列 I²C1 | 本 SKU 不发 I²C1 令牌，不探测 GRFC。用 I²C0 SCL 41、SDA 42 和外部 1.8 V 上拉。新 SKU 须先证实引出 |
 | SPI1 | HAL 已有 `Spi1`。#292 `0x06AD9E74` 的 port **2** 转 `0x06ADC7E4`，SSP1 `0xD401B800`。port 1 另转 SSP2。#293…295 沿用全双工、写、读。26 CS / GPIO2 / PCM_SYNC，27 CLK / GPIO1 / PCM_CLK，25 MOSI / GPIO4 / PCM_DOUT，24 MISO / GPIO3 / PCM_DIN | [核] `PcmPins::reserve` 与 SPI1 互斥消费四脚。不能用只释放 Rust 借用来保证 OSLO 还原复用。GNSS 衍生板还要复查 26/27 |

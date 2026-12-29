@@ -38,7 +38,7 @@
 |---|---|
 | GPIO 编号 | `Pin.GPIO1..47` = 1..47；**不是直接透传**：app 先查 47 项表 `0x073E7198`（Pin）/`0x073E7020`（ExtInt，两表字节相同）→ **芯片 GPIO 号**（OSLO `pin`）。有效 31 个（官方 30 项 + `GPIO34`），invalid 16 个（表值 `0x80`）；`ExtInt` 与 `Pin` 同一编号空间（无差 1；`ExtInt.GPIO0` 无效）[核] |
 | OSLO 侧 | `ql_gpio_*`/`ql_eint_*` 的 `pin` = **芯片 GPIO 号**（`<0x80` 即 0..127；`0x80` 被内部 `-93` 拒绝），**不再二次查表**；`ql_gpio_init(pin,dir,pull,value)` 4 参；`ql_eint_register(pin,trigger,pull,irq_cb,wu_cb)`；app `Pin`/`ExtInt` 都经懒绑定 wrapper 调用 [核] |
-| UART | `ql_uart` port 0..3：**0 = UART0 调试**（TX 脚12/RX 脚11，`0xD4017000`；printf 输出；`ql_uart_open(0)` 会关 debug log）；**1 = UART1**（TX 脚63/RX 脚66，“BT PORT”）；**2 = UART2 主 UART/AT**（TX 脚67/RX 脚68，流控 RTS 脚65/CTS 脚64，DTR 脚66）；**3 = 虚拟 USB CDC**。app `machine.UART(UARTn,...)` 经表 `0x73E7330`（0→0,1→1,2→2,3→3）直通 [核] |
+| UART | `ql_uart` port 0..3：**0 = UART0 调试**（TX 脚12/RX 脚11，`0xD4017000`；printf 输出；`ql_uart_open(0)` 仅屏蔽部分输出）；**1 = UART1**（TX 脚63/RX 脚66，“BT PORT”）；**2 = UART2 主 UART/AT**（TX 脚67/RX 脚68，流控 RTS 脚65/CTS 脚64，DTR 脚66）；**3 = 虚拟 USB CDC**。app `machine.UART(UARTn,...)` 经表 `0x73E7330`（0→0,1→1,2→2,3→3）直通 [核] |
 | SPI | 硬件 SSP + DMA（非 bit-bang）。`ql_spi` port 0..2：port0=SSP0@`0xD401B000`（CS37/CLK40/MOSI38/MISO39）；port2=SSP1@`0xD401B800`（CS26/CLK27/MOSI25/MISO24）；port1=SSP2@`0xD401C000`（pad4-7，本机未引出，与 RMII pad 重叠）。**app `SPI0→ql0`、`SPI1→ql2`、`SPI2→ql1`**（表 `0x73E7F74` 0→0,1→2,2→1）；`SPI3` 失败 [核] |
 | I2C | `ql_i2c` 仅 port 0/1：I2C0=base `0xD4011000`，**SCL 脚41/SDA 脚42**；I2C1=base `0xD4010800`（pad10/11；本机 143/144=GRFC，**不可用**）。app `I2C0(0)→ql0`、字面量 `1→ql1`；`bus 2/3` 必 `i2c init fail`；无 `I2C1` 常量。**必须外部 1.8 V 上拉**（手册参考 4.7 kΩ×2 到 1.8 V）[核]/[推] |
 | 环回首选 | **GPIO**：`Pin.GPIO28`（脚1，输出）→1 kΩ→`Pin.GPIO29`（脚2，输入+ExtInt）；**UART**：`UART1` 脚63(TX)→1 kΩ→脚66(RX)；**SPI**：`SPI0` 脚38(MOSI)→1 kΩ→脚39(MISO)（CS37/CLK40）；**I2C**：脚41/42 + 4.7 kΩ×2 到 `VDD_EXT`(1.8 V)。全部 1.8 V 域 |
@@ -225,7 +225,7 @@ RMII 日志 `TX D0(GPIO6) MFPR=0xD401E0F4` 可验证；**不二次查表**）[�
 
 | QuecPython/app | app→ql | ql 端口 | 硬件 | base | pinmux（pad/脚） | 物理脚 | 说明 |
 |---|---|---|---|---|---|---|---|
-| `UART.UART0`(0) | 0→0 | `ql_uart` 0 | UART0（调试） | **0xD4017000** | pad29/30 → 脚11/12，mux=1 | RX 11 / TX 12 | `printf` 输出；`ql_uart_open(0)` 特判关 debug log，close 恢复；**勿环回** |
+| `UART.UART0`(0) | 0→0 | `ql_uart` 0 | UART0（调试） | **0xD4017000** | pad29/30 → 脚11/12 [推]，mux=1 [核] | RX 11 / TX 12 | `printf` 输出；[普通日志门控不能阻断 fatal](../abi/uart_debug_abi.md)；**勿环回** |
 | `UART.UART1`(1) | 1→1 | `ql_uart` 1 | UART1（“BT PORT”；手册称第三 UART“UART2”） | `0xD4018000` [核] | pad53/54 → 脚66/63，mux=1 | TX 63 / RX 66 | 无 RTS/CTS；与 GPIO44/45、GNSS 复用；**推荐环回** |
 | `UART.UART2`(2) | 2→2 | `ql_uart` 2 | UART2（主 UART/AT） | `0xD4036000` [核] | pad51/52 → 脚68/67；flow pad31/32 → 脚65/64，mux=1 | TX 67 / RX 68；RTS 65 输入 / CTS 64 输出；DTR 66 | 手册：用于数据传输和 AT 命令通信；**勿环回** |
 | `UART.UART3`(3) | 3→3 | `ql_uart` 3 | 虚拟 USB CDC | — | 无 | USB | 非物理 UART；`ql_uart_open(3)` 只分配 4 KB 缓冲 |
@@ -258,10 +258,10 @@ RMII 日志 `TX D0(GPIO6) MFPR=0xD401E0F4` 可验证；**不二次查表**）[�
 
 | 名称 | 入口（Thumb） | 签名 | 返回/语义 |
 |---|---|---|---|
-| `ql_uart_open` | `0x06A54BE5` | `int ql_uart_open(u32 port, u32 baud, u32 flow)` | 0 成功；-2 已 open；-4 port≥4；-1 配置失败；-5 缓冲分配失败；port0 特判关 debug log |
-| `ql_uart_close` | `0x06A54D85` | `void ql_uart_close(u32 port)` | 释放缓冲/清 ctx；port0 恢复 debug log |
+| `ql_uart_open` | `0x06A54BE5` | `int ql_uart_open(u32 port, u32 baud, u32 flow)` | 0 成功；-2 已 open；-4 port≥4；-1 配置失败；-5 缓冲分配失败；port 0 在判断已打开前就调用 #333 |
+| `ql_uart_close` | `0x06A54D85` | `void ql_uart_close(u32 port)` | 释放缓冲/清 ctx；已打开的 port 0 关闭时调用 #332，未保存原状态 |
 | `ql_uart_set_dcbconfig` | `0x06A54E73` | `int ql_uart_set_dcbconfig(u32 port, const u8 *dcb8)` | 0/-4/-6(NULL)/-7；port3 直接 0；flow 仅 port2 生效 |
-| `ql_uart_get_dcbconfig` | `0x06A54F1D` | `int ql_uart_get_dcbconfig(u32 port, u8 *out8)` | 读回 8 B DCB |
+| `ql_uart_get_dcbconfig` | `0x06A54F1D` | `int ql_uart_get_dcbconfig(u32 port, u8 *out8)` | port 3 直接返回 0，其他口读回 8 B DCB。运行表波特率为 0 时先复制 24 B 模板，有写副作用 |
 | `ql_uart_write` | `0x06A55293` | `int ql_uart_write(u32 port, const void *buf, u32 len)` | 可等待内部信号量，返回入 TX 环字节数。错误 -4/-8/-9/-12。−12 的门控来自另一份配置模板，见下文 |
 | `ql_uart_read` | `0x06A5552B` | `int ql_uart_read(u32 port, void *buf, u32 len)` | 0=空；>0 读出字节；-4/-11（未 open/参数错） |
 | `ql_uart_get_rx_data_len` | `0x06A55639` | `int ql_uart_get_rx_data_len(u32 port)` | RX 环可读字节；未 open 0 |
@@ -435,9 +435,9 @@ data；HAL 对空 write 返回 `-22`，不进入 OSLO。`rbuf==NULL && rdlen>0` 
   克隆、释放和唤醒均在临界区外执行。worker 等待信号量、传输和拷贝数据时也不持有临界区。
   共享 worker 只有一个传输槽和一个排队等待者槽。更多并发提交者需要在应用层串行化。
   [核] `5637228` 已通过真机复测，SPI0 16 B 环回成功，I2C 返回 `rc=-308`，无复位且心跳持续。该读数仅验证错误返回路径。
-* **fatal 输出通道**：默认普通 ASSERT/异常由 `0x0683DA2E` 写 debug UART0 `0xD4017000`（模块
-  TX 脚12/RX脚11），不是 USB port3；若 `[0x06B21780]=0xDEAFBEED`，日志通道改为主 UART/AT
-  `0xD4036000`（TX 脚67/RX脚68）。`EE@Exception` 只打印 PC/LR/SP/R0-R2，不打印 DFSR/DFAR [核]。
+* **fatal 输出通道**　[核] `0x0683DADA` 在 `[0x06B21780]=0xDEAFBEED` 时经 `0x0683A09C` 选基址表第 0 项，
+  其余情况直接调用 `0x0683DA2E`。两路都可能写 UART0 `0xD4017000`（TX 脚 12）并无界等待。
+  详见[日志路由与异常出口](../abi/uart_debug_abi.md)。`EE@Exception` 只打印 PC/LR/SP/R0-R2，不打印 DFSR/DFAR。
 * **异常帧**：统一帧 `0x06C05124`：R0=`+0x00`、R1..SP=`+0x04..+0x34`、LR=`+0x38`、
   PC=`+0x3C`（绝对 `0x06C05160`）、CPSR=`+0x40`、DFSR=`+0x44`（`0x06C05168`）、
   DFAR=`+0x48`（`0x06C0516C`）。最直接抓法是在 `0x0676E490`（fatal 格式化/复位前）halt
@@ -566,7 +566,7 @@ GND ───────────────────────── 
 ```
 
 - 方向：模块 TX 脚 63 → 1 kΩ → 模块 RX 脚 66；1.8 V 域；`flowctl=0`（UART1 无 RTS/CTS）。
-- 理由：UART0（脚 11/12）是调试/`printf` 口（`ql_uart_open(0)` 还会关 debug log），不可环回；
+- 理由：UART0（脚 11/12）是调试/`printf` 口，打开后仍可能有异常输出，不可环回；
   UART2（脚 67/68）是主 UART/AT 交互口（手册“用于数据传输和 AT 命令通信”，网页注“UART2 初始化后交互口
   无法使用”），环回数据可能被 OSLO AT 当命令解析 → **不推荐**；UART1 是 “BT PORT”/第三 UART，
   EC200A-CNHA 不在 UART1 例外/ GNSS 占用名单，首选 [核/推]。
