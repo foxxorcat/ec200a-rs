@@ -415,7 +415,7 @@ fn check_local<'a, 'd>(fs: &'a mut Fs<'d>, len: u32, trusted_sha256: [u8; 32])
 
 [核] [独立 A/B 探针](../../tools/tests/fota_ab_probe/README.md)用 `VER` 区分 `FOTA-TEST-A` 与 `FOTA-TEST-B`。`NV CHECK` 回读专用 `NvStoreV2<512>` 的槽、代次与哨兵。接收、提交和复位分别确认，暂存事务失败后本次启动仅接受只读指令。两份完整 ZIP 供官方差分工具作为源、目标输入，设备接收的应是另行授权且与源版本匹配的成品差分包。
 
-[核] 未开放 #101…#103 下载、#107 或裸 NOR 接口。可用自有传输层提供分块数据。[未] 尚无实板提交、安装、掉电恢复或回滚保证。参见[验收边界](roadmap_and_gaps.md#fota)。
+[核] 未开放 #101…#103 下载、#107 或裸 NOR 接口。可用自有传输层提供分块数据。[核] [旧板实测](../abi/fota_abi.md#ab-board)确认 A → B 提交和版本切换，专用 NV 哨兵在再次软复位后仍可读。[未] 掉电恢复、回滚及其他文件保留。参见[验收边界](roadmap_and_gaps.md#fota)。
 
 ### NV v2 和显式 Panic 转存
 
