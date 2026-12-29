@@ -1,8 +1,20 @@
 name: Public checks
-on: [push, pull_request]
+
+'on':
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+# PR refs are distinct from main. Each tag run keeps its own queue slot.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref_type == 'tag' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
   sdk:
@@ -17,37 +29,64 @@ jobs:
         shell: bash
     env:
       PYTHONUTF8: '1'
+      RUSTUP_TOOLCHAIN: stable
       RUSTDOCFLAGS: -D warnings
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: '3.12'
-      - name: Install Rust targets and fetch locked dependencies
+          architecture: x64
+      - name: Install stable Rust and ARM tools
         run: |
-          rustup toolchain install stable --profile minimal --component rustfmt,clippy --target armv7r-none-eabi
-          rustup default stable
-          cargo fetch --locked
-          cargo fetch --locked --manifest-path tools/ec200a-cli/Cargo.toml --target host-tuple
+          rustup toolchain install stable --profile minimal --no-self-update \
+            --component rustfmt,clippy,llvm-tools --target armv7r-none-eabi
+          rustc -vV
+          cargo -V
+          python -c "import struct; assert struct.calcsize('P') == 8"
+
+      # Cache registry data only. Keep the two lockfiles and Cargo homes independent.
+      - name: Cache SDK dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: sdk-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('./Cargo.lock') }}
       - name: Firmware workspace
         run: |
           cargo fmt --all --check
+          cargo fetch --locked
           cargo check --workspace --all-targets --locked
-          cargo clippy --workspace --all-targets --offline --locked -- -D warnings
+          cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
-      - name: HAL, runtime and entry macro
+      # These scripts use the locked SDK crates fetched above, including the host macros.
+      - name: HAL, runtime and macros in sync and Embassy modes (serial rustdoc)
         run: python -B tools/tests/feature_matrix.py
-      - name: ARM contracts, host mocks, bootstrap fixtures and links
+      - name: ARM contracts and native HAL mocks
+        run: python -B tools/tests/test_hal.py
+      - name: Industrial parser, synthetic vendor inputs and documentation
         run: |
-          python -B tools/tests/test_hal.py
           python -B tools/tests/test_industrial.py --host-only
           python -B tools/tests/test_vendor_inputs.py
           python -B tools/tests/check_docs.py
-      - name: Native CLI including doctor and size on synthetic fixtures
+
+      - name: Cache CLI dependencies
+        uses: actions/cache@v5
+        with:
+          path: |
+            ${{ runner.temp }}/cargo-cli/registry/index
+            ${{ runner.temp }}/cargo-cli/registry/cache
+          key: cli-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('./tools/ec200a-cli/Cargo.lock') }}
+      - name: Native CLI, synthetic diagnostics and README previews
         working-directory: tools/ec200a-cli
+        env:
+          CARGO_HOME: ${{ runner.temp }}/cargo-cli
         run: |
+          host="$(rustc --print host-tuple | tr -d '\r')"
           cargo fmt --all --check
-          cargo clippy --all-targets --locked -- -D warnings
-          cargo test --locked
+          cargo fetch --locked --target "$host"
+          cargo clippy --all-targets --locked --target "$host" -- -D warnings
+          cargo test --locked --target "$host"
