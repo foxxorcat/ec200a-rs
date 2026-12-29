@@ -1,40 +1,48 @@
 """Check real ARM API contracts, then run native peripheral and network mocks. No devices."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 
 import test_proxy
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-OUT = ROOT / 'target' / 'hal_host'
+ARM = 'armv7r-none-eabi'
 
 
-def arm_compiler(*features, all_features=False):
-    # Use cargo's actual ARM metadata, including feature selection and re-exports.
+def arm_compiler(target, *features, all_features=False):
     args = ['--features', ','.join(features)] if features else []
     if all_features:
         args = ['--all-features']
     runtime = ['-p', 'ec200a-rt'] if all_features else []
+    # Isolate both final and intermediate artifacts, even with a configured build.build-dir.
     lines = subprocess.check_output(
-        ['cargo', 'check', '--offline', '--locked', '-p', 'ec200a-hal', *runtime,
-         '--no-default-features', *args, '--message-format=json'], cwd=ROOT).splitlines()
+        ['cargo', 'check', '--lib', '--target', ARM, '--target-dir', target,
+         '--offline', '--locked', '-p', 'ec200a-hal', *runtime,
+         '--no-default-features', *args, '--message-format=json'], cwd=ROOT,
+        env=dict(os.environ, CARGO_BUILD_BUILD_DIR=str(target))).splitlines()
     artifacts = [obj for obj in map(json.loads, lines) if obj['reason'] == 'compiler-artifact']
 
-    def metadata(name):
-        path, = [Path(p) for item in artifacts if item['target']['name'] == name
-                 for p in item['filenames'] if p.endswith('.rmeta')]
-        return path
-
-    lib = metadata('ec200a_hal')
-    cmd = ['rustc', '--edition=2024', '--target=armv7r-none-eabi', '--crate-type=lib',
-           '--emit=metadata', '--out-dir', OUT, '-L', f'dependency={lib.parent}',
-           '-L', f'dependency={lib.parents[3] / "debug" / "deps"}',
-           '--extern', f'ec200a_hal={lib}']
+    # Cargo can put each crate in its own build/<package>/<hash>/out directory.
+    # Keep both embedded-hal versions and the host proc macros. Deduplicate only
+    # directories, never crate names, and never infer a sibling debug/deps path.
+    libraries = [(item['target']['name'], Path(f)) for item in artifacts
+                 for f in item['filenames'] if f.endswith(('.rmeta', '.rlib', '.dll', '.so', '.dylib'))]
+    cmd = ['rustc', '--edition=2024', f'--target={ARM}', '--crate-type=lib',
+           '--emit=metadata', '--out-dir', target]
+    for directory in sorted({path.parent for _, path in libraries}):
+        cmd += ['-L', f'dependency={directory}']
+    externs = ['ec200a_hal']
     if all_features:
-        for name in ['ec200a_rt', 'embassy_executor']:
-            cmd += ['--extern', f'{name}={metadata(name)}']
+        externs += ['ec200a_rt', 'embassy_executor']
+    for name in externs:
+        matches = [path for crate, path in libraries if crate == name and path.suffix == '.rmeta']
+        if len(matches) != 1 or not matches[0].is_file():
+            raise RuntimeError(f'expected one Cargo metadata artifact for {name}, got {matches}')
+        cmd += ['--extern', f'{name}={matches[0]}']
     return cmd
 
 
@@ -81,15 +89,20 @@ def reject(cmd, case, item, expected):
     print(f'PASS: {case} rejected ({expected})', flush=True)
 
 
-def control_contracts():
+def workspace_target():
     metadata = subprocess.check_output(
         ['cargo', 'metadata', '--format-version=1', '--offline', '--locked', '--no-deps'], cwd=ROOT)
-    packages = {p['name']: p['features'] for p in json.loads(metadata)['packages']}
+    workspace = json.loads(metadata)
+    packages = {p['name']: p['features'] for p in workspace['packages']}
     for name in ('ec200a-hal', 'ec200a-rt'):
         features = packages[name]
         if features.keys() != {'default', 'embassy'} or features['default']:
             raise ValueError(f'{name} must expose only default (sync) and embassy')
 
+    return Path(workspace['target_directory'])
+
+
+def control_contracts(target):
     # Runtime side effects are explicit calls in both modes. Only the async
     # API should depend on feature selection. Check each symbol independently.
     common = [
@@ -104,7 +117,7 @@ def control_contracts():
                                                        'radio_state', 'set_cfun')),
     ]
     for features in [(), ('embassy',)]:
-        cmd = arm_compiler(*features)
+        cmd = arm_compiler(target / ('embassy' if features else 'sync'), *features)
         checks = [(path, None) for path in common]
         checks.extend((path, None if features else code) for path, code in [
             ('net::async_io::AsyncUdpSocket::bind', 'E0433'),
@@ -122,8 +135,8 @@ def control_contracts():
             print(f'PASS: {features or "default"} {path} {expected or "available"}', flush=True)
 
 
-def contracts():
-    compiler = arm_compiler(all_features=True)
+def contracts(target):
+    compiler = arm_compiler(target / 'contracts', all_features=True)
     macro_contracts(compiler)
     cmd = [*compiler, HERE / 'hal_contracts.rs']
     subprocess.run(cmd, check=True, cwd=ROOT)
@@ -153,23 +166,27 @@ def contracts():
 
 
 def main():
-    OUT.mkdir(parents=True, exist_ok=True)
-    control_contracts()
-    contracts()
+    out = workspace_target() / 'hal_host'
+    out.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=out, prefix='arm-') as tmp:
+        control_contracts(Path(tmp))
+        contracts(Path(tmp))
+
+    # The native mocks below must link runnable binaries, not emit metadata.
     deps = test_proxy.trait_deps('embedded_io', 'embedded_io_async',
                                 'embedded_io_06', 'embedded_io_async_06', 'embedded_hal_02',
                                 'embedded_hal', 'embedded_hal_async', 'rand_pcg',
                                 'rand_core', 'rand_core_06', 'rand_core_09')
-    exe = OUT / ('hal_host.exe' if sys.platform == 'win32' else 'hal_host')
+    exe = out / ('hal_host.exe' if sys.platform == 'win32' else 'hal_host')
     subprocess.run(['rustc', '--edition=2024', '--test', '--cfg', 'feature="embassy"',
                     *deps, HERE / 'hal_host.rs', '-o', exe],
                    cwd=ROOT, check=True)
     subprocess.run([exe, '--test-threads=1'], cwd=ROOT, check=True, timeout=30)
-    task = OUT / ('task_host.exe' if sys.platform == 'win32' else 'task_host')
+    task = out / ('task_host.exe' if sys.platform == 'win32' else 'task_host')
     subprocess.run(['rustc', '--edition=2024', '--test', HERE / 'task_host.rs', '-o', task],
                    cwd=ROOT, check=True)
     subprocess.run([task], cwd=ROOT, check=True, timeout=30)
-    eth = OUT / ('eth_host.exe' if sys.platform == 'win32' else 'eth_host')
+    eth = out / ('eth_host.exe' if sys.platform == 'win32' else 'eth_host')
     subprocess.run(['rustc', '--edition=2024', '--test', HERE / 'eth_host.rs', '-o', eth],
                    cwd=ROOT, check=True)
     subprocess.run([eth, '--test-threads=1'], cwd=ROOT, check=True, timeout=30)
