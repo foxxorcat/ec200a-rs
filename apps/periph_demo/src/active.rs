@@ -1,5 +1,5 @@
 //! Confirmed software watchdog test. No direct reset call.
-use super::{Peripherals, Wdt, embassy, put_err, put_line};
+use super::{Board, Wdt, embassy, put_err, put_line};
 use core::sync::atomic::{AtomicU8, Ordering};
 use ec200a_hal::wdt::{Heartbeat, Progress, StartError, SupervisionError};
 use embassy_time::Timer;
@@ -24,7 +24,7 @@ async fn peer_task(mut peer: Heartbeat<'static>) {
     }
 }
 
-pub(super) async fn stall(p: &mut Peripherals) {
+pub(super) async fn stall(p: &mut Board) {
     let wdt = match Wdt::start(p.wdt.reborrow(), 10) {
         Ok(v) => v,
         Err(StartError::AlreadyAttempted) => return put_line(b"WDT", b"once per boot"),

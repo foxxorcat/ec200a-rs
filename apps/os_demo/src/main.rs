@@ -5,7 +5,7 @@
 //! while the main thread keeps running the embassy executor.
 //!
 //! * Background ThreadX thread ([`os_bg_entry`], spawned with
-//!   [`ec200a_hal::os::Task::spawn`]):
+//!   [`ec200a_hal::spawn_task!`]):
 //!   - contends with the main thread on `Mutex<u32>` (lock → increment → unlock),
 //!     then sends the new value through `Queue<u32>` (value-copy, 16 slots);
 //!   - calls [`ec200a_hal::os::block_on`] on `embassy_time::Timer::after_millis(200)`
@@ -19,7 +19,7 @@
 //!     on the USB REPL port 3;
 //!   - [`command_task`]: async port-3 RX poll — `PING` → `PONG`,
 //!     `STATS` → print stats now, `BOOT` → soft download mode
-//!     (`ec200a_hal::download::enter_download`).
+//!     (`Console::enter_download`).
 //!
 //! Invariants checked on the wire: every increment is followed by one queue
 //! send, so `mutex_val >= queue_rx` (difference = messages still queued),
@@ -27,16 +27,20 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
-use core::cell::UnsafeCell;
-use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicU32, Ordering};
-
-use ec200a_hal::os::{Mutex, Queue, Task, block_on};
-use ec200a_hal::{download, port3};
-use ec200a_rt::embassy;
-use ec200a_sys::diag;
-
+use ec200a_hal::{
+    StaticCell,
+    os::{Mutex, Queue, SpawnError, Task, block_on},
+    spawn_task,
+};
+use ec200a_hal::{
+    console::{self, Console},
+    peripherals::Peripherals,
+    port3::Port3,
+};
+use ec200a_rt::record_task_error;
 use embassy_time::Timer;
 
 /// Queue capacity (messages); 16 slots is plenty for ~15 msg/s + 10 Hz drain.
@@ -50,7 +54,7 @@ const BG_PRIO: u32 = 100;
 const BG_BLOCK_MS: u64 = 200;
 
 // ===========================================================================
-// Shared state (created once in rust_main before any thread/task touches it)
+// Shared state (created once in main before any thread/task touches it)
 // ===========================================================================
 
 struct Shared {
@@ -72,21 +76,7 @@ struct Shared {
     last_rx: AtomicU32,
 }
 
-struct SharedCell(UnsafeCell<MaybeUninit<Shared>>);
-// SAFETY: written exactly once by `rust_main` before spawning the background
-// thread / executor tasks; afterwards only accessed through `&Shared` (interior
-// mutability is provided by `Mutex`/`Queue`/atomics).
-unsafe impl Sync for SharedCell {}
-static SHARED: SharedCell = SharedCell(UnsafeCell::new(MaybeUninit::uninit()));
-
-/// Access the initialised shared state.
-///
-/// # Safety
-/// Only call after `rust_main` wrote `SHARED` (background thread and executor
-/// tasks start after that).
-fn shared() -> &'static Shared {
-    unsafe { (*SHARED.0.get()).assume_init_ref() }
-}
+static SHARED: StaticCell<Shared> = StaticCell::new();
 
 // ===========================================================================
 // Tiny no-alloc line builder (decimal u32 + ASCII chunks)
@@ -122,8 +112,7 @@ fn push_u32(buf: &mut [u8], n: &mut usize, mut v: u32) {
 /// the main thread), `block_on_cnt` (completed background `block_on(Timer)`
 /// calls), plus `queue_tx`, `main_adds`, `bg_adds`, `pending` (= queue len) and
 /// `last_rx`.
-fn print_stats() {
-    let sh = shared();
+fn print_stats(sh: &Shared) {
     let mutex_val = {
         let g = sh.mutex.lock();
         *g
@@ -155,14 +144,12 @@ fn print_stats() {
     push_str(&mut buf, &mut n, b" last_rx=");
     push_u32(&mut buf, &mut n, last_rx);
     push_str(&mut buf, &mut n, b"\r\n");
-    unsafe {
-        let _ = port3::write_all(&buf[..n]);
-    }
+    let _ = console::write_all(&buf[..n]);
 }
 
 #[inline]
-unsafe fn put(s: &str) {
-    let _ = unsafe { port3::write_all(s.as_bytes()) };
+fn put(s: &str) {
+    let _ = console::write_all(s.as_bytes());
 }
 
 fn is_token(c: &[u8]) -> bool {
@@ -170,7 +157,7 @@ fn is_token(c: &[u8]) -> bool {
 }
 
 /// Handle one REPL command (already stripped of CR/LF).
-unsafe fn dispatch(cmd: &[u8]) {
+fn dispatch(sh: &'static Shared, repl: Console<'static>, cmd: &[u8]) -> Console<'static> {
     let mut c = cmd;
     while let Some((&last, rest)) = c.split_last() {
         if last == b' ' || last == b'\t' || last == b'\r' {
@@ -180,31 +167,26 @@ unsafe fn dispatch(cmd: &[u8]) {
         }
     }
     if c.is_empty() {
-        return;
+        return repl;
     }
-    unsafe {
-        if c == b"PING" {
-            put("PONG\r\n");
-        } else if c == b"STATS" {
-            print_stats();
-        } else if c == b"BOOT" {
-            download::enter_download();
-        } else {
-            put("ERR unknown command (PING|STATS|BOOT)\r\n");
-        }
+    if c == b"PING" {
+        put("PONG\r\n");
+    } else if c == b"STATS" {
+        print_stats(sh);
+    } else if c == b"BOOT" {
+        repl.enter_download();
+    } else {
+        put("ERR unknown command (PING|STATS|BOOT)\r\n");
     }
+    repl
 }
 
 // ===========================================================================
 // Background ThreadX thread: mutex + queue producer, cross-thread block_on
 // ===========================================================================
 
-/// # Safety
-/// Start one background producer after publishing SHARED and initializing
-/// the Embassy time driver. The shared queue and mutex must outlive the task.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn os_bg_entry(_arg: usize) {
-    let sh = shared();
+#[inline(never)]
+fn os_bg_entry(sh: &'static Shared) -> ! {
     loop {
         // (a) contend on the mutex with the main thread, then hand the new
         //     value to the main-thread consumer through the value-copy queue
@@ -233,29 +215,29 @@ pub unsafe extern "C" fn os_bg_entry(_arg: usize) {
 // ===========================================================================
 
 #[embassy_executor::task]
-async fn stats_task() {
+async fn stats_task(sh: &'static Shared) {
     let mut tick: u32 = 0;
     loop {
         Timer::after_millis(100).await;
 
         // Main-thread side of the mutex contention: lock → increment → unlock.
         let value = {
-            let mut g = shared().mutex.lock();
+            let mut g = sh.mutex.lock();
             *g = g.wrapping_add(1);
             *g
         };
-        shared().main_adds.fetch_add(1, Ordering::Relaxed);
-        if shared().queue.send(value).is_ok() {
-            shared().queue_tx.fetch_add(1, Ordering::Relaxed);
+        sh.main_adds.fetch_add(1, Ordering::Relaxed);
+        if sh.queue.send(value).is_ok() {
+            sh.queue_tx.fetch_add(1, Ordering::Relaxed);
         }
 
         // Drain what the background thread (and this task) produced.
         let mut drained = 0u32;
         while drained < QUEUE_CAP as u32 {
-            match shared().queue.try_recv() {
+            match sh.queue.try_recv() {
                 Ok(x) => {
-                    shared().last_rx.store(x, Ordering::Relaxed);
-                    shared().queue_rx.fetch_add(1, Ordering::Relaxed);
+                    sh.last_rx.store(x, Ordering::Relaxed);
+                    sh.queue_rx.fetch_add(1, Ordering::Relaxed);
                     drained += 1;
                 }
                 Err(_) => break,
@@ -264,13 +246,13 @@ async fn stats_task() {
 
         tick = tick.wrapping_add(1);
         if tick.is_multiple_of(10) {
-            print_stats();
+            print_stats(sh);
         }
     }
 }
 
 #[embassy_executor::task]
-async fn command_task() {
+async fn command_task(sh: &'static Shared, mut repl: Console<'static>) {
     let mut cmd = [0u8; 48];
     let mut n = 0usize;
     let mut tmp = [0u8; 32];
@@ -280,22 +262,17 @@ async fn command_task() {
 
         let mut rounds = 0u32;
         while rounds < 8 {
-            let avail = unsafe { port3::rx_len() };
-            if avail <= 0 {
-                break;
-            }
-            let want = if avail > 32 { 32usize } else { avail as usize };
-            let got = unsafe { port3::read(&mut tmp[..want]) };
-            if got <= 0 {
-                break;
-            }
+            let got = match repl.try_read(&mut tmp) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
             let mut i = 0usize;
-            while i < got as usize {
+            while i < got {
                 let b = tmp[i];
                 i += 1;
                 if b == b'\r' || b == b'\n' {
                     if n > 0 {
-                        unsafe { dispatch(&cmd[..n]) };
+                        repl = dispatch(sh, repl, &cmd[..n]);
                         n = 0;
                     }
                     continue;
@@ -306,11 +283,11 @@ async fn command_task() {
                 }
                 // Also accept a bare token without CR/LF.
                 if is_token(&cmd[..n]) {
-                    unsafe { dispatch(&cmd[..n]) };
+                    repl = dispatch(sh, repl, &cmd[..n]);
                     n = 0;
                 } else if n == cmd.len() {
                     n = 0;
-                    unsafe { put("ERR command too long\r\n") };
+                    put("ERR command too long\r\n");
                 }
             }
             rounds += 1;
@@ -329,79 +306,65 @@ fn idle() -> ! {
     }
 }
 
-/// # Safety
-/// The runtime must call this once on the APP thread after OSLO hand-off,
-/// with interrupts enabled and exclusive access to Port3 initialization.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_main(_arg: usize) {
-    unsafe {
-        // 1) USB REPL port 3: force TX gate, open
-        let gate_before = port3::enable_tx();
-        let open_rc = port3::open();
-        diag::write(diag::OFF_GATE_BEFORE, gate_before as u32);
-        diag::write(diag::OFF_OPEN_RC, open_rc as u32);
-
-        // 2) OS primitives (must be created after the hand-off — we are in the
-        //    `[app+8]` ThreadX task context here).
-        let mutex = match Mutex::new(0u32) {
-            Ok(m) => m,
-            Err(e) => {
-                diag::write(diag::OFF_TASK_RC, e.code() as u32);
-                idle();
-            }
-        };
-        let queue = match Queue::<u32>::new(QUEUE_CAP) {
-            Ok(q) => q,
-            Err(e) => {
-                diag::write(diag::OFF_TASK_RC, e.code() as u32);
-                idle();
-            }
-        };
-        SHARED.0.get().write(MaybeUninit::new(Shared {
-            mutex,
-            queue,
-            main_adds: AtomicU32::new(0),
-            bg_adds: AtomicU32::new(0),
-            queue_tx: AtomicU32::new(0),
-            queue_rx: AtomicU32::new(0),
-            block_on_cnt: AtomicU32::new(0),
-            last_rx: AtomicU32::new(0),
-        }));
-
-        // 3) ThreadX-backed embassy runtime for the main-thread executor
-        let rc = embassy::init();
-        if rc != 0 {
-            diag::write(diag::OFF_TASK_RC, rc as u32);
+#[embassy_executor::main(entry = "ec200a_rt::entry", executor = "ec200a_rt::embassy::Executor")]
+async fn main(spawner: embassy_executor::Spawner) {
+    let p = Peripherals::take().unwrap();
+    let Ok(repl) = Port3::open(p.port3) else {
+        idle()
+    };
+    // OS primitives (must be created after the hand-off — we are in the
+    //    `[app+8]` ThreadX task context here).
+    let mutex = match Mutex::new(0u32) {
+        Ok(m) => m,
+        Err(e) => {
+            record_task_error(e.code() as u32);
             idle();
         }
-
-        // 4) Background ThreadX thread: mutex/queue producer + block_on(Timer)
-        let bg = match Task::spawn(os_bg_entry, 0, BG_STACK, BG_PRIO, b"os_bg\0") {
-            Ok(t) => t,
-            Err(e) => {
-                diag::write(diag::OFF_TASK_RC, e.code() as u32);
-                idle();
-            }
-        };
-
-        // 5) Main-thread async tasks
-        let spawner = embassy::spawner();
-        match stats_task() {
-            Ok(token) => spawner.spawn(token),
-            Err(_) => {
-                diag::write(diag::OFF_TASK_RC, 0xE001);
-            }
+    };
+    let queue = match Queue::<u32>::new(QUEUE_CAP) {
+        Ok(q) => q,
+        Err(e) => {
+            record_task_error(e.code() as u32);
+            idle();
         }
-        match command_task() {
-            Ok(token) => spawner.spawn(token),
-            Err(_) => {
-                diag::write(diag::OFF_TASK_RC, 0xE002);
-            }
+    };
+    let sh: &'static Shared = SHARED.init(Shared {
+        mutex,
+        queue,
+        main_adds: AtomicU32::new(0),
+        bg_adds: AtomicU32::new(0),
+        queue_tx: AtomicU32::new(0),
+        queue_rx: AtomicU32::new(0),
+        block_on_cnt: AtomicU32::new(0),
+        last_rx: AtomicU32::new(0),
+    });
+    // The main future holds the task handle for the life of the executor.
+    let _bg = spawn_task!(
+        name = "os_bg",
+        priority = BG_PRIO,
+        stack = BG_STACK,
+        context = sh,
+        |shared: &'static Shared| { os_bg_entry(shared) }
+    )
+    .unwrap_or_else(|e| {
+        record_task_error(match e {
+            SpawnError::Os(error) => error.code() as u32,
+            _ => 0xE003,
+        });
+        idle()
+    });
+    match stats_task(sh) {
+        Ok(token) => spawner.spawn(token),
+        Err(_) => {
+            record_task_error(0xE001);
         }
-
-        // 6) Executor main loop (never returns); `bg` stays alive for the
-        //    lifetime of the program (its handle is intentionally never dropped).
-        let _bg = bg;
-        embassy::run();
     }
+    match command_task(sh, repl) {
+        Ok(token) => spawner.spawn(token),
+        Err(_) => {
+            record_task_error(0xE002);
+        }
+    }
+
+    core::future::pending::<()>().await;
 }

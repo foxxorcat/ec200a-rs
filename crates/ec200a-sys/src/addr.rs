@@ -34,6 +34,18 @@ pub const OSLO_SEGMENTS: &[(usize, usize)] = &[
 pub const ASSERT_MESSAGE: usize = 0x06C5_2ADC;
 pub const ASSERT_ENTRY: usize = 0x0680_958C;
 
+/// Writable fatal capture sites, post-formatter literal pool and retained record.
+/// The two adjacent words at FORMAT_LITERALS are loaded by the original Thumb LDRs.
+pub mod crash {
+    pub const FORMAT_ENTRY: usize = 0x0683_DAFA;
+    pub const FORMAT_LITERALS: usize = 0x0683_DDC4;
+    pub const OUTPUT_SELECTOR: usize = 0x06B2_1780;
+    pub const OUTPUT_ADDEND: u32 = 0x2150_4113;
+    pub const EXCEPTION_ENTRY: usize = 0x0694_97A4;
+    pub const EXCEPTION_FRAME: usize = 0x06C0_5124;
+    pub const RECORD: usize = 0x07C7_F200;
+}
+
 /// Normal RAM windows registered by BETA0905 at 0x067CCEA4..0x067CCEE0.
 /// High windows use base + (last_word - base + 4). Exclude the B002 device
 /// mapping, APP, retained diagnostics, and gaps between windows.

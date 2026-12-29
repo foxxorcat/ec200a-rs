@@ -24,7 +24,7 @@ pub(super) fn watch(enable: bool) {
 }
 
 #[embassy_executor::task]
-pub(super) async fn event_task(mut events: Events) {
+pub(super) async fn event_task(mut events: Events, st: &'static super::NetState) {
     loop {
         let event = events.next_event().await;
         // Only the consumer updates the heartbeat from events. The C callback
@@ -35,7 +35,7 @@ pub(super) async fn event_task(mut events: Events) {
             status: status @ (0 | 1),
         } = event
         {
-            super::state().online.store(status == 1, Ordering::Release);
+            st.online.store(status == 1, Ordering::Release);
         }
         if event.sms_arrival().is_some() && WATCH.load(Ordering::Acquire) {
             print_event(event);

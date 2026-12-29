@@ -13,48 +13,33 @@
 //!   USB REPL port 3.
 //! * [`command_task`] — asynchronously polls port-3 RX: `PING` -> `PONG`,
 //!   `MEM` -> heap start/end/total/used/free bytes, `BOOT` -> soft download
-//!   mode (`ec200a_hal::download::enter_download`).
+//!   mode (`Console::enter_download`).
 //!
 //! The heap is owned **only** by this application: `#[global_allocator]`
 //! `LlffHeap` over `ec200a_rt::heap_region()` = `[__heap_start, 0x07470000)`.
 
 #![no_std]
 #![no_main]
+#![deny(unsafe_code)]
 
 extern crate alloc;
 
-use core::sync::atomic::{AtomicUsize, Ordering};
-
-use alloc::format;
-use alloc::string::String;
-
-use ec200a_hal::{download, port3};
-use ec200a_rt::embassy;
-use ec200a_sys::diag;
-use ec200a_sys::ffi::ql_rtos_task_sleep_ms;
-
+mod alloc_setup;
+use alloc::{format, string::String};
+use alloc_setup::HEAP;
+use ec200a_hal::{
+    console::{self, Console},
+    peripherals::Peripherals,
+    port3::Port3,
+};
+use ec200a_rt::record_task_error;
 use embassy_time::{Instant, Timer};
-use embedded_alloc::LlffHeap;
-
-// ===========================================================================
-// Heap: application-owned `#[global_allocator]` over the runtime heap region
-// ===========================================================================
-
-#[global_allocator]
-static HEAP: LlffHeap = LlffHeap::empty();
-
-static HEAP_START: AtomicUsize = AtomicUsize::new(0);
-static HEAP_TOTAL: AtomicUsize = AtomicUsize::new(0);
-
-// ===========================================================================
-// Port-3 helpers / command line buffer
-// ===========================================================================
 
 const CMD_CAP: usize = 48;
 
 #[inline]
-unsafe fn put(s: &str) {
-    let _ = unsafe { port3::write_all(s.as_bytes()) };
+fn put(s: &str) {
+    let _ = console::write_all(s.as_bytes());
 }
 
 fn is_token(c: &[u8]) -> bool {
@@ -62,7 +47,7 @@ fn is_token(c: &[u8]) -> bool {
 }
 
 /// Handle one REPL command (already stripped of CR/LF).
-unsafe fn dispatch(cmd: &[u8]) {
+fn dispatch(repl: Console<'static>, cmd: &[u8]) -> Console<'static> {
     // trim trailing spaces/tabs/CR
     let mut c = cmd;
     while let Some((&last, rest)) = c.split_last() {
@@ -73,31 +58,30 @@ unsafe fn dispatch(cmd: &[u8]) {
         }
     }
     if c.is_empty() {
-        return;
+        return repl;
     }
-    unsafe {
-        if c == b"PING" {
-            put("PONG\r\n");
-        } else if c == b"MEM" {
-            let start = HEAP_START.load(Ordering::Relaxed);
-            let total = HEAP_TOTAL.load(Ordering::Relaxed);
-            let used = HEAP.used();
-            let free = HEAP.free();
-            let msg = format!(
-                "MEM start={:#010x} end={:#010x} total={} used={} free={}\r\n",
-                start,
-                start + total,
-                total,
-                used,
-                free
-            );
-            put(msg.as_str());
-        } else if c == b"BOOT" {
-            download::enter_download();
-        } else {
-            put("ERR unknown command (PING|MEM|BOOT)\r\n");
-        }
+    if c == b"PING" {
+        put("PONG\r\n");
+    } else if c == b"MEM" {
+        let (ptr, total) = ec200a_rt::heap_region();
+        let start = ptr as usize;
+        let used = HEAP.used();
+        let free = HEAP.free();
+        let msg = format!(
+            "MEM start={:#010x} end={:#010x} total={} used={} free={}\r\n",
+            start,
+            start + total,
+            total,
+            used,
+            free
+        );
+        put(msg.as_str());
+    } else if c == b"BOOT" {
+        repl.enter_download();
+    } else {
+        put("ERR unknown command (PING|MEM|BOOT)\r\n");
     }
+    repl
 }
 
 // ===========================================================================
@@ -130,9 +114,7 @@ async fn heartbeat_task() {
             HEAP.used(),
             HEAP.free()
         );
-        unsafe {
-            put(line.as_str());
-        }
+        put(line.as_str());
         tick = tick.wrapping_add(1);
     }
 }
@@ -142,7 +124,7 @@ async fn heartbeat_task() {
 // ===========================================================================
 
 #[embassy_executor::task]
-async fn command_task() {
+async fn command_task(mut repl: Console<'static>) {
     let mut cmd = [0u8; CMD_CAP];
     let mut n = 0usize;
     let mut tmp = [0u8; 32];
@@ -154,22 +136,17 @@ async fn command_task() {
 
         let mut rounds = 0u32;
         while rounds < 8 {
-            let avail = unsafe { port3::rx_len() };
-            if avail <= 0 {
-                break;
-            }
-            let want = if avail > 32 { 32usize } else { avail as usize };
-            let got = unsafe { port3::read(&mut tmp[..want]) };
-            if got <= 0 {
-                break;
-            }
+            let got = match repl.try_read(&mut tmp) {
+                Ok(0) | Err(_) => break,
+                Ok(n) => n,
+            };
             let mut i = 0usize;
-            while i < got as usize {
+            while i < got {
                 let b = tmp[i];
                 i += 1;
                 if b == b'\r' || b == b'\n' {
                     if n > 0 {
-                        unsafe { dispatch(&cmd[..n]) };
+                        repl = dispatch(repl, &cmd[..n]);
                         n = 0;
                     }
                     continue;
@@ -180,11 +157,11 @@ async fn command_task() {
                 }
                 // Also accept a bare token without CR/LF (e.g. host sends "PING").
                 if is_token(&cmd[..n]) {
-                    unsafe { dispatch(&cmd[..n]) };
+                    repl = dispatch(repl, &cmd[..n]);
                     n = 0;
                 } else if n == CMD_CAP {
                     n = 0;
-                    unsafe { put("ERR command too long\r\n") };
+                    put("ERR command too long\r\n");
                 }
             }
             rounds += 1;
@@ -196,49 +173,29 @@ async fn command_task() {
 // Application task entry (called by ec200a-rt's `[app+8]` task creation)
 // ===========================================================================
 
-/// # Safety
-/// The runtime must call this once on the APP thread after OSLO hand-off,
-/// with interrupts enabled and exclusive access to Port3 initialization.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_main(_arg: usize) {
-    unsafe {
-        // 1) USB REPL port 3: force TX gate, open (gate0/open rc -> retained diag)
-        let gate_before = port3::enable_tx();
-        let open_rc = port3::open();
-        diag::write(diag::OFF_GATE_BEFORE, gate_before as u32);
-        diag::write(diag::OFF_OPEN_RC, open_rc as u32);
+fn idle() -> ! {
+    loop {
+        let _ = ec200a_hal::os::Task::sleep_ms(1000);
+    }
+}
 
-        // 2) heap: take the whole runtime-exported region
-        //    [__heap_start, 0x07470000) (8-byte aligned, below OSLO data @0x07480000)
-        let (start, size) = ec200a_rt::heap_region();
-        HEAP_START.store(start as usize, Ordering::Relaxed);
-        HEAP_TOTAL.store(size, Ordering::Relaxed);
-        HEAP.init(start as usize, size);
-
-        // 3) ThreadX-backed embassy runtime: semaphore + raw executor + 5 ms tick time driver
-        let rc = embassy::init();
-        if rc != 0 {
-            // Never reset on failure: record the error code and idle (OSLO/AT stay alive).
-            diag::write(diag::OFF_TASK_RC, rc as u32);
-            loop {
-                let _ = ql_rtos_task_sleep_ms(1000);
-            }
+#[embassy_executor::main(entry = "ec200a_rt::entry", executor = "ec200a_rt::embassy::Executor")]
+async fn main(spawner: embassy_executor::Spawner) {
+    let p = Peripherals::take().unwrap();
+    let Ok(repl) = Port3::open(p.port3) else {
+        idle()
+    };
+    alloc_setup::init();
+    match heartbeat_task() {
+        Ok(token) => spawner.spawn(token),
+        Err(_) => {
+            record_task_error(0xE001);
         }
-        let spawner = embassy::spawner();
-        match heartbeat_task() {
-            Ok(token) => spawner.spawn(token),
-            Err(_) => {
-                diag::write(diag::OFF_TASK_RC, 0xE001);
-            }
+    }
+    match command_task(repl) {
+        Ok(token) => spawner.spawn(token),
+        Err(_) => {
+            record_task_error(0xE002);
         }
-        match command_task() {
-            Ok(token) => spawner.spawn(token),
-            Err(_) => {
-                diag::write(diag::OFF_TASK_RC, 0xE002);
-            }
-        }
-
-        // 4) executor main loop (never returns)
-        embassy::run();
     }
 }

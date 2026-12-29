@@ -27,7 +27,7 @@
 //!   PWR, USBNET, EVENTS, SMS, NV, NETSTAT, FW DUMP, PROXY, DIAL and BOOT.
 //! * [`net_bg_worker`] — persistent ThreadX thread executing blocking jobs
 //!   (DNS, TLS, loopback, dial and modem/AT diagnostics) through a
-//!   lock-free job slot (`IDLE → PENDING → BUSY → DONE → IDLE`); the shell
+//!   single job slot (`IDLE → PENDING → BUSY → DONE → IDLE`); the shell
 //!   awaits completion with `Timer` polls, so the heartbeat is never blocked.
 //!
 //! No `alloc`, no `#[global_allocator]`: every buffer is a fixed stack array
@@ -35,9 +35,8 @@
 
 #![no_std]
 #![no_main]
+#![forbid(unsafe_code)]
 
-use core::cell::UnsafeCell;
-use core::mem::MaybeUninit;
 use core::net::{Ipv4Addr, SocketAddrV4};
 use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, Ordering};
 
@@ -54,12 +53,23 @@ mod lan;
 mod netmgr;
 mod onchip;
 mod proxy;
+use core::cell::Cell;
+use ec200a_hal::embassy_sync::{
+    blocking_mutex::{Mutex as ShortLock, raw::CriticalSectionRawMutex},
+    mutex::Mutex,
+};
 use ec200a_hal::net::{Error, cellular::CellInfo, netmgr::NetStats, sync, tls::TlsWorkspace};
 use ec200a_hal::os::{Semaphore, Task};
-use ec200a_hal::{download, port3};
+use ec200a_hal::{
+    StaticCell,
+    console::{self, Console},
+    fs::Fs,
+    os::SpawnError,
+    port3::Port3,
+    spawn_task,
+};
 use ec200a_hal::{peripherals::Peripherals, pm::Pm, rtc::Rtc};
-use ec200a_rt::embassy;
-use ec200a_sys::diag;
+use ec200a_rt::{embassy::Executor, record_task_error};
 use embassy_time::{Duration, Timer, with_timeout};
 use framing::{CMD_MAX, Framer};
 
@@ -184,9 +194,7 @@ impl Line {
     }
 
     fn send_bytes(bytes: &[u8]) {
-        unsafe {
-            let _ = port3::write_all(bytes);
-        }
+        let _ = console::write_all(bytes);
     }
 }
 
@@ -202,8 +210,6 @@ struct NetState {
     job_state: AtomicU8,
     job_kind: AtomicU8,
     args_len: AtomicU32,
-    args: UnsafeCell<[u8; CMD_MAX]>,
-    result: UnsafeCell<[u8; RESULT_MAX]>,
     result_len: AtomicU32,
     result_ip: AtomicU32,
     result_ms: AtomicU32,
@@ -217,15 +223,25 @@ struct NetState {
     async_cnt: AtomicU32,
 }
 
-struct StateCell(UnsafeCell<MaybeUninit<NetState>>);
-// SAFETY: written once by `rust_main` before spawning the worker thread /
-// executor tasks; afterwards only accessed through `&NetState` (interior
-// mutability is provided by atomics + the job-slot handoff protocol).
-unsafe impl Sync for StateCell {}
-static STATE: StateCell = StateCell(UnsafeCell::new(MaybeUninit::uninit()));
+static STATE: StaticCell<NetState> = StaticCell::new();
 
-fn state() -> &'static NetState {
-    unsafe { (*STATE.0.get()).assume_init_ref() }
+// The job state publishes each phase. Under the IRQ mask only move the
+// exclusive pointer. Never run a job, copy a payload or wake a task there.
+struct JobBuffers {
+    args: [u8; CMD_MAX],
+    result: [u8; RESULT_MAX],
+}
+static JOB: ShortLock<CriticalSectionRawMutex, Cell<Option<&'static mut JobBuffers>>> =
+    ShortLock::new(Cell::new(None));
+
+impl JobBuffers {
+    fn take() -> &'static mut Self {
+        JOB.lock(Cell::take).expect("job slot already in use")
+    }
+
+    fn release(&'static mut self) {
+        JOB.lock(|slot| slot.set(Some(self)));
+    }
 }
 
 #[inline]
@@ -411,37 +427,37 @@ fn run_info<'a>(line: &'a mut Line, modem: &Modem) -> &'a mut Line {
     }
 }
 
-/// Persistent background ThreadX thread: executes blocking jobs posted in the
-/// single job slot by the async shell.
-///
-/// # Safety
-/// Start exactly one consumer after publishing the network state and
-/// initializing the networking and time drivers. It owns the job slot
-/// while busy and must run in a blocking ThreadX task with IRQ enabled.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
-    let Some(p) = Peripherals::take() else {
-        fatal(-16)
-    };
+struct Worker {
+    st: &'static NetState,
+    pm: Pm<'static>,
+    fs: Fs<'static>,
+    rtc: Rtc<'static>,
+}
+
+/// One blocking consumer, started after the time driver and network reactor.
+#[inline(never)]
+fn net_bg_worker(worker: Worker) -> ! {
+    let Worker {
+        st,
+        pm,
+        mut fs,
+        mut rtc,
+    } = worker;
     struct Scratch {
         cells: CellInfo,
         tls: Option<TlsWorkspace>,
         text: [u8; 480],
     }
-    static mut WORK: Scratch = Scratch {
+    // A runtime constructor would materialize a multi-KiB temporary under
+    // Release LTO. Initialize in static storage and borrow once for this task.
+    static WORK: Mutex<CriticalSectionRawMutex, Scratch> = Mutex::new(Scratch {
         cells: CellInfo::empty(),
         tls: None,
         text: [0; 480],
-    };
-    let ptr = &raw mut WORK;
-    // SAFETY: the unique consumer (also guarded by Peripherals::take) owns
-    // these workspaces for its lifetime. No references escape the job loop.
-    let Scratch { cells, tls, text } = unsafe { &mut *ptr };
-    let pm = Pm::new(p.pm);
-    let mut fs = ec200a_hal::fs::Fs::new(p.fs);
-    let mut rtc = Rtc::new(p.rtc);
+    });
+    let mut work = WORK.try_lock().unwrap();
+    let Scratch { cells, tls, text } = &mut *work;
     let modem = Modem::new(1).unwrap_or_else(|e| fatal(e.code()));
-    let st = state();
     loop {
         if st.job_state.load(Ordering::Acquire) != JOB_PENDING {
             let _ = Task::sleep_ms(10);
@@ -451,7 +467,8 @@ pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
         let kind = st.job_kind.load(Ordering::Relaxed);
         let n = st.args_len.load(Ordering::Relaxed) as usize;
         // Exclusive access until publish releases the slot. Clear SMS arguments.
-        let args = unsafe { &mut *st.args.get() };
+        let job = JobBuffers::take();
+        let JobBuffers { args, result } = &mut *job;
         let host = &args[..n.min(CMD_MAX)];
 
         let start = ec200a_hal::os::systicks();
@@ -459,8 +476,6 @@ pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
         let mut rlen = 0usize;
         let mut result_ip = 0u32;
         let mut result_ms = 0u32;
-        // SAFETY: JOB_BUSY grants exclusive access until JOB_DONE (Release).
-        let result = unsafe { &mut *st.result.get() };
         result.fill(0);
 
         match kind {
@@ -563,6 +578,7 @@ pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
             }
         }
         args.fill(0);
+        job.release();
         publish(st, rlen, result_ip, result_ms, err);
     }
 }
@@ -596,8 +612,9 @@ async fn submit_job(st: &'static NetState, kind: u8, args: &[u8]) -> Result<(), 
         Timer::after_millis(10).await;
     }
     if !args.is_empty() {
-        let hp = unsafe { &mut *st.args.get() };
-        hp[..args.len()].copy_from_slice(args);
+        let job = JobBuffers::take();
+        job.args[..args.len()].copy_from_slice(args);
+        job.release();
     }
     st.args_len.store(args.len() as u32, Ordering::Relaxed);
     st.job_kind.store(kind, Ordering::Relaxed);
@@ -688,10 +705,12 @@ async fn worker_line(st: &'static NetState, kind: u8, args: &[u8]) {
     let n = st.result_len.load(Ordering::Relaxed) as usize;
     // The shell owns the slot from DONE until IDLE. Clear the identifiers
     // before allowing another command to reuse the response buffer.
-    let result = unsafe { &mut *st.result.get() };
+    let job = JobBuffers::take();
+    let result = &mut job.result;
     // The full raw PDU can be longer than a regular diagnostic Line.
     Line::send_bytes(&result[..n.min(RESULT_MAX)]);
     result.fill(0);
+    job.release();
     st.job_state.store(JOB_IDLE, Ordering::Release);
     Line::new().s("\r\n").send();
 }
@@ -766,8 +785,10 @@ async fn cmd_sync(st: &'static NetState, arg: &[u8]) {
     let ll = st.result_len.load(Ordering::Relaxed) as usize;
     let mut rbuf = [0u8; RESP_MAX];
     if ll > 0 {
-        let rp = unsafe { &*st.result.get() };
+        let job = JobBuffers::take();
+        let rp = &job.result;
         rbuf[..ll.min(RESP_MAX)].copy_from_slice(&rp[..ll.min(RESP_MAX)]);
+        job.release();
     }
     st.job_state.store(JOB_IDLE, Ordering::Release);
     if err != 0 {
@@ -945,8 +966,7 @@ async fn cmd_async(st: &'static NetState, arg: &[u8]) {
 // ===========================================================================
 
 #[embassy_executor::task]
-async fn heartbeat_task() {
-    let st = state();
+async fn heartbeat_task(st: &'static NetState) {
     let mut n = 0u32;
     loop {
         Timer::after_secs(1).await;
@@ -969,7 +989,12 @@ async fn heartbeat_task() {
     }
 }
 
-async fn dispatch_line(stats: &mut NetStats, st: &'static NetState, line: &[u8]) {
+async fn dispatch_line(
+    repl: Console<'static>,
+    stats: &mut NetStats,
+    st: &'static NetState,
+    line: &[u8],
+) -> Console<'static> {
     // Trim ASCII spaces/tabs/CR at both ends.
     let mut l = line;
     while let Some((&f, rest)) = l.split_first() {
@@ -987,7 +1012,7 @@ async fn dispatch_line(stats: &mut NetStats, st: &'static NetState, line: &[u8])
         }
     }
     if l.is_empty() {
-        return;
+        return repl;
     }
     let (cmd, arg) = match l.iter().position(|&b| b == b' ' || b == b'\t') {
         Some(pos) => {
@@ -1018,13 +1043,13 @@ async fn dispatch_line(stats: &mut NetStats, st: &'static NetState, line: &[u8])
                 Line::new()
                     .s("ERR PROXY <lan_port> <dst_ipv4:port>\r\n")
                     .send();
-                return;
+                return repl;
             };
             if !ec200a_hal::net::netmgr::netstat_into(stats).is_ok_and(|()| route.ready(stats)) {
                 Line::new()
                     .s("PROXY refused, check USB/ETH/WAN with NETSTAT\r\n")
                     .send();
-                return;
+                return repl;
             }
             route.run().await;
         }
@@ -1050,7 +1075,7 @@ async fn dispatch_line(stats: &mut NetStats, st: &'static NetState, line: &[u8])
             };
             if !is_host_ok(host) {
                 Line::new().s("HTTPS err=bad-host\r\n").send();
-                return;
+                return repl;
             }
             let job = match cmd {
                 b"HTTPS_INSECURE" => {
@@ -1089,49 +1114,43 @@ async fn dispatch_line(stats: &mut NetStats, st: &'static NetState, line: &[u8])
             if !arg.is_empty() {
                 Line::new().s("ERR BOOT takes no args\r\n").send();
             } else {
-                unsafe {
-                    download::enter_download();
-                }
+                repl.enter_download();
             }
         }
         _ => Line::new().s("ERR commands: ").s(COMMANDS).s("\r\n").send(),
     }
+    repl
 }
 
 #[embassy_executor::task]
-async fn shell_task() {
-    let st = state();
+async fn shell_task(st: &'static NetState, mut repl: Console<'static>) {
     // Owned by the statically allocated shell future, including between rows.
     let mut stats = NetStats::empty();
     let mut framer = Framer::new();
     loop {
         Timer::after_millis(10).await;
         for _ in 0..8 {
-            let avail = unsafe { port3::rx_len() };
-            if avail <= 0 {
-                break;
-            }
             let mut tmp = [0u8; 32];
-            let want = tmp.len().min(avail as usize);
-            let got = unsafe { port3::read(&mut tmp[..want]) };
-            if got <= 0 {
-                break;
-            }
-            if got as usize > want {
-                framer.reject();
-                Line::new().s("ERR RX length\r\n").send();
-                break;
-            }
-            for &b in &tmp[..got as usize] {
+            let got = match repl.try_read(&mut tmp) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(ec200a_hal::periph::Error::INVALID_ARG) => {
+                    framer.reject();
+                    Line::new().s("ERR RX length\r\n").send();
+                    break;
+                }
+                Err(_) => break,
+            };
+            for &b in &tmp[..got] {
                 match framer.feed(b) {
-                    Ok(Some(line)) => dispatch_line(&mut stats, st, line).await,
+                    Ok(Some(line)) => repl = dispatch_line(repl, &mut stats, st, line).await,
                     Ok(None) => (),
                     Err(()) => Line::new().s("ERR malformed or long command\r\n").send(),
                 }
             }
-            if unsafe { port3::rx_len() } == 0 {
+            if repl.available() == Ok(0) {
                 if let Some(line) = framer.bare() {
-                    dispatch_line(&mut stats, st, line).await;
+                    repl = dispatch_line(repl, &mut stats, st, line).await;
                 }
                 break;
             }
@@ -1162,195 +1181,206 @@ fn fatal(code: i32) -> ! {
     }
 }
 
-/// # Safety
-/// The runtime must call this once on the APP thread after OSLO hand-off,
-/// with interrupts enabled and exclusive access to Port3 initialization.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_main(_arg: usize) {
-    unsafe {
-        // 1) port 3: force TX gate + open
-        let gate_before = port3::enable_tx();
-        let open_rc = port3::open();
-        diag::write(diag::OFF_GATE_BEFORE, gate_before as u32);
-        diag::write(diag::OFF_OPEN_RC, open_rc as u32);
-        Line::new().s("net demo: boot\r\n").send();
+#[ec200a_rt::entry]
+fn main() -> ! {
+    let p = Peripherals::take().unwrap_or_else(|| fatal(-16));
+    let repl = Port3::open(p.port3).unwrap_or_else(|e| fatal(e.code()));
+    Line::new().s("net demo: boot\r\n").send();
 
-        // 2) global lwIP lock (ec200a_hal::os::Mutex) — required before any socket.
-        if let Err(e) = ec200a_hal::net::init() {
-            diag::write(diag::OFF_TASK_RC, e.code() as u32);
+    // 2) global lwIP lock (ec200a_hal::os::Mutex) — required before any socket.
+    if let Err(e) = ec200a_hal::net::init() {
+        record_task_error(e.code() as u32);
+        fatal(e.code());
+    }
+
+    // Install persistent observers before registration and initial activation.
+    let events = ec200a_hal::net::events::Events::register().unwrap_or_else(|| fatal(-16));
+    // 3) shared state
+    static BUFFERS: StaticCell<JobBuffers> = StaticCell::new();
+    BUFFERS
+        .try_init_with(|| JobBuffers {
+            args: [0; CMD_MAX],
+            result: [0; RESULT_MAX],
+        })
+        .unwrap()
+        .release();
+    let st: &'static NetState = STATE.init(NetState {
+        tls_wake: Semaphore::new(0),
+        job_state: AtomicU8::new(JOB_IDLE),
+        job_kind: AtomicU8::new(JOB_DNS),
+        registrations: events.registration(),
+        args_len: AtomicU32::new(0),
+        result_len: AtomicU32::new(0),
+        result_ip: AtomicU32::new(0),
+        result_ms: AtomicU32::new(0),
+        err: AtomicI32::new(0),
+        online: AtomicBool::new(false),
+        ip: AtomicU32::new(0),
+        dns1: AtomicU32::new(0),
+        dns2: AtomicU32::new(0),
+        dns_cnt: AtomicU32::new(0),
+        sync_cnt: AtomicU32::new(0),
+        async_cnt: AtomicU32::new(0),
+    });
+
+    let modem = match Modem::new(1) {
+        Ok(m) => m,
+        Err(e) => {
+            record_task_error(e.code() as u32);
             fatal(e.code());
         }
+    };
 
-        // Install persistent observers before registration and initial activation.
-        let events = ec200a_hal::net::events::Events::register().unwrap_or_else(|| fatal(-16));
-        // 3) shared state
-        STATE.0.get().write(MaybeUninit::new(NetState {
-            tls_wake: Semaphore::new(0),
-            job_state: AtomicU8::new(JOB_IDLE),
-            job_kind: AtomicU8::new(JOB_DNS),
-            registrations: events.registration(),
-            args_len: AtomicU32::new(0),
-            args: UnsafeCell::new([0u8; CMD_MAX]),
-            result: UnsafeCell::new([0u8; RESULT_MAX]),
-            result_len: AtomicU32::new(0),
-            result_ip: AtomicU32::new(0),
-            result_ms: AtomicU32::new(0),
-            err: AtomicI32::new(0),
-            online: AtomicBool::new(false),
-            ip: AtomicU32::new(0),
-            dns1: AtomicU32::new(0),
-            dns2: AtomicU32::new(0),
-            dns_cnt: AtomicU32::new(0),
-            sync_cnt: AtomicU32::new(0),
-            async_cnt: AtomicU32::new(0),
-        }));
-        let st = state();
+    // 4) SIM status (diagnostic: the "SIM ready" code is not statically
+    //    confirmed; the registration wait below is authoritative)
+    match modem.sim_status() {
+        Ok(s) => {
+            Line::new()
+                .s("net: sim status=")
+                .u(s.code())
+                .s("\r\n")
+                .send();
+        }
+        Err(e) => {
+            Line::new()
+                .s("net: sim query err=")
+                .i(e.code())
+                .s("\r\n")
+                .send();
+        }
+    }
 
-        let modem = match Modem::new(1) {
-            Ok(m) => m,
-            Err(e) => {
-                diag::write(diag::OFF_TASK_RC, e.code() as u32);
-                fatal(e.code());
+    // 5) network registration: OSLO's own wait helper
+    //    `ql_nw_wait_register(10, domain=2)` in 10 s slices (both domains;
+    //    registered when each domain's 3GPP stat is 1 home / 5 roaming),
+    //    printing the status at start and after each timeout slice, up to
+    //    90 s in total.
+    let mut reg_ok = false;
+    if let Ok(n) = modem.network_status() {
+        print_net_status(&n);
+    }
+    for _attempt in 0..=9u32 {
+        match modem.wait_register(10, 2) {
+            Ok(true) => {
+                reg_ok = true;
+                break;
             }
-        };
-
-        // 4) SIM status (diagnostic: the "SIM ready" code is not statically
-        //    confirmed; the registration wait below is authoritative)
-        match modem.sim_status() {
-            Ok(s) => {
-                Line::new()
-                    .s("net: sim status=")
-                    .u(s.code())
-                    .s("\r\n")
-                    .send();
+            Ok(false) => {
+                if let Ok(n) = modem.network_status() {
+                    print_net_status(&n);
+                }
             }
             Err(e) => {
                 Line::new()
-                    .s("net: sim query err=")
+                    .s("net: wait_register err=")
                     .i(e.code())
                     .s("\r\n")
                     .send();
             }
         }
-
-        // 5) network registration: OSLO's own wait helper
-        //    `ql_nw_wait_register(10, domain=2)` in 10 s slices (both domains;
-        //    registered when each domain's 3GPP stat is 1 home / 5 roaming),
-        //    printing the status at start and after each timeout slice, up to
-        //    90 s in total.
-        let mut reg_ok = false;
+    }
+    if reg_ok {
         if let Ok(n) = modem.network_status() {
             print_net_status(&n);
         }
-        for _attempt in 0..=9u32 {
-            match modem.wait_register(10, 2) {
-                Ok(true) => {
-                    reg_ok = true;
-                    break;
-                }
-                Ok(false) => {
-                    if let Ok(n) = modem.network_status() {
-                        print_net_status(&n);
-                    }
-                }
-                Err(e) => {
-                    Line::new()
-                        .s("net: wait_register err=")
-                        .i(e.code())
-                        .s("\r\n")
-                        .send();
-                }
-            }
-        }
-        if reg_ok {
-            if let Ok(n) = modem.network_status() {
-                print_net_status(&n);
-            }
-            Line::new().s("net: registered\r\n").send();
-        } else {
-            Line::new()
-                .s("net: registration wait timeout (use DIAL to retry)\r\n")
-                .send();
-        }
+        Line::new().s("net: registered\r\n").send();
+    } else {
+        Line::new()
+            .s("net: registration wait timeout (use DIAL to retry)\r\n")
+            .send();
+    }
 
-        // A failed read must never become an implicit empty-profile dial.
-        let mut apn = [0u8; APN_CAPACITY];
-        let result = modem.read_default_apn(&mut apn).and_then(|n| {
-            let name = core::str::from_utf8(&apn[..n]).map_err(|_| Error::InvalidArg)?;
+    // A failed read must never become an implicit empty-profile dial.
+    let mut apn = [0u8; APN_CAPACITY];
+    let result = modem.read_default_apn(&mut apn).and_then(|n| {
+        let name = core::str::from_utf8(&apn[..n]).map_err(|_| Error::InvalidArg)?;
+        Line::new()
+            .s("net: dial apn=\"")
+            .s(if name.is_empty() {
+                "\" (empty -> network/default)"
+            } else {
+                "<configured>\""
+            })
+            .s("\r\n")
+            .send();
+        modem.start_data_call(name, IP_VERSION_IPV4)
+    });
+    match result {
+        Ok(dc) => {
+            let ip = dc.ipv4();
+            let d1 = dc.dns1();
+            let d2 = dc.dns2();
+            st.ip.store(ip_to_atom(ip), Ordering::Relaxed);
+            st.dns1.store(ip_to_atom(d1), Ordering::Relaxed);
+            st.dns2.store(ip_to_atom(d2), Ordering::Relaxed);
+            st.online.store(true, Ordering::Release);
             Line::new()
-                .s("net: dial apn=\"")
-                .s(if name.is_empty() {
-                    "\" (empty -> network/default)"
-                } else {
-                    "<configured>\""
-                })
+                .s("net: dial ok ip=")
+                .ip(ip)
+                .s(" dns1=")
+                .ip(d1)
+                .s(" dns2=")
+                .ip(d2)
                 .s("\r\n")
                 .send();
-            modem.start_data_call(name, IP_VERSION_IPV4)
-        });
-        match result {
-            Ok(dc) => {
-                let ip = dc.ipv4();
-                let d1 = dc.dns1();
-                let d2 = dc.dns2();
-                st.ip.store(ip_to_atom(ip), Ordering::Relaxed);
-                st.dns1.store(ip_to_atom(d1), Ordering::Relaxed);
-                st.dns2.store(ip_to_atom(d2), Ordering::Relaxed);
-                st.online.store(true, Ordering::Release);
-                Line::new()
-                    .s("net: dial ok ip=")
-                    .ip(ip)
-                    .s(" dns1=")
-                    .ip(d1)
-                    .s(" dns2=")
-                    .ip(d2)
-                    .s("\r\n")
-                    .send();
-            }
-            Err(e) => Line::new()
-                .s("net: dial failed rc=")
-                .i(e.code())
-                .s(" (use DIAL to retry)\r\n")
-                .send(),
         }
+        Err(e) => Line::new()
+            .s("net: dial failed rc=")
+            .i(e.code())
+            .s(" (use DIAL to retry)\r\n")
+            .send(),
+    }
 
-        // 7) async reactor (slot table + net_reactor thread) and embassy
-        if let Err(e) = async_io::init() {
-            diag::write(diag::OFF_TASK_RC, e.code() as u32);
-            Line::new()
-                .s("net: async_io init failed rc=")
-                .i(e.code())
-                .s(" (sync/DNS still available)\r\n")
-                .send();
-        }
-        let rc = embassy::init();
-        if rc != 0 {
-            diag::write(diag::OFF_TASK_RC, rc as u32);
-            fatal(rc);
-        }
-        // Keep TLS, DNS and other blocking jobs off the executor stack.
-        let bg = match Task::spawn(net_bg_worker, 0, BG_STACK, BG_PRIO, b"net_bg\0") {
-            Ok(t) => t,
-            Err(e) => {
-                diag::write(diag::OFF_TASK_RC, e.code() as u32);
-                fatal(e.code());
-            }
+    // 7) async reactor (slot table + net_reactor thread) and embassy
+    if let Err(e) = async_io::init() {
+        record_task_error(e.code() as u32);
+        Line::new()
+            .s("net: async_io init failed rc=")
+            .i(e.code())
+            .s(" (sync/DNS still available)\r\n")
+            .send();
+    }
+    // Finish blocking registration and dialing before starting the executor.
+    static EXECUTOR: StaticCell<Executor> = StaticCell::new();
+    EXECUTOR.init(Executor::new()).run(move |spawner| {
+        let worker = Worker {
+            st,
+            pm: Pm::new(p.pm),
+            fs: Fs::new(p.fs),
+            rtc: Rtc::new(p.rtc),
         };
-        let spawner = embassy::spawner();
-        match diagnostics::event_task(events) {
+        let bg = spawn_task!(
+            name = "net_bg",
+            priority = BG_PRIO,
+            stack = BG_STACK,
+            context = worker,
+            |worker: Worker| { net_bg_worker(worker) }
+        )
+        .unwrap_or_else(|e| {
+            let code = match e {
+                SpawnError::Os(error) => error.code(),
+                _ => -16,
+            };
+            record_task_error(code as u32);
+            fatal(code)
+        });
+        // The setup closure returns immediately. Keep this permanent OS task
+        // running instead of requesting asynchronous deletion on handle drop.
+        core::mem::forget(bg);
+        match diagnostics::event_task(events, st) {
             Ok(t) => spawner.spawn(t),
             Err(_) => fatal(-16),
         }
-        match heartbeat_task() {
+        match heartbeat_task(st) {
             Ok(t) => spawner.spawn(t),
             Err(_) => {
-                diag::write(diag::OFF_TASK_RC, 0xE001);
+                record_task_error(0xE001);
             }
         }
-        match shell_task() {
+        match shell_task(st, repl) {
             Ok(t) => spawner.spawn(t),
             Err(_) => {
-                diag::write(diag::OFF_TASK_RC, 0xE002);
+                record_task_error(0xE002);
             }
         }
         Line::new()
@@ -1358,7 +1388,5 @@ pub unsafe extern "C" fn rust_main(_arg: usize) {
             .s(COMMANDS)
             .s(")\r\n")
             .send();
-        let _bg = bg;
-        embassy::run();
-    }
+    })
 }

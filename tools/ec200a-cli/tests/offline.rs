@@ -260,7 +260,7 @@ fn synthetic_frames_and_fallback() {
         ],
     );
     assert!(!s.contains("add symbol table"));
-    assert!(s.matches("net_demo::rust_main").count() >= 2);
+    assert!(s.matches("net_demo::_::__ec200a_start::main").count() >= 2);
     assert!(s.matches("#2  0x06809616").count() >= 2);
     for pair in [["r0", "<unavailable>"], ["r4", "0x44"], ["r12", "0x99"]] {
         assert!(s.lines().any(|l| l.split_whitespace().take(2).eq(pair)))

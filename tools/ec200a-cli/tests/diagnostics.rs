@@ -212,12 +212,43 @@ fn release_stack_budgets() {
         assert_eq!(report["warning_count"], 0, "{app}");
         assert!(graph["deepest"][0]["total_bytes"].as_u64().unwrap() >= largest);
         let entries = graph["entries"].as_array().unwrap();
-        assert!(entries.iter().any(|e| e["path"][0]["name"] == "rust_main"));
-        if app == "net_demo" {
-            let worker = entries
+        let entry = |suffix: &str| {
+            entries
                 .iter()
-                .find(|e| e["path"][0]["name"] == "net_bg_worker")
-                .unwrap();
+                .find(|e| e["path"][0]["name"].as_str().unwrap().ends_with(suffix))
+                .unwrap_or_else(|| panic!("{app} missing {suffix}"))
+        };
+        let main = entry("rust_main");
+        assert!(
+            main["path"][1]["name"]
+                .as_str()
+                .unwrap()
+                .ends_with("__ec200a_start::main")
+        );
+        if matches!(app, "os_demo" | "periph_demo" | "embassy_demo") {
+            let poll = entry("::poll");
+            assert!(
+                poll["path"][0]["name"]
+                    .as_str()
+                    .unwrap()
+                    .contains("embassy_main_task")
+            );
+            assert!(
+                main["flags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v == "+indirect")
+            );
+        }
+        if matches!(app, "net_demo" | "os_demo") {
+            let worker = entry("__ec200a_trampoline");
+            let body = if app == "net_demo" {
+                "net_demo::net_bg_worker"
+            } else {
+                "os_demo::os_bg_entry"
+            };
+            assert_eq!(worker["path"][1]["name"], body);
             assert!(
                 worker["flags"]
                     .as_array()

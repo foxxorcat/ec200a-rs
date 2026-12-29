@@ -45,8 +45,16 @@ pub fn fixture_layout() -> (u32, usize) {
             .unwrap();
         u32::from_str_radix(line.split_whitespace().nth(1).unwrap(), 16).unwrap()
     };
-    // Same post-prologue site as in the paired 4721b65 sample.
-    let pc = address("rust_main") + 0x38;
+    // The exported macro shim is only a few instructions. Simulate a PC
+    // inside Port3::open inlined in the Rust main body, past the prologue.
+    // Two Rust frames then unwind to the synthetic OSLO return address.
+    let main = table
+        .lines()
+        .find(|line| line.ends_with("__ec200a_start4main"))
+        .unwrap();
+    let fields: Vec<_> = main.split_whitespace().collect();
+    assert!(fields[2].parse::<usize>().unwrap() > 0x40);
+    let pc = address(fields[7]) + 0x40;
     let bss = address("__bss_start") as usize;
     (pc, bss)
 }

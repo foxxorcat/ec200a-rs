@@ -17,13 +17,11 @@ use core::arch::{asm, global_asm};
 use core::mem::size_of;
 use core::ptr::{addr_of, read_volatile, write_volatile};
 
-use ec200a_sys::addr::{self, ASSERT_ENTRY};
+use ec200a_sys::addr::{self, ASSERT_ENTRY, crash};
 use ec200a_sys::ffi::cache_clean_invalidate;
 
-const TARGET: usize = 0x0683_DAFA;
-const EXCEPTION_TARGET: usize = 0x0694_97A4;
-const FRAME: *const u32 = 0x06C0_5124 as *const u32;
-const RECORD: *mut CrashRecord = 0x07C7_F200 as *mut CrashRecord;
+const FRAME: *const u32 = crash::EXCEPTION_FRAME as *const u32;
+const RECORD: *mut CrashRecord = crash::RECORD as *mut CrashRecord;
 include!("crash/record.rs");
 
 pub mod panic_record;
@@ -77,7 +75,7 @@ pub fn write_test() {
 
 /// Enable OSLO's alternate fatal output channel (main UART/AT on this image).
 pub fn debug_main() {
-    unsafe { write_volatile(0x06B2_1780 as *mut u32, 0xDEAF_BEED) };
+    unsafe { write_volatile(crash::OUTPUT_SELECTOR as *mut u32, 0xDEAF_BEED) };
 }
 
 // Bound every byte read to its original segment. The wrapper's writable
@@ -251,17 +249,17 @@ periph_crash_trampoline:
     // were PC-relative at 0x0683DAFA/FC, so replaying their raw halfwords at
     // this APP address would read the wrong literals.  Load the same values
     // from local literals, then preserve ADDS/BNE semantics.
-    ldr r0, =0x06B21780
-    ldr r1, =0x21504113
+    ldr r0, ={selector}
+    ldr r1, ={addend}
     ldr r0, [r0]
     adds r0, r0, r1
     bne periph_branch_taken
-    movw r12, #0xDB05
-    movt r12, #0x0683
+    movw r12, #{fallthrough_lo}
+    movt r12, #{fallthrough_hi}
     bx r12
 periph_branch_taken:
-    movw r12, #0xDB11
-    movt r12, #0x0683
+    movw r12, #{taken_lo}
+    movt r12, #{taken_hi}
     bx r12
 
 // The absolute Thumb patch uses R12 (AAPCS scratch) to enter ARM state.
@@ -321,6 +319,12 @@ periph_patch2:
     .space 1024
 .Lassert_stack_top:
 "#,
+    selector = const crash::OUTPUT_SELECTOR,
+    addend = const crash::OUTPUT_ADDEND,
+    fallthrough_lo = const ((crash::FORMAT_ENTRY + 10) | 1) & 0xffff,
+    fallthrough_hi = const (crash::FORMAT_ENTRY + 10) >> 16,
+    taken_lo = const ((crash::FORMAT_ENTRY + 22) | 1) & 0xffff,
+    taken_hi = const (crash::FORMAT_ENTRY + 22) >> 16,
     assert_return = const (ASSERT_ENTRY + 10) | 1,
 );
 
@@ -346,55 +350,78 @@ periph_exception_patch0:
 );
 
 unsafe extern "C" {
-    static periph_patch0: u8;
-    static periph_assert_patch0: u8;
-    static periph_exception_patch0: u8;
-    static assert_orig: u8;
+    static periph_patch0: [u8; 10];
+    static periph_assert_patch0: [u8; 10];
+    static periph_exception_patch0: [u8; 8];
+    static assert_orig: [u8; 10];
 }
 
-/// Install the three capture points on BETA0905. Reject an unexpected ASSERT
-/// prologue before modifying any code. The read-only fatal entry is untouched.
-/// # Safety
-/// Only install on verified BETA0905 with writable patch sites and exclusive
-/// access to instruction memory. No other hook may replace the same sites.
-pub unsafe fn install_crash_hook() -> i32 {
-    // Keep an IRQ or task switch from observing a partially installed patch.
+/// Install the three BETA0905 capture points in privileged RAM at startup.
+/// Only call on the application thread before starting other tasks. Reject a
+/// foreign prologue, partial install or mismatched firmware before any write.
+/// Reinstalling this exact image is a no-op. No flash or fatal ROM hook.
+pub fn install_crash_hook() -> i32 {
+    // SAFETY: privileged single-core task, version checked below. Exclude
+    // preemption across the complete fingerprint, patch and cache maintenance.
+    let cpsr: u32;
+    unsafe { asm!("mrs {}, cpsr", out(reg) cpsr, options(nostack, preserves_flags)) };
+    if !matches!(cpsr & 0x9f, 0x13 | 0x1f) {
+        return -1;
+    }
     critical_section::with(|_| unsafe {
-        // Clear the Thumb function pointer bit to compare instruction bytes.
-        let original = (addr_of!(assert_orig) as usize & !1) as *const u8;
-        let installed = addr_of!(periph_assert_patch0);
-        let matches = |src: *const u8| {
-            (0..10).all(|i| {
-                read_volatile((ASSERT_ENTRY + i) as *const u8) == read_volatile(src.add(i))
-            })
-        };
-        let install_assert = !matches(installed);
-        if install_assert && !matches(original) {
+        let r0 = super::handoff_r0();
+        let resolver = read_volatile(addr::RESOLVER_SLOT_ADDR as *const u32);
+        if super::guard_bits(r0, resolver) != 3 {
             return -1;
         }
 
-        let original = read_volatile(TARGET as *const u16);
-        let patch0 = read_volatile(addr_of!(periph_patch0) as *const u16);
-        if original != patch0 {
-            // Relocate the post-format PC-relative LDRs explicitly; never
-            // execute those original halfwords at a different PC.
-            core::ptr::copy_nonoverlapping(addr_of!(periph_patch0), TARGET as *mut u8, 10);
+        // The post-format loads use PC-relative literals. Compare their
+        // original instruction bytes and both literals with the replay code.
+        let literals = crash::FORMAT_LITERALS as *const u32;
+        if read_volatile(literals) != crash::OUTPUT_SELECTOR as u32
+            || read_volatile(literals.add(1)) != crash::OUTPUT_ADDEND
+        {
+            return -1;
         }
-
-        if install_assert {
-            core::ptr::copy_nonoverlapping(installed, ASSERT_ENTRY as *mut u8, 10);
+        const FORMAT: [u8; 10] = [0xb2, 0x48, 0xb2, 0x49, 0, 0x68, 0x40, 0x18, 5, 0xd1];
+        const EXCEPTION: [u8; 8] = [0, 0, 0x4f, 0xe1, 0x1e, 0xff, 0x2f, 0xe1];
+        let sites = [
+            (
+                crash::FORMAT_ENTRY,
+                FORMAT.as_ptr(),
+                addr_of!(periph_patch0).cast::<u8>(),
+                FORMAT.len(),
+            ),
+            (
+                ASSERT_ENTRY,
+                (addr_of!(assert_orig) as usize & !1) as *const u8,
+                addr_of!(periph_assert_patch0).cast::<u8>(),
+                10,
+            ),
+            (
+                crash::EXCEPTION_ENTRY,
+                EXCEPTION.as_ptr(),
+                addr_of!(periph_exception_patch0).cast::<u8>(),
+                EXCEPTION.len(),
+            ),
+        ];
+        let matches = |target: usize, src: *const u8, len: usize| {
+            (0..len).all(|i| read_volatile((target + i) as *const u8) == read_volatile(src.add(i)))
+        };
+        if sites
+            .iter()
+            .all(|&(dst, _, patch, len)| matches(dst, patch, len))
+        {
+            return 0;
         }
-
-        let exception_original = read_volatile(EXCEPTION_TARGET as *const u32);
-        let exception_patch0 = read_volatile(addr_of!(periph_exception_patch0) as *const u32);
-        if exception_original != exception_patch0 {
-            // Eight bytes replace MRS SPSR + BX LR; the ARM trampoline repeats
-            // those two instructions after recording and returns via old LR.
-            core::ptr::copy_nonoverlapping(
-                addr_of!(periph_exception_patch0),
-                EXCEPTION_TARGET as *mut u8,
-                8,
-            );
+        if !sites
+            .iter()
+            .all(|&(dst, original, _, len)| matches(dst, original, len))
+        {
+            return -1;
+        }
+        for (dst, _, patch, len) in sites {
+            core::ptr::copy_nonoverlapping(patch, dst as *mut u8, len);
         }
 
         // All code writes complete before the next OSLO instruction fetch.

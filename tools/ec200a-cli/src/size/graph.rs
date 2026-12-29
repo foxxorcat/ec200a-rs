@@ -257,6 +257,10 @@ impl Graph {
                     || name == "net_bg_worker"
                     || name.ends_with("_entry")
                     || name.contains("__ec200a_trampoline")
+                    // Embassy polls through a function pointer. Report the
+                    // main task separately without inventing a direct edge.
+                    || (name.contains("TaskStorage") && name.contains("embassy_main_task")
+                        && (name.ends_with("::poll") || name.contains("E4poll")))
                 {
                     entries.push(chain(i));
                 }

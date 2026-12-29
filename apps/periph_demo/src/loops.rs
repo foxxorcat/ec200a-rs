@@ -1,5 +1,5 @@
 //! Explicit EVB loopbacks. Use the module-side 1.8 V points through 1 kΩ.
-use super::{ExtiInput, Line, Output, Peripherals, Pull, Spi, Uart, put_err, put_line};
+use super::{Board, ExtiInput, Line, Output, Pull, Spi, Uart, put_err, put_line};
 use core::{future::poll_fn, pin::pin, task::Poll};
 use ec200a_hal::{
     embedded_hal::{digital::StatefulOutputPin, spi::SpiBus},
@@ -40,7 +40,7 @@ pub(super) fn report(tag: &[u8], result: Test) {
     }
 }
 
-pub(super) async fn gpio(p: &mut Peripherals) -> Test {
+pub(super) async fn gpio(p: &mut Board) -> Test {
     let mut out = Output::new_with(p.gpio28.reborrow(), false)?;
     let mut ext = ExtiInput::new(p.gpio29.reborrow(), Pull::Down)?;
     for high in [true, false] {
@@ -133,7 +133,7 @@ async fn sample_levels(ext: &ExtiInput<'_>) -> Result<Levels, Error> {
     Ok(levels)
 }
 
-pub(super) async fn pwm(p: &mut Peripherals) -> Test {
+pub(super) async fn pwm(p: &mut Board) -> Test {
     let config = |high| Config::new(Clock::Slow, 4, 512, high);
     let mut ext = ExtiInput::new(p.gpio29.reborrow(), Pull::Down)?;
     let mut pwm = Pwm0::new(p.gpio28.reborrow(), config(0)?)?;
@@ -199,7 +199,7 @@ fn old_rx_error(e: old::ReadExactError<Error>) -> Failure {
     }
 }
 
-fn blocking_uart(p: &mut Peripherals) -> Result<Uart<'_, ec200a_hal::periph::Blocking>, Error> {
+fn blocking_uart(p: &mut Board) -> Result<Uart<'_, ec200a_hal::periph::Blocking>, Error> {
     Uart::new_blocking(
         p.uart1.reborrow(),
         p.gpio44.reborrow(),
@@ -208,7 +208,7 @@ fn blocking_uart(p: &mut Peripherals) -> Result<Uart<'_, ec200a_hal::periph::Blo
     )
 }
 
-pub(super) async fn uart(p: &mut Peripherals) -> Test {
+pub(super) async fn uart(p: &mut Board) -> Test {
     let mut buf = [0; 8];
     {
         let mut uart = blocking_uart(p)?;
@@ -254,7 +254,7 @@ const TX: [u8; 8] = [0xa5, 0x5a, 0xff, 0x00, 0x42, 0x81, 0x18, 0x77];
 // For unequal transfers only the common full-duplex prefix has defined data.
 const LENGTHS: [(usize, usize); 3] = [(8, 8), (3, 8), (8, 3)];
 
-fn spi_blocking(p: &mut Peripherals) -> Test {
+fn spi_blocking(p: &mut Board) -> Test {
     let mut spi = Spi::new_blocking(
         p.spi0.reborrow(),
         p.gpio10.reborrow(),
@@ -304,7 +304,7 @@ async fn cancel_transfer(spi: &mut AsyncBus<'_>) -> Test {
     check(rx == TX, b"reuse after flush")
 }
 
-pub(super) async fn spi(p: &mut Peripherals) -> Test {
+pub(super) async fn spi(p: &mut Board) -> Test {
     spi_blocking(p)?;
     put_line(b"SPI0", b"sync duplex unequal in-place OK");
     let mut spi = Spi::new_async(

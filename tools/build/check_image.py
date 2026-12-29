@@ -864,10 +864,66 @@ def generic_checks(img, ck, expect_bin, external=False):
 # App-specific checks
 # ===========================================================================
 
+def direct_targets(img, ins):
+    return img.call_targets(ins) | {t for _, _, t in img.branches(ins)}
+
+
+def startup(img, ck, app):
+    """Follow only verified macro glue, never collect unrelated functions by name."""
+    path = ['rust_main']
+    bodies = [img.disasm(path[0])]
+
+    def follow(*parts, suffix=''):
+        targets = direct_targets(img, bodies[-1])
+        matches = [n for n, (a, size, ty) in img.syms.items()
+                   if ty in 'tT' and size and a in targets and n.endswith(suffix)
+                   and all(k in n for k in parts)]
+        if len(matches) != 1:
+            return False
+        path.append(matches[0])
+        bodies.append(img.disasm(matches[0]))
+        return True
+
+    ok = follow(app, suffix='__ec200a_start4main')
+    if app != 'bringup':
+        ok = (ok and follow('ec200a_rt7embassy7adapter', '8Executor3run')
+              and img.find_addr('ec200a_rt7embassy3run') in direct_targets(img, bodies[-1])
+              and follow(app, '__ec200a_start4main'))
+    poll = None
+    if ok and app in ('embassy_demo', 'os_demo', 'periph_demo'):
+        # The executor polls indirectly. Require the exact main poll address
+        # and a direct call/tail call to raw Executor::spawn in its launcher.
+        poll = img.find(app, 'TaskStorage', 'embassy_main_task', '4poll', kind='tT')
+        launcher = bodies[-1]
+        ok = (poll is not None and img.addr(poll) in img.ldr_values(img.ldr_literals(launcher))
+              and img.find_addr('embassy_executor3raw', '8Executor5spawn') in direct_targets(img, launcher))
+        if ok:
+            bodies.append(img.disasm(poll))
+    ck.check(ok, 'S4 rust_main → 宏入口及执行器启动路径（异步主任务核对 poll 地址和 spawn）',
+             'edges=%d poll=%s' % (len(path) - 1, hex(img.addr(poll)) if poll else '-'))
+    return [i for body in bodies for i in body], poll
+
+
+def worker_trampoline(img, app, worker):
+    """ThreadX receives the macro trampoline, which must enter the named worker."""
+    name = img.find_code(app, '__ec200a_trampoline')
+    if name and worker and img.addr(worker) in direct_targets(img, img.disasm(name)):
+        return img.addr(name)
+    return None
+
+
+def output_targets(img, app, ins):
+    targets = direct_targets(img, ins)
+    put = img.find_code(app, '3put')
+    if put and img.addr(put) in targets:
+        targets.update(direct_targets(img, img.disasm(put)))
+    return targets
+
+
 def checks_bringup(img, ck):
     ck.emit('')
     ck.emit('--- A. bringup: rust_main gate -> open -> heartbeat -> BOOT -> download ---')
-    ins = img.disasm('rust_main')
+    ins, _ = startup(img, ck, 'bringup')
     lits = img.ldr_literals(ins)
     lit_vals = [v for (_, _, _, _, v) in lits]
     calls = img.calls(ins)
@@ -901,6 +957,15 @@ def checks_bringup(img, ck):
     wa_name = img.find_code('port3', 'write_all')
     wa_addr = img.addr(wa_name) if wa_name else None
     sleep_ok = stub('ql_rtos_task_sleep_ms') in call_targets and any(i.mnem == 'mov' and i.op == 'r0, #0x3e8' for i in ins)
+    # LTO may specialize Task::sleep_ms(1000) and tail-call the Thumb stub.
+    helper = img.find_code('4Task8sleep_ms')
+    thunk = '__ARMv7ABSLongThunk_ql_rtos_task_sleep_ms'
+    if helper and img.addr(helper) in call_targets and thunk in img.syms:
+        body, jump = img.disasm(helper), img.disasm(thunk)
+        sleep_ok |= (img.addr(thunk) in direct_targets(img, body)
+                     and (0, 'ip', stub('ql_rtos_task_sleep_ms') | 1) in img.movw_movt(jump)
+                     and len(jump) == 3 and jump[-1].mnem == 'bx' and jump[-1].op == 'ip'
+                     and any(r == 'r0' and v == 1000 for _, r, v in img.mov_imms(body)))
     ck.check(alive_addr is not None and wa_addr in call_targets and sleep_ok,
              'R3 心跳闭环: rodata "pure rust alive #" @%s、调用 write_all、sleep 1000ms' % (('%#x' % alive_addr) if alive_addr else '?'),
              'alive=%s write_all=%s sleep=%s' % (alive_addr is not None, wa_addr in call_targets, sleep_ok))
@@ -1105,7 +1170,7 @@ def checks_rt_wake(img, ck, label):
             break
 
     # ---- run: store ARMED_WAIT -> re-check next_deadline -> cond continue -> wait
-    run_name = img.find('ec200a_rt', 'embassy', '3run')
+    run_name = img.find_code('ec200a_rt7embassy3run')
     run_ins = img.disasm(run_name) if run_name else []
     _run_loads, run_stores = _rt_arm_consts(img, run_ins, armed) if armed is not None else ([], [])
     sem_wait = img.addr('ql_rtos_semaphore_wait') if 'ql_rtos_semaphore_wait' in img.syms else None
@@ -1163,13 +1228,13 @@ def checks_embassy_demo(img, ck):
     rodata = raw[rodata_off:rodata_end]
 
     # B1 rust_main: gate/open + heap_region + spawn + embassy::run
-    rm = img.disasm('rust_main')
+    rm, _ = startup(img, ck, 'embassy_demo')
     rm_lits = img.ldr_literals(rm)
     rm_vals = [v for (_, _, _, _, v) in rm_lits]
     rm_calls = img.call_targets(rm)
     heap_start = img.addr('__heap_start')
     heap_end = img.addr('__heap_end')
-    run_name = img.find('ec200a_rt', 'embassy', '3run')
+    run_name = img.find_code('ec200a_rt7embassy3run')
     run_addr = img.addr(run_name) if run_name else None
     hb_poll = img.find('heartbeat_task', 'poll')
     cm_poll = img.find('command_task', 'poll')
@@ -1226,7 +1291,7 @@ def checks_embassy_demo(img, ck):
              'B5 __pender → ql_rtos_semaphore_release（经 long-call thunk），不调用 poll、不阻塞', 'dests=%s' % [d[:45] for d in dests if d])
 
     # B6 embassy::run: semaphore_wait + next_expiration + now/now_locked; wait = max(delta, 5) ms
-    rn = img.find('embassy', '3run')
+    rn = img.find_code('ec200a_rt7embassy3run')
     ins = img.disasm(rn)
     calls = img.calls(ins)
     tgts = set(t for (_, _, t) in calls)
@@ -1281,7 +1346,7 @@ def checks_embassy_demo(img, ck):
     # B10 heartbeat task poll: Timer + format! (alloc) + heap used/free + write_all + alive
     hp = hb_poll
     ins = img.disasm(hp)
-    tgts = set(t for (_, _, t) in img.calls(ins))
+    tgts = output_targets(img, 'embassy_demo', ins)
     fmt = img.find_addr('alloc', 'fmt', 'format')
     used = img.find_addr('embedded_alloc', 'used')
     free = img.find_addr('embedded_alloc', 'free')
@@ -1306,7 +1371,7 @@ def checks_embassy_demo(img, ck):
 
     # B13 dispatch: PING/MEM/BOOT literals, enter_download, write_all, format!, LlffHeap used/free, PONG/MEM strings
     ins = img.disasm(disp)
-    tgts = set(t for (_, _, t) in img.calls(ins))
+    tgts = output_targets(img, 'embassy_demo', ins)
     vals = [v for (_, _, _, _, v) in img.ldr_literals(ins)]
     toks = all(v in vals for v in (0x474E4950, 0x4D454D, 0x544F4F42))  # "PING", "MEM", "BOOT"
     call_ok = all(a in tgts for a in (img.addr('enter_download'), img.find_addr('port3', 'write_all'),
@@ -1376,15 +1441,15 @@ def checks_os_demo(img, ck):
     check_no_alloc_or_idle(img, ck, 'O1 os_demo')
 
     # O2 rust_main: uart gate/open + mutex/queue create + ThreadX bg task + embassy::run
-    rm = img.disasm('rust_main')
+    rm, _ = startup(img, ck, 'os_demo')
     rm_calls = set(t for (_, _, t) in img.calls(rm))
     rm_vals = [v for (_, _, _, _, v) in img.ldr_literals(rm)]
     rm_imms = [v for (_, _, v) in img.mov_imms(rm)]
     bg_name = 'os_bg_entry' if 'os_bg_entry' in syms else img.find('os_bg_entry')
-    bg_addr = img.addr(bg_name) if bg_name else None
+    bg_addr = worker_trampoline(img, 'os_demo', bg_name)
     name_off = raw.find(b'os_bg\x00')
     name_addr = BASE + name_off if name_off >= 0 else None
-    run_name = img.find('ec200a_rt', 'embassy', '3run')
+    run_name = img.find_code('ec200a_rt7embassy3run')
     run_addr = img.addr(run_name) if run_name else None
     need = {
         'uart_open': img.addr('ql_uart_open'),
@@ -1399,7 +1464,7 @@ def checks_os_demo(img, ck):
                 and any(0x07C7F100 <= v < 0x07C7F120 for v in rm_vals))
     ck.check(call_ok and spawn_ok,
              'O2 rust_main: ql_uart_open + ql_rtos_mutex_create + ql_rtos_queue_create + ql_rtos_task_create'
-             '（entry=os_bg_entry, stack=0x2000, prio=0x64, name="os_bg"）+ embassy::run',
+             '（entry=trampoline → os_bg_entry, stack=0x2000, prio=0x64, name="os_bg"）+ embassy::run',
              'missing=%s spawn=%s imm=%s name=%s' % (
                  [k for k, v in need.items() if not v or v not in rm_calls], spawn_ok,
                  ['%#x' % v for v in rm_imms if v in (0x2000, 0x64)], hex(name_addr) if name_addr else None))
@@ -1516,7 +1581,7 @@ def checks_os_demo(img, ck):
     # O7 dispatch: PING/STATS/BOOT tokens -> PONG / stats / enter_download; PONG + ERR strings
     disp = img.find('os_demo', '8dispatch')
     ins = img.disasm(disp)
-    ts, _names = target_info(ins)
+    ts = output_targets(img, 'os_demo', ins)
     vals = [v for (_, _, _, _, v) in img.ldr_literals(ins)]
     toks = all(v in vals for v in (0x474E4950, 0x54415453, 0x544F4F42))  # "PING", "STATS", "BOOT"
     call_ok = img.addr('enter_download') in ts and wa in ts
@@ -1608,14 +1673,14 @@ def checks_periph_demo(img, ck):
 
     # P2: rust_main only opens the REPL port + starts the executor; it must not
     #     touch any peripheral pin at power-up.  `embassy::init` is a small
-    #     wrapper and gets inlined into `rust_main` at opt-level=z, so accept
+    #     wrapper inlined into the adapter at opt-level=z, so accept
     #     either the symbol or its executor primitive (semaphore create).
-    rm = img.disasm('rust_main')
+    rm, main_poll = startup(img, ck, 'periph_demo')
     rm_calls = set(t for (_, _, t) in img.calls(rm))
     rm_brs = set(t for (_, _, t) in img.branches(rm))
     rm_all = rm_calls | rm_brs
     rm_vals = [v for (_, _, _, _, v) in img.ldr_literals(rm)]
-    run_name = img.find('ec200a_rt', 'embassy', '3run')
+    run_name = img.find_code('ec200a_rt7embassy3run')
     init_name = img.find('ec200a_rt', 'embassy', '4init')
     init_ok = ((init_name is not None and img.addr(init_name) in rm_all)
                or img.addr('ql_rtos_semaphore_create') in rm_all)
@@ -1725,7 +1790,7 @@ def checks_periph_demo(img, ck):
     cleanup = [n for n in syms if 'drop_glue' in n and
                ('periph_demo8dispatch' in n or '5loops3pwm' in n or '6active5stall' in n)]
     dirty_drop = touches(walk(cleanup), pm_writes + pwm_writes[:2] + dog[:2])
-    start = walk(['rust_main', heart, peer])
+    start = walk(['rust_main', main_poll, heart, peer])
     pre_dispatch = walk([cp], [disp, *cleanup])
     boot_bad = touches(start | pre_dispatch, writes + ('ql_gpio_init', 'ql_gpio_set_level',
                        'ql_eint_register', 'ql_spi_init', 'ql_i2c_init', 'ql_adc_init'))
@@ -1802,13 +1867,17 @@ def checks_periph_demo(img, ck):
     ins = img.disasm(tramp, limit=12)
     replay = img.addr('assert_orig') & ~1
     literals = img.ldr_literals(ins)
-    ck.check(img.movw_movt(patch) == [(0, 'ip', tramp)] and patch[-1].mnem == 'bx'
+    # Independently check all three capture sites and the two words replayed
+    # by the post-formatter against the literal loads in the startup task.
+    hook_values = {0x0683DAFA, 0x0680958C, 0x069497A4, 0x0683DDC4, 0x06B21780, 0x21504113}
+    ck.check(hook_values.issubset(rm_vals)
+             and img.movw_movt(patch) == [(0, 'ip', tramp)] and patch[-1].mnem == 'bx'
              and patch[-1].op == 'ip' and tramp % 4 == 0
              and img.call_targets(ins) == {img.addr('crash_capture_assert')}
              and any(reg == 'pc' and val == (replay | 1) for _, _, reg, _, val in literals)
              and img.bytes_at(replay, 10) == bytes.fromhex('2de9f04106460f461546')
              and struct.pack('<I', 0x06809597) in img.bytes_at(replay + 10, 10),
-             'P11 ASSERT 入口、独立捕获、原 10 字节与 Thumb 回跳',
+             'P11 三处捕获地址、重放字面量、ASSERT 原 10 字节与 Thumb 回跳',
              'trampoline=%#x replay=%#x' % (tramp, replay))
 
     # Before the first PUSH, switch to an aligned stack in APP .bss. The
@@ -1922,7 +1991,8 @@ def checks_net_demo(img, ck):
 
     # N2: rust_main boot flow: port open/gate, net init, SIM/reg/dial, thread
     # spawns (background worker + reactor) and embassy::run.
-    rm = full('rust_main')
+    rm, _ = startup(img, ck, 'net_demo')
+    worker = img.find_code('net_demo', '13net_bg_worker')
     rm_calls = cnames(rm)
     rm_vals = [v for (_, _, _, _, v) in img.ldr_literals(rm)]
     need_rm = ['ql_uart_open', 'ec200a_hal3net4init', 'Modem10sim_status', 'Modem14network_status',
@@ -1940,7 +2010,7 @@ def checks_net_demo(img, ck):
     spawn_calls = sum(1 for (_, _, t) in Image.calls(rm) if 'Task5spawn' in (a2n.get(t) or ''))
     want = {
         'gate': GATE_ADDR,
-        'bg_entry': img.addr('net_bg_worker'),
+        'bg_entry': worker_trampoline(img, 'net_demo', worker),
         'reactor_entry': img.addr('net_reactor_entry'),
         'name_bg': saddr(b'net_bg\x00'),
         'name_reactor': saddr(b'net_reactor\x00'),
@@ -1969,7 +2039,7 @@ def checks_net_demo(img, ck):
              'tasks=%s' % tasks)
 
     # N4: background ThreadX worker: resolve + blocking sync TCP GET + dial retry
-    bg = full('net_bg_worker')
+    bg = full(worker) if worker else []
     bg_calls = with_helpers(bg, '9TcpStream7connect', 'Modem14stop_data_call')
     need_bg = ['Modem16read_default_apn', 'ql_stop_data_call', 'Modem15start_data_call',
                'sync10resolve_v4', 'lwip6socket', 'lwip15set_nonblocking', 'lwip13connect_start',

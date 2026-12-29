@@ -7,25 +7,23 @@
 
 #![no_std]
 #![no_main]
-
-use core::cell::UnsafeCell;
-use core::mem::MaybeUninit;
+#![forbid(unsafe_code)]
 
 use ec200a_hal::adc::{Adc, Channel};
-use ec200a_hal::download;
+use ec200a_hal::console::{self, Console};
 use ec200a_hal::fs::{Fs, OpenMode};
 use ec200a_hal::gpio::{ExtiInput, Output, Pull};
 use ec200a_hal::i2c::{I2c0, I2cMode};
-use ec200a_hal::peripherals::Peripherals;
+use ec200a_hal::peripherals::{self as pins, Peri, Peripherals};
 use ec200a_hal::pm::{Pm, PmSnapshot};
-use ec200a_hal::port3::{self, Port3};
+use ec200a_hal::port3::Port3;
 use ec200a_hal::rtc::{self, DateTime, Rtc};
 use ec200a_hal::spi::Spi;
 use ec200a_hal::uart::Uart;
 use ec200a_hal::wdt::{StartError, Wdt};
 use ec200a_hal::{os, sys};
 use ec200a_rt::{crash, embassy};
-use ec200a_sys::{diag, ffi};
+use ec200a_sys::ffi;
 use embassy_time::{Duration, Timer, with_timeout};
 use embedded_hal_async::i2c::I2c as AsyncI2c;
 use embedded_hal_async::spi::SpiBus as AsyncSpiBus;
@@ -100,9 +98,7 @@ impl Line {
     }
 
     fn send(&self) {
-        unsafe {
-            let _ = port3::write_all(&self.buf[..self.n]);
-        }
+        let _ = console::write_all(&self.buf[..self.n]);
     }
 }
 
@@ -187,8 +183,7 @@ fn print_snapshot(r: &crash::CrashRecord) {
 }
 
 async fn log_ffi(tag: &[u8], function: usize) {
-    let sp: usize;
-    unsafe { core::arch::asm!("mov {}, sp", out(reg) sp) };
+    let sp = ec200a_rt::stack_pointer();
     Line::new()
         .s(tag)
         .s(b" fn=")
@@ -231,24 +226,34 @@ async fn log_i2c_args(rc: i32, addr: u8, rbuf: &[u8]) {
 }
 
 // ---------------------------------------------------------------------------
-// Singleton owner (only command_task touches it after rust_main initializes it)
+// Only the command task owns these pins. The console stays open independently.
 // ---------------------------------------------------------------------------
 
-struct PCell(UnsafeCell<MaybeUninit<Peripherals>>);
-// SAFETY: initialized before command_task is spawned; command_task is the only
-// later accessor.  Peri tokens provide the ownership discipline internally.
-unsafe impl Sync for PCell {}
-static PERIPH: PCell = PCell(UnsafeCell::new(MaybeUninit::uninit()));
-
-fn periph() -> &'static mut Peripherals {
-    unsafe { (*PERIPH.0.get()).assume_init_mut() }
+struct Board {
+    gpio10: Peri<'static, pins::Gpio10>,
+    gpio11: Peri<'static, pins::Gpio11>,
+    gpio12: Peri<'static, pins::Gpio12>,
+    gpio13: Peri<'static, pins::Gpio13>,
+    gpio28: Peri<'static, pins::Gpio28>,
+    gpio29: Peri<'static, pins::Gpio29>,
+    gpio35: Peri<'static, pins::Gpio35>,
+    gpio44: Peri<'static, pins::Gpio44>,
+    gpio45: Peri<'static, pins::Gpio45>,
+    uart1: Peri<'static, pins::Uart1>,
+    spi0: Peri<'static, pins::Spi0>,
+    i2c0: Peri<'static, pins::I2c0>,
+    fs: Peri<'static, pins::Fs>,
+    pm: Peri<'static, pins::Pm>,
+    adc: Peri<'static, pins::Adc>,
+    rtc: Peri<'static, pins::Rtc>,
+    wdt: Peri<'static, pins::Wdt>,
 }
 
 // ---------------------------------------------------------------------------
 // GPIO + asynchronous EXTI
 // ---------------------------------------------------------------------------
 
-async fn cmd_gpio(p: &mut Peripherals) {
+async fn cmd_gpio(p: &mut Board) {
     put_line(
         b"GPIO",
         b"out=GPIO28(pin1) in=GPIO29(pin2); 1k wire pin1<->pin2",
@@ -312,7 +317,7 @@ async fn cmd_gpio(p: &mut Peripherals) {
 // UART1 async loopback
 // ---------------------------------------------------------------------------
 
-async fn cmd_uart1(p: &mut Peripherals) {
+async fn cmd_uart1(p: &mut Board) {
     put_line(b"UART1", b"115200 8N1; 1k wire pin63(TX)<->pin66(RX)");
     let uart = match Uart::new_async(
         p.uart1.reborrow(),
@@ -380,7 +385,7 @@ async fn i2c_stage(step: u32, text: &[u8]) {
     Timer::after_millis(20).await;
 }
 
-async fn cmd_spi0(p: &mut Peripherals) {
+async fn cmd_spi0(p: &mut Board) {
     log_ffi(b"[spi] init", ffi::ql_spi_init as *const () as usize).await;
     spi_stage(1, b"init").await;
     put_line(
@@ -435,7 +440,7 @@ async fn cmd_spi0(p: &mut Peripherals) {
     spi_stage(3, b"done").await;
 }
 
-async fn cmd_spi0_blk(p: &mut Peripherals) {
+async fn cmd_spi0_blk(p: &mut Board) {
     log_ffi(b"[spi] init_blk", ffi::ql_spi_init as *const () as usize).await;
     spi_stage(1, b"init_blk").await;
     let mut spi = match Spi::new_blocking(
@@ -488,7 +493,7 @@ async fn cmd_spi0_blk(p: &mut Peripherals) {
 // I2C0 async scan/read + blocking bisection
 // ---------------------------------------------------------------------------
 
-async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
+async fn cmd_i2c(p: &mut Board, arg: &[u8]) {
     log_ffi(b"[i2c] init", ffi::ql_i2c_init as *const () as usize).await;
     i2c_stage(1, b"init").await;
     put_line(b"I2C", b"I2C0 SCL=41 SDA=42; external 1.8V pull-ups");
@@ -562,7 +567,7 @@ async fn cmd_i2c(p: &mut Peripherals, arg: &[u8]) {
         .send();
 }
 
-async fn cmd_i2c_blk(p: &mut Peripherals, arg: &[u8]) {
+async fn cmd_i2c_blk(p: &mut Board, arg: &[u8]) {
     log_ffi(b"[i2c] init_blk", ffi::ql_i2c_init as *const () as usize).await;
     i2c_stage(1, b"init_blk").await;
     let mut i2c =
@@ -624,7 +629,7 @@ async fn cmd_i2c_blk(p: &mut Peripherals, arg: &[u8]) {
 // FS and PM services (short synchronous calls, no external pins)
 // ---------------------------------------------------------------------------
 
-fn cmd_fs(p: &mut Peripherals) {
+fn cmd_fs(p: &mut Board) {
     let fs = Fs::new(p.fs.reborrow());
     {
         let mut f = match fs.open(FS_TEST, OpenMode::Write) {
@@ -691,7 +696,7 @@ fn cmd_fs(p: &mut Peripherals) {
     let _ = fs.remove(FS_TEST);
 }
 
-fn cmd_fs_keep(p: &mut Peripherals) {
+fn cmd_fs_keep(p: &mut Board) {
     let fs = Fs::new(p.fs.reborrow());
     match fs.write_atomic(FS_KEEP, "periph_keep.tmp", FS_DATA) {
         Ok(()) => put_line(b"FS_KEEP", b"written; reboot then FS_READ"),
@@ -699,7 +704,7 @@ fn cmd_fs_keep(p: &mut Peripherals) {
     }
 }
 
-fn cmd_fs_read(p: &mut Peripherals) {
+fn cmd_fs_read(p: &mut Board) {
     let fs = Fs::new(p.fs.reborrow());
     let mut rx = [0u8; 64];
     match fs.open(FS_KEEP, OpenMode::Read) {
@@ -717,7 +722,7 @@ fn cmd_fs_read(p: &mut Peripherals) {
     }
 }
 
-fn cmd_pm(p: &mut Peripherals) {
+fn cmd_pm(p: &mut Board) {
     let Ok(s) = Pm::new(p.pm.reborrow()).snapshot() else {
         return put_line(b"PM", b"Unsupported (BETA0905 fingerprint)");
     };
@@ -805,7 +810,7 @@ fn adc_stats(adc: &mut Adc<'_>, channel: Channel) -> Result<Line, ec200a_hal::pe
     Ok(line)
 }
 
-fn cmd_adc(p: &mut Peripherals, arg: &[u8]) {
+fn cmd_adc(p: &mut Board, arg: &[u8]) {
     let channels: &[Channel] = match arg {
         b"" => &[Channel::Adc0, Channel::Adc1],
         b"0" => &[Channel::Adc0],
@@ -841,7 +846,7 @@ impl Line {
 }
 
 // Compare successive commands rather than holding the REPL across a delay.
-fn cmd_rtc(p: &mut Peripherals, previous: &mut Option<(DateTime, u32, rtc::Instant)>) {
+fn cmd_rtc(p: &mut Board, previous: &mut Option<(DateTime, u32, rtc::Instant)>) {
     match Rtc::new(p.rtc.reborrow()).read() {
         Ok((time, weekday)) => {
             let now = os::systicks();
@@ -883,7 +888,7 @@ fn cmd_rng() {
 }
 
 #[inline(never)]
-fn cmd_wdt(p: &mut Peripherals) {
+fn cmd_wdt(p: &mut Board) {
     // Keep a wide reset margin. Never log, delay or await while armed.
     let mut wdt = match Wdt::start(p.wdt.reborrow(), 60) {
         Ok(v) => v,
@@ -925,81 +930,84 @@ async fn run_active<F: Future>(test: F) -> F::Output {
 #[inline(never)]
 async fn dispatch(
     action: Action,
-    p: &mut Peripherals,
+    repl: Console<'static>,
+    p: &mut Board,
     previous: &mut Option<(DateTime, u32, rtc::Instant)>,
     line: &[u8],
-) {
+) -> Console<'static> {
     match action {
-        Action::Gpio => return loops::report(b"LOOP GPIO", loops::gpio(p).await),
-        Action::Pwm => return loops::report(b"LOOP PWM", run_active(loops::pwm(p)).await),
-        Action::Uart => return loops::report(b"LOOP UART", loops::uart(p).await),
-        Action::Spi => return loops::report(b"LOOP SPI", loops::spi(p).await),
-        Action::Vote => return vote::vote(&Pm::new(p.pm.reborrow())),
-        Action::Smoke => return cmd_wdt(p),
+        Action::Gpio => loops::report(b"LOOP GPIO", loops::gpio(p).await),
+        Action::Pwm => loops::report(b"LOOP PWM", run_active(loops::pwm(p)).await),
+        Action::Uart => loops::report(b"LOOP UART", loops::uart(p).await),
+        Action::Spi => loops::report(b"LOOP SPI", loops::spi(p).await),
+        Action::Vote => vote::vote(&Pm::new(p.pm.reborrow())),
+        Action::Smoke => cmd_wdt(p),
         Action::Prompt => {
-            return put_line(
+            put_line(
                 b"WDT STALL",
                 b"will RESET; next line WDT STALL CONFIRM within 30s",
             );
         }
-        Action::Stall => return run_active(active::stall(p)).await,
-        Action::Legacy => {}
-    }
-    let (cmd, arg) = split_command(line);
-    match cmd {
-        b"" => {}
-        b"PING" => put_line(b"PING", b"PONG"),
-        b"GPIO" => cmd_gpio(p).await,
-        b"UART1" => cmd_uart1(p).await,
-        b"SPI0" => cmd_spi0(p).await,
-        b"SPI0_BLK" => cmd_spi0_blk(p).await,
-        b"I2C" => cmd_i2c(p, arg).await,
-        b"I2C_BLK" => cmd_i2c_blk(p, arg).await,
-        b"FS" => cmd_fs(p),
-        b"FS_KEEP" => cmd_fs_keep(p),
-        b"FS_READ" => cmd_fs_read(p),
-        b"STATUS" => {
-            Line::new().s(b"STATUS periph_demo ticks_5ms=").u(os::systicks())
-                .s(b" power_on_reason=").i(sys::power_on_reason().raw())
-                .s(b" power_down_reason=").i(sys::power_down_reason().raw()).s(b"\r\n").send();
-        }
-        b"RNG" => cmd_rng(),
-        b"PM" if arg.is_empty() => cmd_pm(p),
-        b"ADC" => cmd_adc(p, arg),
-        b"RTC" if arg.is_empty() => cmd_rtc(p, previous),
-        b"RTC" => put_line(b"RTC", b"read only"),
-        b"WDT" => put_line(b"WDT", b"refused; send WDT STALL first"),
-        b"BOOT" => unsafe { download::enter_download() },
-        b"CRASH" => match arg {
-            b"" => print_crash_record(),
-            b"CLR" => {
-                if crash::clear() && crash::record().is_none() {
-                    put_line(b"CRASH", b"cleared");
-                } else {
-                    put_line(b"CRASH", b"clear failed (readback)");
+        Action::Stall => run_active(active::stall(p)).await,
+        Action::Legacy => {
+            let (cmd, arg) = split_command(line);
+            match cmd {
+                b"" => {}
+                b"PING" => put_line(b"PING", b"PONG"),
+                b"GPIO" => cmd_gpio(p).await,
+                b"UART1" => cmd_uart1(p).await,
+                b"SPI0" => cmd_spi0(p).await,
+                b"SPI0_BLK" => cmd_spi0_blk(p).await,
+                b"I2C" => cmd_i2c(p, arg).await,
+                b"I2C_BLK" => cmd_i2c_blk(p, arg).await,
+                b"FS" => cmd_fs(p),
+                b"FS_KEEP" => cmd_fs_keep(p),
+                b"FS_READ" => cmd_fs_read(p),
+                b"STATUS" => {
+                    Line::new().s(b"STATUS periph_demo ticks_5ms=").u(os::systicks())
+                        .s(b" power_on_reason=").i(sys::power_on_reason().raw())
+                        .s(b" power_down_reason=").i(sys::power_down_reason().raw()).s(b"\r\n").send();
                 }
+                b"RNG" => cmd_rng(),
+                b"PM" if arg.is_empty() => cmd_pm(p),
+                b"ADC" => cmd_adc(p, arg),
+                b"RTC" if arg.is_empty() => cmd_rtc(p, previous),
+                b"RTC" => put_line(b"RTC", b"read only"),
+                b"WDT" => put_line(b"WDT", b"refused; send WDT STALL first"),
+                b"BOOT" => repl.enter_download(),
+                b"CRASH" => match arg {
+                    b"" => print_crash_record(),
+                    b"CLR" => {
+                        if crash::clear() && crash::record().is_none() {
+                            put_line(b"CRASH", b"cleared");
+                        } else {
+                            put_line(b"CRASH", b"clear failed (readback)");
+                        }
+                    }
+                    b"TEST" => {
+                        crash::write_test();
+                        put_line(
+                            b"CRASH",
+                            b"TEST written and cache-cleaned; reset then CRASH",
+                        );
+                    }
+                    _ => put_line(b"CRASH", b"usage: CRASH [CLR|TEST]"),
+                },
+                b"DBG_MAIN" => {
+                    crash::debug_main();
+                    put_line(
+                        b"DBG_MAIN",
+                        b"0xDEAFBEED set; fatal output now uses main UART/AT",
+                    );
+                }
+                _ => put_line(
+                    b"periph",
+                    b"commands: PING STATUS RNG GPIO UART1 SPI0 SPI0_BLK I2C I2C_BLK FS FS_KEEP FS_READ PM ADC [0|1] RTC LOOP GPIO|PWM|UART|SPI PM VOTE WDT [STALL] BOOT CRASH [CLR|TEST] DBG_MAIN",
+                ),
             }
-            b"TEST" => {
-                crash::write_test();
-                put_line(
-                    b"CRASH",
-                    b"TEST written and cache-cleaned; reset then CRASH",
-                );
-            }
-            _ => put_line(b"CRASH", b"usage: CRASH [CLR|TEST]"),
-        },
-        b"DBG_MAIN" => {
-            crash::debug_main();
-            put_line(
-                b"DBG_MAIN",
-                b"0xDEAFBEED set; fatal output now uses main UART/AT",
-            );
         }
-        _ => put_line(
-            b"periph",
-            b"commands: PING STATUS RNG GPIO UART1 SPI0 SPI0_BLK I2C I2C_BLK FS FS_KEEP FS_READ PM ADC [0|1] RTC LOOP GPIO|PWM|UART|SPI PM VOTE WDT [STALL] BOOT CRASH [CLR|TEST] DBG_MAIN",
-        ),
     }
+    repl
 }
 
 #[embassy_executor::task]
@@ -1013,28 +1021,23 @@ async fn heartbeat_task() {
 }
 
 #[embassy_executor::task]
-async fn command_task() {
-    let p = periph();
+async fn command_task(mut p: Board, mut repl: Console<'static>) {
     let mut previous = None;
     let mut input = Input::new();
     let mut gate = Gate::default();
     let mut tmp = [0u8; 32];
     loop {
-        // End the RX borrow before dispatch needs the entire peripheral set.
-        let incoming = {
-            let mut repl = Port3::new(p.port3.reborrow());
-            if let Err(e) = repl.enable_async() {
-                put_err(b"port3 callback (polling fallback)", e.code());
-            }
-            with_timeout(Duration::from_millis(10), repl.read_async(&mut tmp)).await
-        };
+        if let Err(e) = repl.enable_async() {
+            put_err(b"port3 callback (polling fallback)", e.code());
+        }
+        let incoming = with_timeout(Duration::from_millis(10), repl.read_async(&mut tmp)).await;
         match incoming {
             Ok(Ok(got)) => {
                 for &byte in &tmp[..got] {
                     match input.push(byte) {
                         Ok(Some((line, complete))) => {
                             let action = gate.select(line, complete, os::systicks());
-                            dispatch(action, p, &mut previous, line).await;
+                            repl = dispatch(action, repl, &mut p, &mut previous, line).await;
                         }
                         Ok(None) => {}
                         Err(()) => {
@@ -1047,7 +1050,7 @@ async fn command_task() {
             Err(_) => {
                 if let Some(line) = input.idle_poll() {
                     let action = gate.select(line, false, os::systicks());
-                    dispatch(action, p, &mut previous, line).await;
+                    repl = dispatch(action, repl, &mut p, &mut previous, line).await;
                 }
             }
             Ok(Err(_)) => {
@@ -1064,41 +1067,46 @@ fn idle() -> ! {
     }
 }
 
-/// # Safety
-/// Called once by the runtime after OSLO initialization, on the APP thread.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn rust_main(_arg: usize) {
-    unsafe {
-        let gate_before = port3::enable_tx();
-        let open_rc = port3::open();
-        diag::write(diag::OFF_GATE_BEFORE, gate_before as u32);
-        diag::write(diag::OFF_OPEN_RC, open_rc as u32);
-        if embassy::init() != 0 {
-            idle();
-        }
-        let p = match Peripherals::take() {
-            Some(p) => p,
-            None => idle(),
-        };
-        (*PERIPH.0.get()).write(p);
-        let spawner = embassy::spawner();
-        match heartbeat_task() {
-            Ok(t) => spawner.spawn(t),
-            Err(_) => idle(),
-        }
-        match command_task() {
-            Ok(t) => spawner.spawn(t),
-            Err(_) => idle(),
-        }
-        put_line(
-            b"periph_demo",
-            b"ready; PING STATUS RNG GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM ADC RTC LOOP GPIO|PWM|UART|SPI PM VOTE WDT [STALL] BOOT CRASH DBG_MAIN",
-        );
-        let hook_rc = crash::install_crash_hook();
-        if hook_rc != 0 {
-            put_err(b"crash hook", hook_rc);
-        }
-        print_crash_record();
-        embassy::run();
+#[embassy_executor::main(entry = "ec200a_rt::entry", executor = "ec200a_rt::embassy::Executor")]
+async fn main(spawner: embassy_executor::Spawner) {
+    let Some(p) = Peripherals::take() else { idle() };
+    let Ok(repl) = Port3::open(p.port3) else {
+        idle()
+    };
+    let board = Board {
+        gpio10: p.gpio10,
+        gpio11: p.gpio11,
+        gpio12: p.gpio12,
+        gpio13: p.gpio13,
+        gpio28: p.gpio28,
+        gpio29: p.gpio29,
+        gpio35: p.gpio35,
+        gpio44: p.gpio44,
+        gpio45: p.gpio45,
+        uart1: p.uart1,
+        spi0: p.spi0,
+        i2c0: p.i2c0,
+        fs: p.fs,
+        pm: p.pm,
+        adc: p.adc,
+        rtc: p.rtc,
+        wdt: p.wdt,
+    };
+    match heartbeat_task() {
+        Ok(t) => spawner.spawn(t),
+        Err(_) => idle(),
     }
+    match command_task(board, repl) {
+        Ok(t) => spawner.spawn(t),
+        Err(_) => idle(),
+    }
+    put_line(
+        b"periph_demo",
+        b"ready; PING STATUS RNG GPIO UART1 SPI0 I2C[ addr] FS FS_KEEP FS_READ PM ADC RTC LOOP GPIO|PWM|UART|SPI PM VOTE WDT [STALL] BOOT CRASH DBG_MAIN",
+    );
+    let hook_rc = crash::install_crash_hook();
+    if hook_rc != 0 {
+        put_err(b"crash hook", hook_rc);
+    }
+    print_crash_record();
 }
