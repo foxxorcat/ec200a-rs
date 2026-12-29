@@ -1,6 +1,6 @@
 # 以太网 RMII/YT8512H、低功耗 pm/autosleep 与 Flash 安全区 ABI 调研（BETA0002 / BETA0905）
 
-> **状态**：低功耗 pm 与 Flash 文件 API（FS_U/FS_B）已落盘为 FFI（`crates/ec200a-sys/src/addr.rs` +
+> **状态**：低功耗 pm 与 OSLO 文件 API（FDI）已落盘为 FFI（`crates/ec200a-sys/src/addr.rs` +
 > `ffi.rs`）与 HAL（`ec200a_hal` 的 `pm`/`fs`），并由 `examples/periph_demo` 验证；
 > [核] `ec200a_hal::net::eth` 已完成主机模拟与独立 ARM 镜像检查，见[操作边界](#eth-hal)。[未] 实板验证。
 >
@@ -47,14 +47,14 @@
 
 | # | 结论 | 级别 |
 |---|---|---|
-| 1 | `ql_norflash_do_read/write/erase/erase_4k`（p4 导出 `0x06AB6638/63E/644/64A` → p3 真身 `0x067E7606/7670/76FA/79BC`）签名均为 **`int f(u32 addr, void *buf, u32 len, u32 flag)`**；**addr=绝对 flash 偏移**；**0=成功**；每次阻塞在全局 OSA 信号量 `[0x6B2184C]`；`erase/erase_4k` 传 `buf=0`，粒度 `0x10000`/`0x1000`。 | [核] |
-| 2 | **裸擦写权限闸门极宽松**：`sub_67E757E` 只保护 **TIMH `0x0..0x1FFFF`、FS_B `0x720000..0x78FFFF`、`0xF50000..0xF5FFFF`** 三段；**FS_U、OSLO、APP、UPTE、GRBI 以及整个 `0x8F0000..0xE70000` 都「允许擦」**。→ Rust 必须自建禁区表。 | [核] |
-| 3 | **FS_U/FS_B 是 littlefs v2**（`block_size=0x1000`；FS_U `block_count=176`=0xB0000；FS_B `112`=0x70000；magic `"littlefs"` @+0x28）；**访问只能用 `ql_fopen` 家族**（`ql_fopen/ql_fclose/ql_fread/ql_fwrite/ql_fseek/ql_remove/ql_rename/ql_stat`），模式必须带 `b`；句柄 `u16`（0=失败，同时最多 8 个）；**`ql_fwrite` 返回元素数不是字节数**；`ql_stat` 的 `st[1]`=size。 | [核] |
+| 1 | #335…338 使用绝对 Flash 偏移。对外读写各取三个参数，擦除各取两个。跳板补零后进入 p3。下层可能阻塞，返回 0 也可能是拒绝。 | [核] |
+| 2 | #336、#337 的 `0x067E757E` 检查请求端点，涉及 TIMH、LOGO、OSLO、GRBI、RFBN。见 §7.1。不得据此推断其他写入安全。 | [核] 检查 / [推] 限制 |
+| 3 | **FS_U/FS_B 是 littlefs v2**（`block_size=0x1000`；FS_U `block_count=176`=0xB0000；FS_B `112`=0x70000；magic `"littlefs"` @+0x28）；**OSLO 文件 API 另见 `ql_fopen` 家族**（`ql_fopen/ql_fclose/ql_fread/ql_fwrite/ql_fseek/ql_remove/ql_rename/ql_stat`），模式必须带 `b`；句柄 `u16`（0=失败，同时最多 8 个）；**`ql_fwrite` 返回元素数不是字节数**；`ql_stat` 的 `st[1]`=size。 | [核] |
 | 4 | `ql_fat_*` 是 **SDIO/SD 上的 FatFs**（`FAT_MountSD`/`f_mount`），`ql_fat_device_type_switch` 是 SD 卡插拔重初始化，**与 FS_U/FS_B 无关**。 | [核] |
 | 5 | **`0x8F0000..0xE70000` 不是空闲区**：p4 `0x06AFA002` 起的 27 行描述表（步长 0x20；`+0x00`=flash 起始、`+0x04` 高 16 位=size）中有 **9 项**落在该空隙：`0x8F0000/0x20BE`、`0x920000/0x1C2C`、`0x930000/0x209C`、`0x940000/0x1F48`、`0x950000/0x1DB2`、`0xAC0000/0x19FF`、`0xAD0000/0x1267`、**`0xB60000/0x1720`（TRFU）**、`0xB70000/0x0F88`；4 个子段 `0x8F0000..0xA8FFFF`、`0xA90000..0xA9FFFF`、`0xAA0000..0xACFFFF`、`0xAD0000..0xE6FFFF` 均在 OSLO 分区结构体（`0x06C95A40`）登记。**不能当空白区用。** | [核]（表项）/ [推]（NVM 命名） |
-| 6 | **TRFU**：BLF/FBF/OSLO 描述表三方一致 = `Enabled=1`、Flash `0x00B60000`、Magic `0x54524657`（`"WFRT"`）、大小 `0x1720`；DFOTA `quec_fota_write_ASR_update_flag` 在 `0xB60000` 以 `0x3000` 擦写（`"ASROTA-F"`/`"WFRT"`/CRC32）。属于**绝对不可擦**。 | [核] |
-| 7 | **唯一推荐持久化方式**：**FS_U 上的 littlefs 文件**（规则配置/断网缓存）。可复用 `quectel_nv_fat_*`（`quectel_nv_fat_file_is_exist` `0x06A62078` / `write_file` `0x06A6208A` / `read_file` `0x06A622E2`）：文件格式 `[16B 头][data]`，头 = `{1, ?, crc32(data), len|0x55000000}`（高字节 0x55='U'），读时校验 CRC32/lengthflag；底层即 `ql_fopen/ql_fread/ql_fwrite`，落在 FS_U。或自实现「16 B 头 + CRC32」走 `ql_fopen` + 临时文件 + `ql_rename` 原子替换。 | [核] |
-| 8 | FS_U/FS_B 在 FBF 中 `enable=0` → 正常刷机/升级不清空用户数据；`*.nvm`（如 `PMIC_RTC_SETTING.nvm`、`net_status_cfg.nvm`）也存 FS_U。**任何情况下都不要对 `0x670000..0x790000` 裸擦写**（FS_U 未被 OSLO 保护，误擦直接毁文件系统）。 | [核] |
+| 6 | TRFU 描述项位于 `0xB60000`，大小 `0x1720`。另有 [FOTA 参数区](fota_abi.md)位于 `0xF50000`，#105 可擦写 `0x3000` B。两处均禁用作业务存储。 | [核] 地址 / [推] 限制 |
+| 7 | `ql_fopen` 和 `quectel_nv_fat_*` 经 FDI。业务配置使用 [HAL 双槽](../hal/hal_api.md)，不要从文件名推断物理分区。 | [核] 调用链 / [未] 卷映射 |
+| 8 | FBF 的 FS_U/FS_B 条目为 `enable=0`。这个字段无法保证升级、恢复或特定工具的擦写范围，禁止裸擦任一卷。 | [核] 字段 / [未] 跨升级保留 |
 
 ---
 
@@ -375,17 +375,15 @@
 ```c
 /* p4: 0x06AB6638 / 0x06AB663E / 0x06AB6644 / 0x06AB664A
    p3: 0x067E7606 / 0x067E7670 / 0x067E76FA / 0x067E79BC */
-int ql_norflash_do_read (u32 addr, void *buf, u32 len, u32 flag);
-int ql_norflash_do_write(u32 addr, const void *buf, u32 len, u32 flag);
-int ql_norflash_do_erase(u32 addr, void *unused, u32 len, u32 flag);
-int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
+int ql_norflash_do_read (u32 addr, void *buf, u32 len);
+int ql_norflash_do_write(u32 addr, const void *buf, u32 len);
+int ql_norflash_do_erase(u32 addr, u32 len);
+int ql_norflash_do_erase_4k(u32 addr, u32 len);
 ```
 
-* **addr = 绝对 flash 偏移**（如 DFOTA 用 `0xB60000`）；**0 = 成功**，非 0 = 失败；`write/erase` 被拒时打印
-  `"not allow erase"` 并返回 **0（=失败）**（不要按 POSIX 习惯读）。每次调用阻塞在全局 OSA 信号量
-  `[0x6B2184C]`（`wait(-1)`/release，非递归）；无 RAM cache（[推]）。擦除粒度：erase=0x10000、erase_4k=0x1000。
-* **唯一权限闸门 `sub_67E757E`**：只保护 **TIMH `0x0..0x1FFFF`、FS_B `0x720000..0x78FFFF`、`0xF50000..0xF5FFFF`**；
-  其余全部允许擦（包括 FS_U/OSLO/APP/0x8F0000.. 空隙）。Rust 必须自建禁区表。
+* [核] 上表按 AAPCS32 的有效输入记录。p4 的 #335、#336 将 `r3` 清零，#337、#338 将 `r2` 清零，然后跳到 p3。地址为绝对 Flash 偏移。下层有全局 OSA 信号量等待。#338 经 `0x067E02B0` 按 4 KiB 向上取整。[未] 不假定 #337 固定使用 64 KiB 擦除。
+* [核] #336、#337 调用 `0x067E757E` 检查 `addr` 和 `addr + len`。按 `0x067CD6BC` 初始化的分区表 `P = 0x06C95A40`，依次取 `P+0/+0xF4/+8/+0x10/+0x34`，对应闭区间 TIMH `0x000000…0x01FFFF`、LOGO `0x050000…0x05FFFF`、OSLO `0x060000…0x66FFFF`、GRBI `0x7D0000…0x8DFFFF`、RFBN `0x8E0000…0x8EFFFF`。拒绝路径也可返回 0，单看返回值不能确认写入。
+* [未] 未核实 #338 有相同检查，不能将端点检查视为完整区间保护或硬件写保护。HAL 不开放裸擦写。
 * 擦除记录区 `0xF00000`（64 KB，`Quec_FlashEraseRecord_step1` @`0x06A66FB0`，魔数 `0x54F7D60E`）记录对
   5 个窗口的擦除（记账回读校验窗口：`[0xAA0000,0xACFFFF]`、`[0xAD0000,0xE6FFFF]`、`[0xF80000,0xFBFFFF]`、
   `[0xA90000,0xA9FFFF]`、`[0xF60000,0xF70000]`）；**这些是记账校验窗口，不是保护闸门**。
@@ -397,7 +395,7 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
 | Flash | `0x00670000..0x00720000` | `0x00720000..0x00790000` |
 | 大小 | 720,896 = `0xB0000` | 458,752 = `0x70000` |
 | superblock | `block_size=0x1000`、`block_count=176`、magic `"littlefs"` @+0x28 | `block_size=0x1000`、`block_count=112`、magic `"littlefs"` |
-| 裸擦保护 | **无**（`sub_67E757E` 不保护）→ 误擦即毁 | 有（OSLO 拒绝） |
+| [核] §7.1 所列端点检查 | 不含 FS_U | 不含 FS_B |
 
 * 访问 API（`ql_fopen` 家族 8 个）：p4 导出全是 4 B `b.w` thunk，真身在 p3 `\softutil\softutil\src\FatwkSysWrapper.c`
   （`FDI_*`）→ `sub_67Exxxx`（FDI 层：FAT 风格 dirent/attrib/sector/cluster 元数据）：
@@ -443,8 +441,7 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
   与 FS_U/FS_B 无关。
 * `quectel_nv_fat_*` = NVM 文件 API（`file_is_exist` `0x06A62078`、`write_file` `0x06A6208A`、`read_file` `0x06A622E2`、
   `delete_file` `0x06A628CE`）：
-  底层 `ql_fopen/...`，落 FS_U；格式 `[16 B 头][data]`，头 `{1, ?, crc32(data), len|0x55000000}`（高字节 0x55='U'），
-  读校验 CRC32/lengthflag；写时先读回比对相同则跳过。`*.nvm`（`PMIC_RTC_SETTING.nvm`、`net_status_cfg.nvm` 等）都在 FS_U。
+  [核] 文件经 FDI 访问，格式 `[16 B 头][data]`，头 `{1, ?, crc32(data), len|0x55000000}`。读取校验 CRC32 和长度，写前比对相同则跳过。[未] 文件对应的物理卷及升级前后的保留策略。
 
 ### 7.3 分区表与 0x8F0000..0xE70000 占用
 
@@ -483,34 +480,28 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
 
 * 其余 18 行：16 行为 RAM 侧地址（`0xC0330000..0xC0AA0000`）+ `0x008E0000`（RFBN）+ 终止行。字段 `+0x08/+0x0C`
   语义未证实（[未]）；该表是否字面意义 NVM 表为 [推]（地址与 BLF TRFU 完全一致，紧邻 DFOTA 代码）。
-* **TRFU**：BLF `[Reserved_Data]` + FBF TIM OPTION 表（`0x011C 'UFRT'`/`0x0124 Enabled=1`/`0x0128 Flash=0x00B60000`/
-  `0x012C Magic=0x54524657`）三方一致；DFOTA 在 `0xB60000` 以 `0x3000` 擦写（`"ASROTA-F"`+`"WFRT"`+CRC32）。
-* 9 项均占 1 个 4 KiB 页（描述表性质）；**是否逐页已写非空取决于实机，但布局已登记，不能当空白区**。
+* [核] BLF 的 `[Reserved_Data]`、FBF TIM OPTION 的 `UFRT`（启用、地址 `0x00B60000`、标志 `0x54524657`）与 p4 的 TRFU 描述项一致。9 项长度不一，多项超过一页。[未] 不能仅凭描述表判断实际写入内容。
+* [核] `0x067CD6EE` 的存储带基址回写。按原始 `P` 计算，#105 在 `0x06A90BF2` 读取 `P+0x10C`，两份既有快照均为 `0xF50000`，与 updater 读取 `ASROTA-F` 的偏移一致。后两页含 `WFRT` 及页末 XOR32。详见 [FOTA 核查](fota_abi.md)。
 
-### 7.4 绝对不可擦禁区与唯一安全用法
+### 7.4 禁止裸擦写的区域
+
+[推] 下列范围按左闭右开列举。表外空隙也未获分配授权。
 
 | 区间 | 理由 |
 |---|---|
-| `0x000000..0x018698` | TIMH（TIM/OBM 启动记录，含 OPTION/TRFU/HTFX）+ OSLO 硬保护（`0x0..0x1FFFF`） |
+| `0x000000..0x020000` | TIMH 及其保留空间，含 OPTION/TRFU/HTFX |
 | `0x030000..0x060000` | RBLI/RBLR/LOGO |
-| `0x060000..0x670000` | **OSLO**（全部 `ql_*`）；OSLO 自身不保护，必须自己守 |
-| `0x670000..0x720000` | **FS_U（littlefs）**；**无保护，裸擦即毁** |
-| `0x720000..0x790000` | **FS_B（littlefs）** + OSLO 硬保护 |
-| `0x790000..0x7D0000` | WIFI + CALW |
-| `0x7D0000..0x8F0000` | GRBI + RFBN |
-| **`0x8F0000..0xE6FFFF`** | OSLO 分区（4 子段）+ 9 项保留数据页/TRFU；**全部不要碰** |
-| `0xE70000..0xF00000` | **APP**（本仓库；OSLO 不保护） |
-| `0xF00000..0xF0FFFF` | 擦除记录区 |
+| `0x060000..0x670000` | OSLO |
+| `0x670000..0x720000`、`0x720000..0x790000` | FS_U、FS_B 文件系统 |
+| `0x790000..0x7D0000` | WIFI、CALW |
+| `0x7D0000..0x8F0000` | GRBI、RFBN |
+| `0x8F0000..0xE70000` | OSLO 分区及 9 项保留数据，含 TRFU |
+| `0xE70000..0xF00000` | APP |
+| `0xF00000..0xF10000` | 擦除记录区 |
 | `0xF10000..0xF40000` | UPTE |
-| `0xF50000..0xF5FFFF` | OSLO 硬保护（独立项） |
-| `0xF60000..0xF6FFFF`、`0xF80000..0xFBFFFF` | OSLO 分区尾段/记账窗口 |
+| `0xF40000..0x1000000` | 尾部保留区，含 `[0xF50000,0xF53000)` 升级参数及其他记账窗口 |
 
-**唯一推荐**：规则配置/断网缓存全部走 **FS_U 上的 littlefs 文件**（`ql_fopen` 家族或 `quectel_nv_fat_*`）。
-示例（掉电安全，文件名用**扁平名**，`ql_fopen` 不接受 `/`）：
-`ql_fopen("eth_cfg.tmp","wb")` → `ql_fwrite(buf,1,len,fp)`（检查返回 == len）→ `ql_fclose(fp)`（close 才 flush）→
-`ql_remove("eth_cfg.bin")` → `ql_rename("eth_cfg.tmp", "eth_cfg.bin")`；上电 `ql_stat` 存在性/大小校验（`st[1]`=size）；
-可加 CRC32（复用 `quectel_nv_fat_*` 的 16 B 头格式）。**禁止** `ql_norflash_do_erase/write` 指向
-`0x670000..0x790000` 或 `0x8F0000..0xE70000` 或任何上表区间。
+[推] 业务配置优先走 `NvStoreV2` 的 A/B 文件与回读校验。先删除目标再重命名临时文件会留下目标缺失窗口。[未] 任一文件方案的实际断电恢复与跨升级保留均须单独验证。
 
 ---
 
@@ -543,7 +534,7 @@ int ql_norflash_do_erase_4k(u32 addr, void *unused, u32 len, u32 flag);
 2. [未] `set_defult_network_card` 在 profile 绑定失败时的行为、`node_list` 各字段语义及有线网与 4G/RNDIS 共存时的路由恢复。
 3. [未] 允许自动休眠后至真正进入 D2 的时延、PHY 转发对 D2 驻留和蜂窝 DRX 的实际影响。
 4. [未] 不同主机挂起策略下 USB remote wakeup、RNDIS 首包与复枚举行为。
-5. [未] 9 个保留数据页的实际内容、FS 文件 `name_max`、`Quec_FlashEraseRecord` 的 `X` 与块号换算关系、描述表 `+0x08/+0x0C` 字段语义。
+5. [未] 9 个保留项的实际内容、FS 文件 `name_max`、`Quec_FlashEraseRecord` 的 `X` 与块号换算关系、描述表 `+0x08/+0x0C` 字段语义。
 6. [未] `ql_fopen` 的 FDI 层与 FS_U littlefs 卷的对应关系及 `*.nvm` 实际归属，见 §7.2。
 
 ---

@@ -26,8 +26,8 @@ FBF 结构：13 条描述符表 @ `0x1a814`（stride `0x34`）；数据区基址
 | RBLR | 0x8c3 | `0x040000` | 0x10000 | RAW | — | 引导 |
 | LOGO | 0x8ba | `0x050000` | 0x8920 | RAW | flash `0x50000` → RAM `0x06E401A0`（entry `0x06E402A4`） | 第二阶段 loader（含 LZMA 解压器 `0x06E453CC`） |
 | **OSLO** | **0x2e6** | **`0x060000`** | 0x5d4000 | LZMA | RAM `0x06000000..` | `FALCON_CP_MIFI_TX_lzma.bin`，解压后 6 段（§3.1） |
-| FS_U | 0xa4 | `0x670000` | 0xb0000 | RAW | — | 用户文件系统（**littlefs v2**，`block_size=0x1000`/`block_count=176`；裸擦未受 OSLO 保护，只走 `ql_fopen`） |
-| FS_B | 0x34 | `0x720000` | 0x70000 | RAW | — | 备份文件系统（littlefs v2，`block_count=112`；OSLO 硬保护） |
+| FS_U | 0xa4 | `0x670000` | 0xb0000 | RAW | — | 用户文件系统（**littlefs v2**，`block_size=0x1000`/`block_count=176`） |
+| FS_B | 0x34 | `0x720000` | 0x70000 | RAW | — | 备份文件系统（littlefs v2，`block_count=112`） |
 | WIFI | 0x11 | `0x790000` | 0x22af0 | RAW | — | Wi-Fi 固件 |
 | CALW | 0x1 | `0x7c0000` | 0xffec | RAW | — | 校准 |
 | GRBI | 0x1dd | `0x7d0000` | 0x108018 | LZMA | — | 基带 |
@@ -43,10 +43,11 @@ type `0x73`(LZMA)、blk `0x17c`、flash `0xe70000`）；`size @0x1a930`、`check
 `0x8F0000..0xE70000` **不是空闲区**：OSLO 分区结构体（`0x06C95A40`）登记了 4 个子段
 （`0x8F0000..0xA8FFFF`、`0xA90000..0xA9FFFF`、`0xAA0000..0xACFFFF`、`0xAD0000..0xE6FFFF`），
 且 p4 描述表（`0x06AFA002`，27 行）有 9 项保留数据页落在其中（含 **TRFU @`0xB60000`/`0x1720`**、
-`0x8F0000`、`0x920000`、`0x930000`、`0x940000`、`0x950000`、`0xAC0000`、`0xAD0000`、`0xB70000`）；
-`0xF00000..0xF0FFFF` 是 64 KB 擦除记录区。**这些区域与 FS_U/FS_B 一律不要裸擦**——
-`ql_norflash_do_*` 的权限闸门只保护 TIMH/FS_B/`0xF50000`，其余需 Rust 自建禁区表；
-分区/接口/安全区细节见 [`docs/abi/eth_pm_abi.md`](eth_pm_abi.md) §7。
+`0x8F0000`、`0x920000`、`0x930000`、`0x940000`、`0x950000`、`0xAC0000`、`0xAD0000`、`0xB70000`）。
+
+[核] `0xF00000..0xF0FFFF` 是 64 KiB 擦除记录区。另有 [FOTA 参数区](fota_abi.md) `[0xF50000,0xF53000)`，与 TRFU 分开。#336、#337 的端点检查涉及 TIMH、LOGO、OSLO、GRBI、RFBN，未覆盖 FS_U 和 FS_B。见[分区与文件接口](eth_pm_abi.md) §7。
+
+[推] 禁止以裸擦写探测空闲空间。[未] OSLO 文件名到物理卷的映射、升级后用户配置及崩溃槽能否保留。
 
 ## 3. RAM 布局
 
