@@ -4,8 +4,14 @@
 
 ## [Unreleased]
 
+## [0.1.0]
+
+EC200A-CNHA（ASR1803S，ARMv7-R）的首个公开源码版本，适配 BETA0905，沿用原厂 OSLO 的 ThreadX 和蜂窝栈。非官方独立项目，与 Quectel 和 ASR 无关联。
+
 ### 新增
 
+- [核] `no_std`、零 `alloc` 的运行时与 HAL，提供 `#[ec200a_rt::entry]`、Embassy 执行器、`spawn_task!`、类型化引脚、同步和异步外设与网络接口。五个内置示例中仅 `embassy_demo` 演示应用层分配器。
+- [核] [主机 CLI](docs/tooling/dev_debug_toolchain.md) 支持独立建项、ARM 构建、镜像与 ZIP 校验、离线预检、串口监控和 GDB 回放。原厂全包下载仅支持 Windows。
 - [核] [`cargo ec200a doctor`](docs/tooling/dev_debug_toolchain.md#diagnostics) 离线检查工具链和本地构建材料。`cargo ec200a size` 查看 ELF 静态内存、APP 余量及单函数栈帧下界。两者均支持 `--json`。
 - [核] `size --call-graph` 列出线程入口和最深静态调用链。`--entry` 可指定符号或地址。区分普通调用与尾跳，标出间接调用、OSLO、递归环及未解析目标。结果不含底座内部与中断用栈。[未] 实际高水位待测。
 - [核] 新增 `Modem::cell_info_into` 和 `netmgr::netstat_into`，小栈任务可复用大快照，保留按值返回的接口。
@@ -22,21 +28,14 @@
 
 - [核] `net_demo` 和 `periph_demo` 复用输出缓冲，分离大对象与格式化。相比 `4d002f8`，最大单帧分别由 3,576 降至 976 B、由 1,992 降至 888 B。五应用、三套模板与工业探针均通过离线镜像检查，见[九个目标的静态分析](docs/tooling/dev_debug_toolchain.md#diagnostics)和[镜像摘要](docs/hal/hal_api.md#如何验证)。
 
-### 迁移
+### 早期开发版迁移
 
 - [核] HAL 和运行时默认提供同步接口，异步工程为两者启用 `embassy` 即可。删除旧清单中的其他 SDK feature，包括 `periph`、`net`、`tls`、`eth`、`cellular-control`、`power-control`、`crash` 和 `panic-record`。需要保留 Rust Panic 摘要时，在入口显式调用 `ec200a_rt::enable_panic_record()`。写入 NV 仍需应用主动转存。控制操作由应用显式授权，见[迁移指南](docs/hal/hal_api.md#选择功能和-trait)。
 - [核] UART2 硬件流控改用 `new_with_rts_cts` 或 `new_async_with_rts_cts`，独占 TX、RX、RTS 和 CTS。无流控用 `new_blocking` 或 `new_async`。`PcmPins::reserve` 可预留与 SPI1 共用的四个引脚。
 
-## [0.1.0]
-
-EC200A-CNHA（ASR1803S，ARMv7-R）的首个公开源码版本，适配 BETA0905，沿用原厂 OSLO 的 ThreadX 和蜂窝栈。非官方独立项目，与 Quectel 和 ASR 无关联。
-
-### 新增
-
-- [核] `no_std`、零 `alloc` 的运行时与 HAL，提供 `#[ec200a_rt::entry]`、Embassy 执行器、`spawn_task!`、类型化引脚、同步和异步外设与网络接口。五个内置示例中仅 `embassy_demo` 演示应用层分配器。
-- [核] [主机 CLI](docs/tooling/dev_debug_toolchain.md) 支持独立建项、ARM 构建、镜像与 ZIP 校验、离线预检、串口监控和 GDB 回放。原厂全包下载仅支持 Windows。
-
 ### 开发板验证
+
+以下实测来自首发前的开发板和独立工程。入口迁移后的镜像已完成离线回归，仍待上板复测。
 
 - [核] [EVB 环回](docs/hal/pinout_periph.md#55-汇总接线表)覆盖 GPIO / EXTI、PWM0、SPI0 和 UART1。另测 ADC、RTC、看门狗停喂复位及睡眠投票。
 - [核] 已实测 4G 拨号、TCP、[UDP 超长包清理和下一包接收](docs/net/net_abi.md#qiact-cid1)，以及带证书和主机名校验的 TLS 1.2 客户端。
@@ -49,4 +48,4 @@ EC200A-CNHA（ASR1803S，ARMv7-R）的首个公开源码版本，适配 BETA0905
 
 ### 许可与原厂材料
 
-原创代码和文档采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE)，第三方材料按各自条款使用。仓库不分发原厂固件或下载工具。通过 `cargo ec200a init` 或[移远产品页](https://www.quectel.com.cn/product/ec200a-series)取得原件，参阅[版本及校验值](vendor/README.md)。原厂 Beta 包限功能验证，禁止用于批量生产。烧录可能丢失数据或损坏设备，请自行确认授权与风险。
+原创代码和文档采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE)，第三方材料按各自条款使用。仓库不分发原厂固件或下载工具。通过 `ec200a-cli init`、仓内 `cargo ec200a init` 或[移远产品页](https://www.quectel.com.cn/product/ec200a-series)取得原件，参阅[版本及校验值](vendor/README.md)。原厂 Beta 包限功能验证，禁止用于批量生产。烧录可能丢失数据或损坏设备，请自行确认授权与风险。

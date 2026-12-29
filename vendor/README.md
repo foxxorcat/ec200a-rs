@@ -4,7 +4,7 @@
 
 ## 固件包
 
-从 SDK 根目录运行 `cargo ec200a init`。它调用[本地准备工具](../tools/build/vendor_inputs.py)核对大小及 SHA-256，按需下载，准备好后丢弃临时下载文件。可改用[离线缓存](../docs/tooling/quickstart.md#离线准备)。已有目标文件若不匹配，工具会停止并保留现场。不要将原始下载文件直接放到本目录。
+安装版运行 `ec200a-cli init`，参考包位于 [`EC200A_HOME`](../docs/tooling/dev_debug_toolchain.md#sdk-mode) 下的 `vendor/`。源码版在 SDK 根目录运行 `cargo ec200a init`，使用本目录。两者都调用[本地准备工具](../tools/build/vendor_inputs.py)核对大小及 SHA-256，按需下载，准备好后丢弃临时下载文件。可改用[离线缓存](../docs/tooling/quickstart.md#离线准备)。已有目标文件若不匹配，工具会停止并保留现场。不要将原始下载文件直接放到本目录。
 
 | 输入 | 字节数 | 用途 |
 |---|---:|---|

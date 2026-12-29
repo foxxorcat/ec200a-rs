@@ -5,6 +5,8 @@
 ec200a-rs 是面向 **EC200A-CNHA（ASR1803S，ARMv7-R）** 的 `no_std` Rust 开发套件，适配 **BETA0905** 底座。它提供硬件抽象层（HAL）、运行时和主机命令行工具 `ec200a-cli`。你可以从 `#[ec200a_rt::entry]` 标记的 `main` 开始编写 4G 应用，沿用原厂 OSLO 的 ThreadX 和蜂窝协议栈。
 
 > 本项目为非官方独立开源项目，与移远通信（Quectel）和 ASR 无关联，不分发原厂固件或下载工具。刷机可能导致数据丢失或设备变砖，接线错误可能损坏硬件。请自行确认授权并承担风险。
+>
+> **0.x 阶段的 API 尚未稳定。** 在 `1.0` 之前，随着新板实测推进，公开 API、Trait 签名和 CLI 参数都可能发生破坏性变更。建议生产工程锁定已验证的提交或版本标签。
 
 [快速开始](#快速开始) · [代码预览](#代码预览) · [内置示例](#内置示例) · [文档索引](#文档索引) · [更新日志](CHANGELOG.md)
 
@@ -25,33 +27,44 @@ ec200a-rs 是面向 **EC200A-CNHA（ASR1803S，ARMv7-R）** 的 `no_std` Rust �
 
 ## 快速开始
 
-Windows x64、Linux 和 macOS 均有主机 CLI。用 rustup 安装稳定版 Rust，准备主机链接器和 64 位 Python 3。确保 `cargo` 和 `python`（Linux、macOS 用 `python3`）在 PATH 中。以下命令都在 **SDK 仓库根目录**运行。前两步无需连接模组。
+Windows x64、Linux 和 macOS 均可开发。准备好 rustup 安装的稳定版 Rust、主机链接器和 64 位 Python 3。确保 `cargo` 和 `python`（Linux、macOS 用 `python3`）在 PATH 中。前两步无需连接模组。
 
 ### 1. 新建独立项目
 
-选择一个尚不存在的目录。`init` 会按需联网准备工具链和[原厂材料](vendor/README.md)，然后生成项目、编译并预检。Linux 和 macOS 自动跳过 Windows 下载引擎。离线环境见[缓存准备](docs/tooling/quickstart.md#离线准备)。
+**推荐直接安装 CLI。** 在 SDK 仓库外运行以下命令，选择尚不存在的项目目录。安装版内置模板和打包脚本，工程默认通过 Git 获取 HAL 与运行时。
 
 ```text
+cargo install --git https://github.com/foxxorcat/ec200a-rs.git --locked ec200a-cli
+ec200a-cli init ./my-board --name my-board
+cd my-board
+```
+
+**如需同时开发 SDK**，改用仓内命令，留在仓库根目录。工程默认通过本地 `path` 引用 HAL 和运行时。
+
+```text
+git clone https://github.com/foxxorcat/ec200a-rs.git
+cd ec200a-rs
 cargo ec200a init ../my-board --name my-board
 ```
 
-看到 `BUILD PASS` 和 `DRY RUN PASS` 即可打开 `../my-board/src/main.rs`，试着修改启动消息 `EC200A ready`。项目通过本地路径依赖 SDK，请保留仓库目录。
+`init` 按需联网准备工具链和[原厂材料](vendor/README.md)，生成工程、编译并预检。Linux 和 macOS 自动跳过 Windows 下载引擎。看到 `BUILD PASS` 和 `DRY RUN PASS` 后，试着修改应用 `src/main.rs` 中的 `EC200A ready`。断网前请先[准备缓存](docs/tooling/quickstart.md#离线准备)。
 
-`init` 和 `new` 都支持 [`--template`](docs/tooling/quickstart.md#templates)。默认 `sync` 是下方的同步示例。选 `embassy` 可直接使用异步串口与 ThreadX 工作线程，选 `bringup-eth` 可检查新板的 YT8512H 并准备 D2 测流。后两种模板目前只完成了离线验证。
+`init` 和 `new` 都支持 [`--template`](docs/tooling/quickstart.md#templates)。默认 `sync` 对应下方示例。`embassy` 提供异步串口与 ThreadX 工作线程，`bringup-eth` 可检查 YT8512H 并准备 D2 测流。后两种模板目前只完成了离线验证。
 
-HAL 和运行时默认提供同步接口，异步项目只需给两者启用 `embassy`。迁移已有项目时请先看[配置变化](docs/hal/hal_api.md#选择功能和-trait)。
+生产工程请提交应用的 `Cargo.lock`。可用 `--sdk-rev` 锁定提交，或在标签发布后使用 `--sdk-tag v0.1.0`。已有工程可将两条 `path` 替换为 `git = "https://github.com/foxxorcat/ec200a-rs.git", tag = "v0.1.0"`，见[锁定 SDK 版本](docs/tooling/quickstart.md#pin-sdk)。
 
 ### 2. 修改后重新编译并预检
 
+安装版在应用目录直接运行。`build` 生成镜像和[检查报告](docs/tooling/quickstart.md#3-修改后重建)，输出到 `dist/my-board/`。**`--dry-run` 在访问设备前结束。**
+
 ```text
-cargo --offline ec200a doctor
-cargo --offline ec200a flash --project ../my-board --build --dry-run
-cargo --offline ec200a size --project ../my-board --top 5
+ec200a-cli doctor
+ec200a-cli build
+ec200a-cli flash --dry-run
+ec200a-cli size --call-graph --top 5
 ```
 
-`--build` 重新编译，**`--dry-run` 让流程在访问设备前结束**。镜像和[检查报告](docs/tooling/quickstart.md#3-修改后重建)位于 `../my-board/dist/my-board/`。
-
-[`doctor` 和 `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) 分别检查本地依赖和构建产物。`size` 给出静态 RAM 余量和单函数栈帧。加 `--call-graph` 可查看直接调用链的静态下界，实际任务栈峰值仍需测量。
+仓内开发时在 SDK 根目录运行 `cargo --offline ec200a flash --project ../my-board --build --dry-run`。[`doctor` 和 `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) 分别检查本地依赖和镜像内存。直接调用链给出静态栈深下界，实际峰值仍需测量。
 
 ### 3. 烧录并进入串口监控
 
@@ -60,12 +73,12 @@ cargo --offline ec200a size --project ../my-board --top 5
 下例要求 Windows 10 1809 或更新版本，且板上当前应用能通过 USB REPL 响应 `BOOT`。**`--offline` 只限制 Cargo 联网，不能阻止烧录。**
 
 ```text
-cargo --offline ec200a flash --project ../my-board --ping --monitor
+ec200a-cli flash --ping --monitor
 ```
 
-CLI 烧录已预检的包，等待 USB 重新枚举，然后用 `PING` 探测应用，最长等待 30 秒。看到 `PING PASS` 后即可在监控终端输入 `PING` 并回车，模板会回复 `PONG`。按 `Ctrl+C` 退出。探测超时请保留日志并排查启动状态，避免重复烧录。
+上例使用安装版。仓内对应命令为 `cargo --offline ec200a flash --project ../my-board --ping --monitor`。CLI 烧录已预检的包，等待 USB 重新枚举，然后用 `PING` 探测应用，最长等待 30 秒。看到 `PING PASS` 后即可在监控终端输入 `PING` 并回车，模板会回复 `PONG`。按 `Ctrl+C` 退出。探测超时请保留日志并排查启动状态，避免重复烧录。
 
-以后只需查看串口时，运行 `cargo --offline ec200a monitor --timestamps --reconnect`。
+以后只需查看串口时，运行 `ec200a-cli monitor --timestamps --reconnect`。
 
 ## 代码预览
 
@@ -98,7 +111,7 @@ fn main() -> ! {
 
 ## 内置示例
 
-在已初始化的 SDK 中运行 `cargo --offline ec200a build --app bringup`，将 `bringup` 换成下表的示例名即可切换构建目标。
+`--app` 需要源码仓库。在已初始化的 SDK 根目录运行 `cargo --offline ec200a build --app bringup`，将 `bringup` 换成下表的示例名即可切换构建目标。
 
 | 示例 | 演示内容 |
 |---|---|

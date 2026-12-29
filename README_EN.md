@@ -5,6 +5,8 @@
 ec200a-rs is a `no_std` Rust SDK for the **EC200A-CNHA** module (ASR1803S, ARMv7-R) running the **BETA0905** firmware. It includes a hardware abstraction layer (HAL), a runtime and the `ec200a-cli` host tool. Start your 4G application with `#[ec200a_rt::entry]` and use the ThreadX kernel and cellular stack already running in the module's OSLO firmware.
 
 > This independent, unofficial project has no affiliation with Quectel or ASR. It does not distribute vendor firmware or flashing tools. Flashing can erase data or brick the module, and wiring errors can damage hardware. Check that you have permission to use the vendor materials and proceed at your own risk.
+>
+> **The API is still evolving in 0.x.** Before `1.0`, testing on new boards may lead to breaking changes in public APIs, trait signatures and CLI arguments. For production projects, pin the SDK to a commit or release tag you have tested.
 
 [Quick start](#quick-start) · [Code preview](#code-preview) · [Examples](#examples) · [Documentation](#documentation) · [Changelog](CHANGELOG.md)
 
@@ -25,33 +27,44 @@ ec200a-rs is a `no_std` Rust SDK for the **EC200A-CNHA** module (ASR1803S, ARMv7
 
 ## Quick start
 
-The host CLI targets Windows x64, Linux and macOS. Install stable Rust with rustup, a host linker and 64-bit Python 3. Make sure `cargo` and `python` (`python3` on Linux and macOS) are on `PATH`. Run all commands from the **SDK repository root**. You can complete the first two steps without a module.
+On Windows x64, Linux or macOS, install stable Rust with rustup, a host linker and 64-bit Python 3. Put `cargo` and `python` (`python3` on Linux and macOS) on `PATH`. The first two steps require no hardware.
 
 ### 1. Create a standalone project
 
-Choose a directory that does not exist yet. `init` downloads missing tools and [vendor files](vendor/README.md) as needed, generates the project, builds it and runs the preflight checks. On Linux and macOS it skips the Windows flashing engine. For an offline setup, [prepare the cache first](docs/tooling/quickstart.md#离线准备).
+**We recommend installing the CLI directly.** Start outside any SDK checkout and choose a new project directory. The binary includes the templates and packaging scripts. Cargo fetches the HAL and runtime from Git by default.
 
 ```text
+cargo install --git https://github.com/foxxorcat/ec200a-rs.git --locked ec200a-cli
+ec200a-cli init ./my-board --name my-board
+cd my-board
+```
+
+**To work on the SDK itself**, use the following commands instead and stay in the repository root. The application uses local `path` dependencies so you can edit the HAL and runtime alongside it.
+
+```text
+git clone https://github.com/foxxorcat/ec200a-rs.git
+cd ec200a-rs
 cargo ec200a init ../my-board --name my-board
 ```
 
-Once you see `BUILD PASS` and `DRY RUN PASS`, open `../my-board/src/main.rs` and try changing the `EC200A ready` startup message. Keep the SDK directory in place because the generated project uses local path dependencies.
+`init` downloads missing tools and [vendor files](vendor/README.md), generates the project, builds it and runs the preflight checks. Linux and macOS skip the Windows flashing engine. Once you see `BUILD PASS` and `DRY RUN PASS`, try changing `EC200A ready` in the application's `src/main.rs`. [Prepare the cache](docs/tooling/quickstart.md#离线准备) before going offline.
 
-Both `init` and `new` accept [`--template`](docs/tooling/quickstart.md#templates). The default, `sync`, matches the preview below. Choose `embassy` for an async console with a ThreadX worker or `bringup-eth` for YT8512H diagnostics and a D2 current measurement window. The two new templates have only been tested offline.
+Both `init` and `new` accept [`--template`](docs/tooling/quickstart.md#templates). The default, `sync`, matches the preview below. Choose `embassy` for an async console with a ThreadX worker or `bringup-eth` for YT8512H diagnostics and a D2 current measurement window. These two templates have only been tested offline.
 
-The HAL and runtime provide blocking APIs by default. For async projects, enable `embassy` on both crates. See the [migration notes](CHANGELOG.md) before updating an existing project.
+Commit the application's `Cargo.lock`. Pin production builds with `--sdk-rev` or, once the tag is published, `--sdk-tag v0.1.0`. In existing projects, you can replace both SDK `path` entries with `git = "https://github.com/foxxorcat/ec200a-rs.git", tag = "v0.1.0"`. See [Pinning the SDK](docs/tooling/quickstart.md#pin-sdk).
 
 ### 2. Rebuild and check your changes
 
+Run the installed CLI in the application directory. Find the image and [check reports](docs/tooling/quickstart.md#3-修改后重建) under `dist/my-board/`. **`--dry-run` stops before any device access.**
+
 ```text
-cargo --offline ec200a doctor
-cargo --offline ec200a flash --project ../my-board --build --dry-run
-cargo --offline ec200a size --project ../my-board --top 5
+ec200a-cli doctor
+ec200a-cli build
+ec200a-cli flash --dry-run
+ec200a-cli size --call-graph --top 5
 ```
 
-`--build` recompiles the project. **`--dry-run` stops before any device access.** Find the image and [check reports](docs/tooling/quickstart.md#3-修改后重建) under `../my-board/dist/my-board/`.
-
-[`doctor` and `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) check local prerequisites and report the remaining APP RAM and largest static stack frames. Add `--call-graph` to trace direct calls and estimate stack use along each path. The estimates are lower bounds. Measure peak usage on the board.
+From the SDK root, use `cargo --offline ec200a flash --project ../my-board --build --dry-run`. [`doctor` and `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) check local prerequisites and report memory use. Direct call chains give a lower bound on stack usage. Measure peak usage on the board.
 
 ### 3. Flash and open the serial monitor
 
@@ -60,12 +73,12 @@ cargo --offline ec200a size --project ../my-board --top 5
 This step requires Windows 10 version 1809 or later and an application on the board that already accepts `BOOT` over the USB REPL. **`--offline` restricts Cargo's network access. It does not prevent flashing.**
 
 ```text
-cargo --offline ec200a flash --project ../my-board --ping --monitor
+ec200a-cli flash --ping --monitor
 ```
 
-The CLI flashes the checked package, waits for USB re-enumeration and probes the application with `PING` for up to 30 seconds. After `PING PASS`, type `PING` in the monitor and press Enter. The template replies `PONG`. Press `Ctrl+C` to exit. If the probe times out, save the logs and investigate startup before attempting another flash.
+From the SDK root, use `cargo --offline ec200a flash --project ../my-board --ping --monitor`. The CLI flashes the checked package, waits for USB re-enumeration and probes the application with `PING` for up to 30 seconds. After `PING PASS`, type `PING` in the monitor and press Enter. The template replies `PONG`. Press `Ctrl+C` to exit. If the probe times out, save the logs and investigate startup before attempting another flash.
 
-To monitor an existing application, run `cargo --offline ec200a monitor --timestamps --reconnect`.
+To monitor an existing application, run `ec200a-cli monitor --timestamps --reconnect`.
 
 ## Code preview
 
@@ -98,7 +111,7 @@ For concurrency, use `spawn_task!` to start a ThreadX thread or `#[embassy_execu
 
 ## Examples
 
-After initialization, run `cargo --offline ec200a build --app bringup`. Replace `bringup` with any example name below.
+`--app` requires an SDK checkout. From the initialized repository root, run `cargo --offline ec200a build --app bringup`. Replace `bringup` with any example name below.
 
 | Example | What it does |
 |---|---|

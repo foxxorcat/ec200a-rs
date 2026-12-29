@@ -1,6 +1,6 @@
 # 主机工具
 
-日常操作统一从 SDK 根目录运行 `cargo ec200a`。首次使用见[独立项目指南](../docs/tooling/quickstart.md)。已准备好[离线缓存](../docs/tooling/quickstart.md#离线准备)和本地输入后，可直接构建并预检。以下命令都不访问模组。变更与迁移见[更新日志](../CHANGELOG.md)。
+安装版在应用目录运行 `ec200a-cli`，开发 SDK 时在仓库根目录运行 `cargo ec200a`。首次使用见[独立项目指南](../docs/tooling/quickstart.md)。已准备好[离线缓存](../docs/tooling/quickstart.md#离线准备)和本地输入后，可直接构建并预检。以下命令都不访问模组。变更与迁移见[更新日志](../CHANGELOG.md)。
 
 ```text
 cargo --offline ec200a doctor
@@ -13,16 +13,16 @@ cargo --offline ec200a flash --app bringup --dry-run
 
 | 目录 | 职责 |
 |---|---|
-| [ec200a-cli/](ec200a-cli/) | Windows、Linux 和 macOS 主机 CLI、独立项目模板和集成测试。[构建入口](ec200a-cli/src/build.rs)负责定位 SDK、调用 Cargo 和调度脚本。 |
+| [ec200a-cli/](ec200a-cli/) | Windows、Linux 和 macOS 主机 CLI、独立项目模板和集成测试。[模式选择](ec200a-cli/src/sdk.rs)定位仓库或独立数据目录。[构建入口](ec200a-cli/src/build.rs)调用 Cargo 和构建脚本。 |
 | [build/](build/) | `init` 调用 [vendor_inputs.py](build/vendor_inputs.py) 准备原厂输入。Linux、macOS 自动跳过下载引擎，Windows 可指定 `--no-flash-tools`。`build` 依次执行 [压缩](build/lzma_alone.py)、[镜像与 IRQ1 检查](build/check_image.py)、[打包](build/pack_zip.py)和[独立校验](build/verify_zip.py)，包含原包回环。 |
 | [tests/](tests/) | ARM 编译契约与反例、Rust 主机模拟、原厂输入测试和文档链接检查。 |
 | [ida/](ida/README.md) | 独立复核 ABI 和导出表，查询本地 IDA 数据库，检查 OBM 装载参数。构建和测试均不依赖 IDA。 |
 
-固件旧注释中的构建脚本现位于 `tools/build/`。原 PowerShell 转发入口已移除，独立项目使用 `cargo --offline ec200a build --project ../my-board`。
+安装版内嵌 `tools/build/` 的五份脚本和所有模板。初始化或构建时将脚本解包到 `EC200A_HOME/scripts/<hash>/`，复用前校验。独立工程默认使用 Git 依赖，进入工程目录直接执行 `ec200a-cli build`。仓内默认使用本地路径依赖，执行 `cargo --offline ec200a build --project ../my-board`。
 
 ## 离线检查
 
-[公开 CI](../.github/workflows/ci.yml) 在 Ubuntu 和 Windows 上检查 SDK 与主机 CLI。默认测试使用模拟输入。下述外部工程和私有回放测试需先备齐本地材料，在 `tools/ec200a-cli/` 运行 `cargo test --offline --locked -- --include-ignored`。
+[公开 CI](../.github/workflows/ci.yml) 在 Ubuntu 和 Windows 上检查 SDK 与主机 CLI。工作流按两份锁文件分开缓存依赖。根工作区和 CLI 都检查格式、所有目标的 Clippy 和默认测试。另跑工作区 check、同步与 Embassy 两模式 Clippy 和单路 Rustdoc、HAL 契约和模拟、工业节点解析、合成厂商输入与文档检查。CLI 默认测试含独立目录、脚本缓存、模板、双语预览和合成 ELF 调用图，无需原厂包、Capstone、GDB、私有 Dump 或 `dist/`。下述外部工程和私有回放测试需先备齐本地材料，在 `tools/ec200a-cli/` 运行 `cargo test --offline --locked -- --include-ignored`。
 
 ```text
 python -B tools/tests/test_hal.py

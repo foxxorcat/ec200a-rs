@@ -1,22 +1,44 @@
 # 5 分钟新建独立项目
 
-适用于 EC200A-CNHA 的 BETA0905 底座。在 Windows、Linux 或 macOS 上准备好 [Rust 和 Python](../../README.md#快速开始)，进入 SDK 根目录。Windows 使用 `python`，Linux 和 macOS 使用 `python3`，也可以用 `EC200A_PYTHON` 指定解释器。以下构建与预检命令不需要模组。**实际下载仅支持 Windows。**
+适用于 EC200A-CNHA 的 BETA0905 底座。在 Windows、Linux 或 macOS 上准备好 [Rust 和 Python](../../README.md#快速开始)。Windows 使用 `python`，Linux 和 macOS 使用 `python3`，也可以用 `EC200A_PYTHON` 指定已安装 Capstone 和 lzma 的解释器。以下构建与预检命令不需要模组。**实际下载仅支持 Windows。**
 
 ## 1. 新建、构建并预检
 
+选择以下一种方式，目标目录必须尚不存在。
+
+### 推荐直接安装 CLI
+
+在 SDK 仓库外执行，确认 Cargo 的二进制目录已加入 PATH。无需手动克隆或保留 SDK 工作树。
+
 ```text
-cargo ec200a init ../my-board --name my-board
+cargo install --git https://github.com/foxxorcat/ec200a-rs.git --locked ec200a-cli
+ec200a-cli init ./my-board --name my-board
+cd my-board
+ec200a-cli doctor
 ```
 
-首次会编译主机 CLI，按需联网补充工具链和 Cargo 缓存，下载并核对[厂商材料](../../vendor/README.md)。之后自动运行 `new` 与 `flash --build --dry-run`。只想配置 SDK 时运行 `cargo ec200a init`。已有正确输入会复用，大小或摘要不符立即停止，不会覆盖本地文件。若创建成功但后续检查失败，保留项目，排查后按下文重建，无需重新创建。
+安装版默认生成 Git 依赖。`doctor` 显示 `standalone` 和数据目录。可在首次使用前设置 `EC200A_HOME`，建议使用绝对路径。默认位置和脚本校验方式见[工具链说明](dev_debug_toolchain.md#sdk-mode)。
 
-Linux 和 macOS 会跳过 Windows 下载引擎。Windows 只想编译和预检时也可在 `init` 后加 `--no-flash-tools`，后续单独运行 `flash --dry-run` 也要加上同一选项。此模式仍需原厂固件 ZIP，仍校验镜像、包内容和擦除计划。要在 Windows 上执行真实下载，先用不带这个选项的 `cargo ec200a init` 补齐工具，再重新预检。
+### 仓内开发 SDK
+
+```text
+git clone https://github.com/foxxorcat/ec200a-rs.git
+cd ec200a-rs
+cargo ec200a init ../my-board --name my-board
+cargo --offline ec200a doctor
+```
+
+留在 SDK 根目录。`doctor` 显示 `repo`。开发版直接使用仓内脚本和 `vendor/`，应用通过 `path` 引用相邻 SDK，便于联调。安装版也可用 `ec200a-cli --sdk-root ../ec200a-rs doctor` 显式选择仓库。
+
+两条路径的 `init` 都会按需联网补充工具链和 Cargo 缓存，下载并核对[厂商材料](../../vendor/README.md)，再生成工程、编译并预检。省略工程目录时只准备本机环境。已有正确输入会复用，大小或摘要不符立即停止。若生成工程后预检失败，保留项目，排查后按下文重建即可。
+
+Linux 和 macOS 会跳过 Windows 下载引擎。Windows 只想编译和预检时也可在 `init` 后加 `--no-flash-tools`，后续单独运行 `flash --dry-run` 也要加上同一选项。此模式仍需原厂固件 ZIP，仍校验镜像、包内容和擦除计划。要在 Windows 上执行真实下载，先用不带这个选项的 `ec200a-cli init`（仓内用 `cargo ec200a init`）补齐工具，再重新预检。
 
 <a id="templates"></a>
 
 ### 选择工程模板
 
-[核] 创建工程时，`init` 和 `new` 都接受 `--template`，省略时使用 `sync`。`init` 会准备依赖、生成工程、编译并预检。`new` 只生成工程和独立锁文件，适合 SDK 已准备好的环境。未传项目目录的 `init` 只准备 SDK，不能指定模板。
+[核] 创建工程时，`init` 和 `new` 都接受 `--template`，省略时使用 `sync`。`init` 会准备依赖、生成工程、编译并预检。`new` 生成工程和独立锁文件并缓存目标依赖，不构建也不预检，适合 SDK 已准备好的环境。未传项目目录的 `init` 只准备 SDK，不能指定模板。
 
 | 模板 | 适用场景 | 启动行为 |
 |---|---|---|
@@ -24,7 +46,7 @@ Linux 和 macOS 会跳过 Windows 下载引擎。Windows 只想编译和预检�
 | [`embassy`](../../tools/ec200a-cli/template/embassy.rs) | 异步串口与独立 ThreadX 任务 | 用 `#[embassy_executor::main(...)]` 启动，`WORK` 读取 4 KiB 工作线程的计数 |
 | [`bringup-eth`](../../tools/ec200a-cli/template/bringup-eth/main.rs) | 新板 RMII 与电流测量 | 默认只开控制台，不拨号、不注册网卡、不写 NV、不改睡眠策略 |
 
-已准备好离线环境后，可选其中一条命令。第二条还需按[重建步骤](#3-修改后重建)对 `../board-test` 编译和预检。
+仓内备齐离线缓存后，可选其中一条命令。第二条还需按[重建步骤](#3-修改后重建)对 `../board-test` 编译和预检。
 
 ```text
 cargo --offline ec200a init ../async-board --template embassy --offline
@@ -36,11 +58,36 @@ cargo --offline ec200a new ../board-test --template bringup-eth
 创建时选择尚不存在的目录。省略 `--name` 时沿用目录名。包名以 ASCII 字母或下划线开头，后续可用字母、数字、下划线和连字符。目录名本身可含中文和空格。
 
 - [模板](../../tools/ec200a-cli/template/)使用独立的 `[workspace]`、`Cargo.lock` 和 `.cargo/config.toml`，目标为 `armv7r-none-eabi`。将锁文件纳入自己的版本库，忽略 `target/` 和 `dist/`。
-- `Cargo.toml` 用本机绝对 `path` 依赖 `ec200a-rt` 和 `ec200a-hal`。团队共享时可改成相对路径，例如相邻仓库的 `../ec200a-rs/crates/ec200a-rt`。另行记录 SDK 提交号，Cargo 锁文件不固定本地路径的源码版本。
+- 安装版默认使用 Git。仓内生成的 `Cargo.toml` 用本机绝对 `path` 依赖 `ec200a-rt` 和 `ec200a-hal`。团队共享时可改成相对路径，例如相邻仓库的 `../ec200a-rs/crates/ec200a-rt`。另行记录 SDK 提交号，Cargo 锁文件不固定本地路径的源码版本。
 - [运行时构建脚本](../../crates/ec200a-rt/build.rs)导出 `ec200a.ld`。应用的 `build.rs` 只对二进制传入 `-Tec200a.ld`。保留模板的同步入口或 Embassy 入口及 Release 配置。宏会生成 `.keep` 锚点和 `rust_main` 导出，无需手写 C 入口或复制链接脚本。
 - HAL 和运行时默认同步，异步项目对两者启用 `embassy`。网络、外设和控制接口直接可用，Release LTO 裁剪未使用的实现。旧项目去掉其他 SDK feature 和模板中转发它们的配置，按[更新日志](../../CHANGELOG.md)迁移 Panic 记录。工程自行限制复位、射频、写 NV 等操作的调用权限。
 - 使用 RMII 时先读[被动快照与使用边界](../hal/hal_api.md#rmii)。注册可能写入持久配置。
 - 在 `src/main.rs` 写业务代码。默认模板用 `#![no_std]`、固定缓冲和 [HAL prelude](../../crates/ec200a-hal/src/prelude.rs)，未安装 Rust 分配器。启动后通过 USB port 3 输出 `EC200A ready`，整行 `PING` 返回 `PONG`。整行 `BOOT` 会触发复位进入下载模式，勿用它测试连通性。
+
+<a id="pin-sdk"></a>
+
+### 独立托管与版本锁定
+
+`new` 与带目录的 `init` 都接受以下选项。
+
+- `--sdk-url URL` 指定 Git 仓库，默认 `https://github.com/foxxorcat/ec200a-rs.git`。`--sdk-tag`、`--sdk-rev`、`--sdk-branch` 三选一。仅给版本选项也会采用 Git。省略版本时按默认分支解析，应用锁文件记录实际提交。
+- `--sdk-path DIR` 改用本地 SDK，与所有 Git 参数互斥。它只选择依赖源码。全局 `--sdk-root DIR` 选择仓内模式，切换脚本和原厂材料的位置。
+- CLI 和应用分别锁定版本。`cargo install --locked` 使用 CLI 自己的依赖锁文件。要同时固定工具源码，安装时另加 `--rev` 或 `--tag`。例如，待 `v0.1.0` 发布后，用 `cargo install --git https://github.com/foxxorcat/ec200a-rs.git --tag v0.1.0 --locked ec200a-cli` 安装，再用 `ec200a-cli init ./my-board --sdk-tag v0.1.0` 建项。
+
+仓内默认 `path` 便于联调 HAL。生产工程如需独立托管，可在 `v0.1.0` 标签发布后，将应用 `Cargo.toml` 的 `[dependencies]` 中两条 SDK 路径依赖替换为以下配置。两者使用同一标签。
+
+```toml
+ec200a-rt = { git = "https://github.com/foxxorcat/ec200a-rs.git", tag = "v0.1.0" }
+ec200a-hal = { git = "https://github.com/foxxorcat/ec200a-rs.git", tag = "v0.1.0" }
+```
+
+异步工程在两条依赖中都保留 `features = ["embassy"]` 和原有的 `embassy-executor` 依赖。手动切换依赖时，在可联网的开发机上从应用目录运行以下命令，更新独立工程的锁文件并缓存 Git 源码。
+
+```text
+cargo fetch --target armv7r-none-eabi
+```
+
+检查并提交应用自己的 `Cargo.lock`。在其他机器上先用同一命令加 `--locked` 填充缓存，再按下文离线构建。Git 依赖只固定 Rust 源码，打包和预检还需要初始化后的 CLI 与原厂材料。建议 CLI 与 SDK 使用同一版本。
 
 ### 选择入口与并发方式
 
@@ -56,11 +103,19 @@ let _worker = spawn_task!(name = "worker", priority = 101, stack = 4096, || {
 
 每个调用点只能启动一次。需要传入数据时用[带上下文的写法](../hal/hal_api.md#threadx-线程)。线程创建可能失败，产品代码应处理 `SpawnError`。
 
-新工程直接选 `--template embassy`，参考[异步入口与完整串口服务](../../tools/ec200a-cli/template/embassy.rs)。迁移已有同步工程时，为 `ec200a-rt` 添加 `features = ["embassy"]`，为 HAL 增加 `"embassy"`，并在 `[dependencies]` 中添加 `embassy-executor = "=0.10.0"`，不要选择其他平台执行器。只在**独立项目目录**执行 `cargo generate-lockfile --offline`，然后回到 SDK 目录。异步入口写法及执行器约束见[HAL 指南](../hal/hal_api.md#embassy-异步入口)。
+新工程直接选 `--template embassy`，参考[异步入口与完整串口服务](../../tools/ec200a-cli/template/embassy.rs)。迁移已有同步工程时，为 `ec200a-rt` 添加 `features = ["embassy"]`，为 HAL 增加 `"embassy"`，并在 `[dependencies]` 中添加 `embassy-executor = "=0.10.0"`，不要选择其他平台执行器。只在**独立项目目录**更新应用锁文件。依赖已缓存时可运行 `cargo generate-lockfile --offline`。异步入口写法及执行器约束见[HAL 指南](../hal/hal_api.md#embassy-异步入口)。
 
 ## 3. 修改后重建
 
-继续留在 SDK 根目录，执行以下命令。
+使用安装版时，在应用根目录直接执行以下命令。省略 `--project` 时读取当前目录的 `Cargo.toml`。
+
+```text
+ec200a-cli build
+ec200a-cli flash --dry-run
+ec200a-cli size --call-graph --top 5
+```
+
+使用源码版时，在 SDK 根目录执行以下命令。
 
 ```text
 cargo --offline ec200a flash --project ../my-board --build --dry-run
@@ -108,19 +163,28 @@ cargo --offline ec200a size --project ../my-board --top 5 --stack-warn 1024
 
 ## 离线准备
 
-已安装 `armv7r-none-eabi` 及 LLVM 工具、已缓存两份锁文件对应的主机与 ARM crate 时，将[原始下载材料](../../vendor/README.md#校验原包)放到同一个本地目录，如 `../downloads`。各平台都需要 BETA0002 固件 ZIP，只有 Windows 默认还要 QPYcom ZIP。两个 `--offline` 分别约束 Cargo 启动器和 SDK 初始化。使用已有完整 SDK 时不需指定缓存目录。
+已安装 `armv7r-none-eabi` 及 LLVM 工具、已缓存两份锁文件对应的主机与 ARM crate 时，将[原始下载材料](../../vendor/README.md#校验原包)放到同一个本地目录，如 `../downloads`。各平台都需要 BETA0002 固件 ZIP，只有 Windows 默认还要 QPYcom ZIP。已有本机输入时无需重复提供它们。
+
+**安装版**还需要 Cargo 已缓存 SDK 的 Git 源码和对应版本。`--cache-dir` 仅提供原厂包和 Python wheel。Cargo 在断网模式下也会拒绝首次检出 `file:///` 地址。切换机器前应准备相同的 Cargo 缓存，或用 `--sdk-path` 指向本地源码。以下为两个备选命令，均从应用的父目录运行。
+
+```text
+ec200a-cli init ./my-board --offline --cache-dir ./downloads
+ec200a-cli init ./my-board --offline --cache-dir ./downloads --sdk-path ./ec200a-rs
+```
+
+**仓内开发**使用以下命令。两个 `--offline` 分别约束 Cargo 启动器和 SDK 初始化。
 
 ```text
 cargo --offline ec200a init ../my-board --name my-board --offline --cache-dir ../downloads
 ```
 
-- Python 需有 `venv`、`pip` 和 `lzma`。已有可导入 `capstone` 和 `lzma` 的解释器时无需 wheel。否则需在缓存目录另放 Capstone 5.0.7 wheel，CLI 会在 `tools/.venv/` 内安装。Windows x64 使用下载表中固定摘要的文件，Linux 和 macOS 使用与本机匹配的二进制 wheel，离线安装不访问软件源。
+- Python 需有 `venv`、`pip` 和 `lzma`。已有可导入 `capstone` 和 `lzma` 的解释器时无需 wheel。否则需在缓存目录另放 Capstone 5.0.7 wheel，CLI 会在 `EC200A_HOME/venv/`（仓内为 `tools/.venv/`）内安装。Windows x64 使用下载表中固定摘要的文件，Linux 和 macOS 使用与本机匹配的二进制 wheel，离线安装不访问软件源。
 - `EC200A_OBJCOPY` 与 `EC200A_NM` 可分别指定工具的完整路径。默认依次找 PATH 中的 `llvm-*`、`arm-none-eabi-*`，再找当前 Rust 工具链的 `llvm-tools`。
 - 离线缺少 Rust 依赖时，在同一工具链可联网的环境运行一次 `cargo ec200a init`。若只缺厂商材料，用 `--cache-dir` 指向有权使用的**原始下载文件**，不要把下载的四项 ZIP 直接放进 `vendor/`。
 
 ## 日常使用
 
-在 SDK 根执行以下命令，分别用于另建一个工程、单独构建和预检已有包。
+使用源码版时在 SDK 根执行以下命令，分别用于另建一个工程、单独构建和预检已有包。
 
 ```text
 cargo --offline ec200a new ../another-board
@@ -128,11 +192,11 @@ cargo --offline ec200a build --project ../my-board
 cargo --offline ec200a flash --manifest-path ../my-board/Cargo.toml --dry-run
 ```
 
-如果在项目目录开发，可直接用 `init` 最后打印的 `ec200a-cli` 绝对路径调用（Windows 文件名为 `ec200a-cli.exe`），或将其所在目录加入 PATH。保留 SDK 目录。以下示例假定 CLI 已在 PATH 中。
+安装版可直接在应用目录操作。要选择其他输出目录，构建与预检应传入相同的 `--out-dir`。内置示例 `--app` 仅限仓内模式。
 
 ```text
-ec200a-cli build --manifest-path Cargo.toml --out-dir dist/custom
-ec200a-cli flash --project . --out-dir dist/custom --dry-run
+ec200a-cli build --out-dir dist/custom
+ec200a-cli flash --out-dir dist/custom --dry-run
 ```
 
 外部入口要求一个独立 Cargo 包和一个二进制目标。路径相对调用目录解析。`--project` 是 `--manifest-path` 的别名，两者都接受目录或清单。首次自选输出目录应为空，以后可由同一清单和二进制复用。`.ec200a-build` 记录归属，项目搬家后请选择新的空输出目录。请保留模板的软下载路径以通过通用检查。修改依赖后在项目内更新自己的锁文件再构建。
