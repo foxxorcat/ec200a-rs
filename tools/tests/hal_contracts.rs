@@ -391,7 +391,16 @@ pub async fn audio_contract(
         audio::{self, Audio, Rate},
         peripherals::PcmPins,
     };
-    let _ = (audio::volume()?, audio::route()?, Audio::internal);
+    let _ = (audio::volume()?, audio::route()?);
+    {
+        let mut device = Audio::internal()?;
+        let mut output = device.playback_blocking(Rate::Hz16000)?;
+        output.write_block(block)?;
+        #[cfg(blocking_event)]
+        let _ = output.try_event();
+    }
+    #[cfg(audio_set_volume)]
+    let _ = audio::set_volume(1);
     let pcm = PcmPins::reserve(p.gpio3, p.gpio4, p.gpio2, p.gpio1);
     let mut device = Audio::external(pcm, p.i2c0, p.gpio35)?;
     #[cfg(audio_spi_conflict)]
@@ -407,11 +416,13 @@ pub async fn audio_contract(
     })
 }
 
-#[cfg(any(send_record, send_playback))]
+#[cfg(any(send_record, send_playback, send_blocking))]
 pub fn audio_task_local() {
     fn send<T: Send>() {}
     #[cfg(send_record)]
     send::<ec200a_hal::audio::Recorder<'static>>();
+    #[cfg(send_blocking)]
+    send::<ec200a_hal::audio::BlockingPlayback<'static>>();
     #[cfg(send_playback)]
     send::<ec200a_hal::audio::Playback<'static>>();
 }

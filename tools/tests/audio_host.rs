@@ -54,6 +54,7 @@ struct Mock {
     memory: HashMap<usize, u32>,
     cb: Option<Callback>,
     irq: bool,
+    context_checks: usize,
     fail_open: bool,
     fail_register: bool,
     fail_close: bool,
@@ -87,7 +88,9 @@ fn reset() {
 mod raw {
     use super::*;
     pub fn task_context() -> bool {
-        !mock().irq
+        let mut m = mock();
+        m.context_checks += 1;
+        !m.irq
     }
     pub fn word(a: usize) -> u32 {
         assert_ne!(a, HANDLE + 28);
@@ -105,7 +108,7 @@ mod raw {
             return 0;
         }
         assert!(matches!(cfg, [1, 8000 | 16000, 0]));
-        assert!(matches!(flags, 4 | 8));
+        assert!(matches!(flags, 0 | 4 | 8));
         m.cb = None;
         let inner = m.corrupt.unwrap_or(INNER) as u32;
         let table = if flags == 4 {
@@ -382,10 +385,67 @@ fn in_flight_callback_defers_reopen_without_blocking_close() {
     drop(play);
     assert_eq!(mock().closes, 1);
     assert!(matches!(device.playback(Hz8000), Err(Error::Busy)));
+    assert!(matches!(device.playback_blocking(Hz8000), Err(Error::Busy)));
     wait.0.wait();
     callback_thread.join().unwrap();
     let mut next = device.playback(Hz8000).unwrap();
     assert_eq!(next.try_event(), None);
+}
+
+#[test]
+fn blocking_playback_never_uses_or_recycles_tickets() {
+    reset();
+    let mut device = Audio::internal().unwrap();
+    for _ in 0..128 {
+        let mut play = device.playback_blocking(Hz8000).unwrap();
+        assert_eq!(mock().memory[&(HANDLE + 24)], 0);
+        assert!(mock().cb.is_none());
+        play.write_block(&[0; 320]).unwrap();
+    }
+    for _ in 0..64 {
+        let mut play = device.playback(Hz8000).unwrap();
+        callback()(INNER, 9);
+        assert_eq!(play.try_event(), Some(9));
+    }
+    let late = callback();
+    assert!(matches!(device.playback(Hz8000), Err(Error::Exhausted)));
+    for _ in 0..128 {
+        let mut play = device.playback_blocking(Hz16000).unwrap();
+        assert!(mock().cb.is_none());
+        let before = mock().context_checks;
+        late(INNER, 13); // Same address and ticket as the last event stream.
+        assert_eq!(mock().context_checks, before); // Rejected before calling the OS.
+        play.write_block(&[0; 640]).unwrap();
+    }
+    assert_eq!(mock().writes, 256);
+    assert_eq!(mock().closes, 320);
+    assert!(matches!(device.playback(Hz8000), Err(Error::Exhausted)));
+}
+
+#[test]
+fn blocking_playback_guards_the_stream_and_copy_mode() {
+    reset();
+    let mut device = Audio::internal().unwrap();
+    let mut other = Audio::internal().unwrap();
+    mock().fail_open = true;
+    assert!(matches!(
+        device.playback_blocking(Hz8000),
+        Err(Error::OpenFailed)
+    ));
+    mock().fail_open = false;
+    let mut play = device.playback_blocking(Hz8000).unwrap();
+    assert!(matches!(other.recorder(Hz8000), Err(Error::Busy)));
+    assert!(matches!(other.playback(Hz8000), Err(Error::Busy)));
+    assert_eq!(play.write_block(&[0; 319]), Err(Error::InvalidBlock));
+    assert_eq!(play.write_block(&[0; 640]), Err(Error::InvalidBlock));
+    mock().memory.insert(INNER + 0x48, 2);
+    assert_eq!(play.write_block(&[0; 320]), Err(Error::InvalidTrack));
+    mock().memory.insert(INNER + 0x48, 1);
+    assert_eq!(mock().writes, 0);
+    mock().fail_close = true;
+    drop(play);
+    assert_eq!(mock().closes, 1);
+    assert!(matches!(other.playback_blocking(Hz8000), Err(Error::Busy)));
 }
 
 #[test]

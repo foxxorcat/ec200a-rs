@@ -127,10 +127,18 @@ impl Audio {
         Ok(Self(current))
     }
 
+    /// Open for blocking writes without registering a #317 event callback.
+    /// Reopening does not consume any of the 64 callback slots. Writes can
+    /// block indefinitely. Drop requests stop and can discard queued audio.
+    /// Neither operation guarantees that the codec is ready for sleep.
+    pub fn playback_blocking(&mut self, rate: Rate) -> Result<BlockingPlayback<'_>, Error> {
+        self.open(rate, PLAY).map(BlockingPlayback)
+    }
+
     /// Open with event delivery. At most 64 callback registrations per boot,
     /// including failed registration attempts. See [`Error::Exhausted`].
     pub fn playback(&mut self, rate: Rate) -> Result<Playback<'_>, Error> {
-        self.open(rate, PLAY).map(Playback)
+        self.open(rate, PLAY_EVENTS).map(Playback)
     }
 
     /// Open for synchronous capture. #311 installs its own fixed log callback.
@@ -144,7 +152,7 @@ impl Audio {
         }
         let idle = SLOT.claim()?;
         let id = SLOT.issued.load(Relaxed);
-        if flags == PLAY && id as usize == CALLBACKS.len() {
+        if flags == PLAY_EVENTS && id as usize == CALLBACKS.len() {
             SLOT.state.store(idle, Release);
             return Err(Error::Exhausted);
         }
@@ -162,15 +170,14 @@ impl Audio {
             flags,
             owner: PhantomData,
         };
-        SLOT.head.store(0, Relaxed);
-        SLOT.tail.store(0, Relaxed);
-        SLOT.track
-            .store(if flags == PLAY { inner as u32 } else { 0 }, Relaxed);
-        if flags == PLAY {
+        // Keep non-event streams RESERVED for their full lifetime. A late
+        // callback can carry both the last issued ID and a reused address.
+        SLOT.track.store(inner as u32, Relaxed);
+        if flags == PLAY_EVENTS {
+            SLOT.head.store(0, Relaxed);
+            SLOT.tail.store(0, Relaxed);
             SLOT.issued.store(id + 1, Relaxed);
-        }
-        SLOT.state.store(idle | ACTIVE, Release);
-        if flags == PLAY {
+            SLOT.state.store(idle | ACTIVE, Release);
             let rc = raw::register(h, CALLBACKS[id as usize]);
             if rc != 0 {
                 return Err(Error::Os(rc)); // Stream::drop invalidates the callback first
@@ -180,8 +187,9 @@ impl Audio {
     }
 }
 
-const PLAY: u32 = 8;
+const PLAY: u32 = 0;
 const RECORD: u32 = 4;
+const PLAY_EVENTS: u32 = 8;
 
 fn object(address: usize, len: usize) -> bool {
     address.is_multiple_of(4)
@@ -202,10 +210,10 @@ fn validate(h: usize, flags: u32) -> Result<usize, Error> {
     if !object(h, 32) || word(h + 24) != flags || raw::byte(h + 28) != 1 {
         return Err(Error::InvalidTrack);
     }
-    let (offset, bytes, table) = if flags == PLAY {
-        (0, 216, abi::PLAYBACKS)
-    } else {
+    let (offset, bytes, table) = if flags == RECORD {
         (4, 128, abi::RECORDERS)
+    } else {
+        (0, 216, abi::PLAYBACKS)
     };
     let inner = word(h + offset) as usize;
     if !object(inner, bytes) || !(0..6).any(|i| word(table + 4 * i) as usize == inner) {
@@ -216,28 +224,25 @@ fn validate(h: usize, flags: u32) -> Result<usize, Error> {
 
 impl Drop for Stream<'_> {
     fn drop(&mut self) {
-        // One RMW increments the generation and enters Closing. Preserve a
-        // producer already inside the slot even if #314 returns immediately.
-        SLOT.state.fetch_add(GENERATION + CLOSING - ACTIVE, AcqRel);
-        #[cfg(feature = "embassy")]
-        SLOT.waker.clear();
+        if self.flags == PLAY_EVENTS {
+            // Invalidate this generation before #314. Preserve the producer
+            // bit until an admitted callback exits, even across close.
+            SLOT.state.fetch_add(GENERATION + CLOSING - ACTIVE, AcqRel);
+            #[cfg(feature = "embassy")]
+            SLOT.waker.clear();
+        }
         if validate(self.h, self.flags).is_ok() && raw::close(self.h) == 0 {
             SLOT.state.fetch_and(!PHASE, Release);
         }
     }
 }
 
-/// Exclusive playback stream. Drop requests stop, without a drain guarantee.
-pub struct Playback<'a>(Stream<'a>);
-
-impl Playback<'_> {
-    /// Submit exactly 320 or 640 bytes. Reject odd or partial samples rather
-    /// than silently truncating. May wait indefinitely on a full OSLO queue.
-    pub fn write_block(&mut self, block: &[u8]) -> Result<(), Error> {
-        if block.len() != self.0.rate.block_bytes() {
+impl Stream<'_> {
+    fn write_block(&mut self, block: &[u8]) -> Result<(), Error> {
+        if block.len() != self.rate.block_bytes() {
             return Err(Error::InvalidBlock);
         }
-        let track = validate(self.0.h, self.0.flags)?;
+        let track = validate(self.h, self.flags)?;
         // Mode 2 retains the caller's pointer. Require mode 1, no residual
         // and exactly one firmware block even on a descriptor allocation failure.
         if track != SLOT.track.load(Relaxed) as usize
@@ -248,11 +253,35 @@ impl Playback<'_> {
         {
             return Err(Error::InvalidTrack);
         }
-        let n = raw::write(self.0.h, block);
+        let n = raw::write(self.h, block);
         if n != block.len() as i32 {
             return Err(Error::Os(n));
         }
         Ok(())
+    }
+}
+
+/// Playback without user callbacks. Drop requests stop without waiting for
+/// the firmware to drain its queue or reclaim the track.
+pub struct BlockingPlayback<'a>(Stream<'a>);
+
+impl BlockingPlayback<'_> {
+    /// Submit one 20 ms block (320 or 640 bytes). The firmware copies the
+    /// input during this call but can wait indefinitely for queue space.
+    /// Success does not mean the samples have reached the speaker.
+    pub fn write_block(&mut self, block: &[u8]) -> Result<(), Error> {
+        self.0.write_block(block)
+    }
+}
+
+/// Exclusive playback stream. Drop requests stop, without a drain guarantee.
+pub struct Playback<'a>(Stream<'a>);
+
+impl Playback<'_> {
+    /// Submit exactly 320 or 640 bytes. Reject odd or partial samples rather
+    /// than silently truncating. May wait indefinitely on a full OSLO queue.
+    pub fn write_block(&mut self, block: &[u8]) -> Result<(), Error> {
+        self.0.write_block(block)
     }
 
     /// Dequeue a raw event. Full queue or concurrent producer drops the new
@@ -312,10 +341,10 @@ impl Recorder<'_> {
     }
 }
 
-// Bits 0..1: idle/opening/active/closing. Bit 2: one admitted callback.
-// High bits: generation, advanced before #314. Never wrap or wait on a
-// callback (it can be preempted by a task woken through the slot).
-const OPENING: u32 = 1;
+// Bits 0..1: idle/reserved/active/closing. Bit 2: one admitted callback.
+// High bits: generation, advanced only when closing an event stream.
+// At most 64 tickets can ever be issued, so the generation cannot wrap.
+const RESERVED: u32 = 1;
 const ACTIVE: u32 = 2;
 const CLOSING: u32 = 3;
 const PHASE: u32 = 3;
@@ -351,11 +380,8 @@ impl Slot {
         if idle & (PHASE | PRODUCER) != 0 {
             return Err(Error::Busy);
         }
-        if idle > u32::MAX - GENERATION {
-            return Err(Error::Exhausted);
-        }
         self.state
-            .compare_exchange(idle, idle | OPENING, AcqRel, Acquire)
+            .compare_exchange(idle, idle | RESERVED, AcqRel, Acquire)
             .map_err(|_| Error::Busy)
     }
 

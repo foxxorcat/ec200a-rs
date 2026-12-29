@@ -6,7 +6,7 @@
 
 ### 新增
 
-- [核] 实验性 [`ec200a_hal::audio`](docs/hal/hal_api.md#audio) 支持 8/16 kHz 单声道 PCM 整块录放、只读音量与路由查询。播放事件按代际隔离，`embassy` 可异步等待。每次启动最多注册 64 次播放回调。[未] 实板音频质量、外部时钟和关闭时序。
+- [核] 实验性 [`ec200a_hal::audio`](docs/hal/hal_api.md#audio) 支持 8/16 kHz 单声道 PCM 整块录放、只读音量与路由查询。`Audio::playback_blocking` 可反复开关，不消耗回调名额。`Audio::playback` 事件按代际隔离，每次启动最多注册 64 次，`embassy` 可异步等待。关闭不保证队列排空。[未] 实板音频质量、外部时钟和关闭时序。
 - [核] [`ec200a-cli stacks`](docs/tooling/dev_debug_toolchain.md#stacks) 离线扫描 ThreadX 栈，区分可测水位、零余量风险与未知值。可用配对 ELF 标记应用线程，并与 `size --call-graph` 对照。
 
 ### 文档

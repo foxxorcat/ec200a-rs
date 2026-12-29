@@ -222,30 +222,38 @@ let _pcm = PcmPins::reserve(p.gpio3, p.gpio4, p.gpio2, p.gpio1);
 
 ## PCM 整块录放与播放事件
 
-[核] [`ec200a_hal::audio`](../../crates/ec200a-hal/src/audio.rs) 是实验性接口。先用 `audio::volume()?`、`audio::route()?` 读取底座的音量和运行时路由。`Audio::internal()` 要求已选内置编解码器。以下函数在 IRQ 开启的任务中提交一个 20 ms 单声道有符号 16 位小端数据块。
+[核] [`ec200a_hal::audio`](../../crates/ec200a-hal/src/audio.rs) 是实验性接口。先用 `audio::volume()?`、`audio::route()?` 读取底座的音量和运行时路由。`Audio::internal()` 要求已选内置编解码器。对于接 `SPK_P/N` 的板，先核对[内置通路和校准组](../abi/audio_pcm_abi.md#spk)。[核] 设置音量涉及[共享校准表和关中断等待](../abi/audio_pcm_abi.md#volume)，不提供 `set_volume`。
+
+[推] 间歇播报可在 IRQ 开启的独立任务中，用 `playback_blocking` 打开一次，在同一条流上连续写入单声道有符号 16 位小端数据块。以下函数接收由 `Audio::internal()?` 取得的设备，提交完毕后将流交还调用者，由调用者决定何时停流。
 
 ```rust
-use ec200a_hal::audio::{Audio, Error, Rate};
+use ec200a_hal::audio::{Audio, BlockingPlayback, Error, Rate};
 
-fn play_block(samples: &[u8; 320]) -> Result<(), Error> {
-    let mut device = Audio::internal()?;
-    let mut stream = device.playback(Rate::Hz8000)?;
-    stream.write_block(samples)
+fn submit<'a>(
+    device: &'a mut Audio,
+    blocks: &[[u8; 320]],
+) -> Result<BlockingPlayback<'a>, Error> {
+    let mut stream = device.playback_blocking(Rate::Hz8000)?;
+    for block in blocks {
+        stream.write_block(block)?;
+    }
+    Ok(stream)
 }
 ```
 
-[核] 提交成功只表示底座接收数据。示例返回就请求停流，不能据此判断声音已播放完。连续播放应保持同一 `Playback`，循环写入。HAL 无堆分配，底座会为音轨、队列等分配内存。
+[核] **写入成功只表示底座在调用内复制了数据。** `Drop` 请求停止，可能截断队列尾部。`#314` 先释放句柄，底座任务随后[异步回收音轨](../abi/audio_pcm_abi.md#blocking-playback)。快速重开仍可能因底座槽位或内存不足返回 `Error::OpenFailed`。HAL 无堆分配。[未] 末块出声到 D2 可安全进入的间隔需要实板测量，不能用返回值、事件或固定延时推定。
 
 | 接口 | [核] 限制和失败行为 |
 |---|---|
-| `dev.playback(rate)?`、`dev.recorder(rate)?` | 独占借用设备。全局只允许一条流，重复打开返回 `Error::Busy`。两种流句柄均不可跨线程移动或共享。遗忘句柄不会回收槽。 |
-| `Playback::write_block` | `Rate::Hz8000` 每块 320 B，`Rate::Hz16000` 每块 640 B。拒绝奇数、半块和超长输入。只接受已核实的同步复制模式。队列满时可能无限等待，不要阻塞执行器。 |
+| `dev.playback_blocking(rate)?` | 返回 `BlockingPlayback`，不注册用户回调、不消耗事件名额，也没有事件方法。即使事件名额耗尽仍可打开。 |
+| `dev.playback(rate)?`、`dev.recorder(rate)?` | 分别返回带事件的 `Playback` 和 `Recorder`。三种流均独占借用设备，同一时间全局只允许一条，重复打开返回 `Error::Busy`。均不可跨线程移动或共享。遗忘句柄不会回收槽。 |
+| 两种播放流的 `write_block` | 每块 20 ms，`Rate::Hz8000` 每块 320 B，`Rate::Hz16000` 每块 640 B。拒绝奇数、半块和超长输入。只接受已核实的同步复制模式。队列满时可能无限等待，不要阻塞执行器。 |
 | `Recorder::read_block` | 录音缓冲至少 `rate.block_bytes()`，每次只传入一块容量，成功返回字节数。过小则在取队列前拒绝。底座的 −1 不能区分空队列与其他错误。剩余时长 ≤20 ms 时提前拒读，避免触发底座异步自动关闭。 |
 | `Playback::try_event`、`next_event().await` | 前者立即取原始事件，后者仅 `embassy` 可用。16 项静态单生产者单消费者队列，满或生产者重入时丢弃新事件。录音回调固定由底座记录日志。 |
 
 [核] 外接时按模组顺序调用 `PcmPins::reserve(p.gpio3, p.gpio4, p.gpio2, p.gpio1)`，再调用 `Audio::external(pins, p.i2c0, p.gpio35)`。需交出静态令牌，即使失败也不归还。这样可防止 SPI1 或 I²C0 在底座仍可能使用引脚时重新接管。仅接受已有外接路由和受支持的探测结果。HAL 不探测器件、不切通路、不写音量或保存配置。
 
-[核] [#314 不等待回调排空，#317 没有用户上下文和注销保证](../abi/audio_pcm_abi.md)。播放仅注册固定函数入口。回调核对固件、任务上下文、音轨地址与代际，不解引用传入指针，也不接收应用缓冲或闭包。关闭时先原子递增代际并切换到关闭态，再请求底座停流。在途回调退出前不允许重开。对象校验或关闭失败时保留占用。每次启动最多尝试注册播放回调 **64 次**，注册失败也消耗一次，耗尽返回 `Error::Exhausted`。录音不占用这些入口。
+[核] [#314 不等待回调排空，#317 没有用户上下文和注销保证](../abi/audio_pcm_abi.md)。只有 `playback` 注册固定函数入口。回调核对固件、任务上下文、音轨地址与代际，不解引用传入指针，也不接收应用缓冲或闭包。关闭时先原子递增代际并切换到关闭态，再请求底座停流。在途回调退出前不允许重开。对象校验或关闭失败时保留占用。每次启动最多尝试注册播放回调 **64 次**，注册失败也消耗一次，耗尽返回 `Error::Exhausted`。无事件播放和录音从打开到关闭均保持保留态，拒绝旧回调进入，不占用这些入口。
 
 [推] 等待事件用 Embassy 或带专用常驻信号量的 `os::block_on::block_on_static`，禁止用栈信号量 `os::block_on`。取消会清理等待槽，已取出的唤醒仍可能迟到。唤醒在临界区外执行。不要并行使用 AT、原厂音频控制或切换电源状态。[未] 实板音频质量、模拟通路、通话抢占、外部时钟和底座最终释放时间。事件不能充当排空凭证。
 
@@ -469,9 +477,9 @@ cargo doc -p ec200a-hal -p ec200a-rt -p ec200a-macros --all-features --no-deps -
 python -B tools/tests/test_hal.py
 ```
 
-[核] 裸机没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py)基于 ARM 元数据编译[正向契约](../../tools/tests/hal_contracts.rs)，验证同步和异步入口、线程宏、控制接口及两版 Trait。52 项反例逐项核对错误，包括静态槽生命周期与跨线程约束 2 项、入口宏 9 项、线程捕获与所有权 3 项、默认模式拒绝异步套接字、串口和音频事件等待 4 项，外接音频引脚与总线互斥、录放句柄禁止跨线程 4 项，其余 30 项覆盖独占控制台与引脚复借、UART2 流控错接、SPI1 与 PCM 四脚互斥、监听器寿命、NV 容量、隐私标识、WDT 令牌及禁止的接口。
+[核] 裸机没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py)基于 ARM 元数据编译[正向契约](../../tools/tests/hal_contracts.rs)，验证同步和异步入口、线程宏、控制接口及两版 Trait。55 项反例逐项核对错误，包括静态槽生命周期与跨线程约束 2 项、入口宏 9 项、线程捕获与所有权 3 项、默认模式拒绝异步套接字、串口和音频事件等待 4 项，外接音频引脚与总线互斥、录放句柄禁止跨线程、无事件流禁止取事件和拒绝音量写入 7 项，其余 30 项覆盖独占控制台与引脚复借、UART2 流控错接、SPI1 与 PCM 四脚互斥、监听器寿命、NV 容量、隐私标识、WDT 令牌及禁止的接口。
 
-[核] [音频主机测试](../../tools/tests/audio_host.rs)共 9 项，交叉核对 6 个导出地址与入口指纹覆盖，并模拟双开、整块长度、复制模式、队列满空、回调重入、关闭后并发迟到、复用相同音轨地址、异步取消及入口耗尽。同步和 Embassy 两个临时 ARM 工程分别实链录放路径，Release ELF 均保留 64 个不同地址的回调入口，镜像 28 项（含 IRQ1、SDK1）、ZIP 23 项及原包回环 22 项均通过。
+[核] [音频主机测试](../../tools/tests/audio_host.rs)共 11 项，交叉核对 6 个导出地址与入口指纹覆盖，并模拟双开、整块长度、复制模式、队列满空、回调重入、关闭后并发迟到、复用相同音轨地址、异步取消及入口耗尽。主机在事件名额耗尽前后各开关 128 次无事件播放，验证复用同址时仍拒收迟到事件。同步和 Embassy 各构建无事件和带事件两个临时 ARM 工程。前者 Release ELF 中 `audio::notify` 符号为 0，后者均保留 64 个不同地址的回调入口。四个工程均通过镜像 28 项（含 IRQ1、SDK1）、ZIP 23 项及原包回环 22 项。
 
 [核] [线程测试](../../tools/tests/task_host.rs)用真实 `Task` 和模拟 FFI 验证并发争用、抢占、迟到回调、创建失败、参数校验与析构，共 4 项。另有[以太网测试](../../tools/tests/eth_host.rs) 5 项，交叉核对两份 CSV 的 13 个符号和 HAL 使用的 8 个入口，验证底座指纹、空对象拦截、MDIO 超时、网卡注册及路由选择、配置双份回读。主机用[外设模拟](../../tools/tests/hal_host.rs) 执行 52 个测试，含静态槽重复初始化、构造器重入、16 线程竞争和 [蜂窝模拟](../../tools/tests/modem_host.rs) 的身份分项错误、NITZ、短信（拒绝奇数长度的十六进制输入和截断的 UCS2 字符）和 USBNET 查询，以及流控脚设置与已开拒绝处理。还覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 的 17 个线程争用 16 个槽位、新任务注册时保留其他任务已上报的心跳、两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/tests/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
 

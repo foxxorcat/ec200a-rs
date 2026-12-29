@@ -107,6 +107,7 @@ def control_contracts(target):
     # API should depend on feature selection. Check each symbol independently.
     common = [
         'audio::Audio::external', 'audio::Audio::internal', 'audio::Recorder::read_block',
+        'audio::Audio::playback_blocking', 'audio::BlockingPlayback::write_block',
         'audio::Playback::write_block', 'audio::Playback::try_event',
         'console::write_all', 'console::Console::available', 'console::Console::try_read',
         'StaticCell::<u32>::new', 'StaticCell::<u32>::init', 'StaticCell::<u32>::try_init',
@@ -151,6 +152,8 @@ def contracts(target):
                            ('reuse_pcm_spi', 'E0499'), ('reuse_spi_pcm', 'E0499'),
                            ('audio_spi_conflict', 'E0382'), ('audio_i2c_conflict', 'E0382'),
                            ('send_record', 'E0277'), ('send_playback', 'E0277'),
+                           ('send_blocking', 'E0277'), ('blocking_event', 'E0599'),
+                           ('audio_set_volume', 'E0425'),
                            ('debug_id', 'E0277'), ('display_id', 'E0277'),
                            ('debug_ids', 'E0277'), ('display_ids', 'E0277'),
                            ('oversized_nv', 'E0277'), ('reuse_fs', 'E0499'), ('reuse_pin', 'E0499'),
