@@ -16,10 +16,6 @@ fn doctor_reports_blockers_and_optional_tools_as_json() {
     let tmp = scratch();
     // Use a miniature checkout so the same test sees no proprietary inputs
     // even on a developer machine. No generated files in its SDK tree.
-    let exe = tmp
-        .path()
-        .join(format!("cli{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_ec200a-cli"), &exe).unwrap();
     for stub in [
         "tools/ec200a-cli/Cargo.toml",
         "tools/build/check_image.py",
@@ -31,7 +27,7 @@ fn doctor_reports_blockers_and_optional_tools_as_json() {
         fs::write(file, []).unwrap();
     }
     let missing = tmp.path().join("missing");
-    let result = Command::new(exe)
+    let result = Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
         .current_dir(tmp.path())
         .args(["doctor", "--json"])
         .env("EC200A_PYTHON", &missing)
@@ -205,10 +201,10 @@ fn standalone_state_and_current_project() {
     let cwd = temp.path();
     let home = cwd.join("private state");
     let sdk = cwd.join("local");
-    let exe = cwd.join(format!("installed{}", std::env::consts::EXE_SUFFIX));
-    fs::copy(env!("CARGO_BIN_EXE_ec200a-cli"), &exe).unwrap();
+    // Outside a checkout, EC200A_HOME disables SDK discovery via the executable.
+    // Run Cargo's binary directly to avoid ETXTBSY on a freshly copied file.
     let run = |dir: &Path, args: &[&str]| {
-        Command::new(&exe)
+        Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
             .current_dir(dir)
             .env("EC200A_HOME", &home)
             .env("CARGO_NET_OFFLINE", "true")
