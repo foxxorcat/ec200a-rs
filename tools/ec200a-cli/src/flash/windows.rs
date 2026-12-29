@@ -224,6 +224,15 @@ impl Progress {
     fn confirmed(&self, skip: bool, code: Option<i32>) -> bool {
         code == Some(0) && self.failure.is_none() && self.completed && (skip || self.attempted)
     }
+    fn reason(&self, code: Option<i32>) -> &str {
+        self.failure
+            .as_deref()
+            .unwrap_or(if code == Some(0) && !self.completed {
+                "exit 0 without Download Completed successfully (possible timeout)"
+            } else {
+                "check exit code, BOOT and completion marker"
+            })
+    }
 }
 fn download(
     root: &Path,
@@ -340,10 +349,7 @@ fn download(
     ensure!(
         progress.confirmed(skip, code) && !options.probe_console,
         "Download unconfirmed. No retry. {}",
-        progress
-            .failure
-            .as_deref()
-            .unwrap_or("missing success marker or nonzero exit")
+        progress.reason(code)
     );
     Ok(())
 }

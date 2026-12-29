@@ -129,7 +129,8 @@ fn main() -> ! {
 **计划按需支持（TODO）**
 
 - 在目标板验证 YT8512H 的供电、时钟、收发和与 4G 共存时的路由。实测 UART2 流控与 SPI1 环回。核对[音频通路](docs/abi/audio_pcm_abi.md)、PCM 时钟、录放数据和关闭后的迟到事件。
-- 按应用需求补充通话事件、SIM 检测和短信存储选择。[厂商 FOTA](docs/abi/fota_abi.md) 尚未确认单 APP 安装、用户数据保留和断电恢复，暂不提供升级接口。
+- 按应用需求补充通话事件、SIM 检测和短信存储选择。
+- [核] 当前开发版提供[官方差分包工具](docs/tooling/dev_debug_toolchain.md#fota-cli)和 [HAL 本地提交接口](docs/hal/hal_api.md#fota)。[旧板 A → B](docs/abi/fota_abi.md#ab-board) 已验证版本切换和一条 NV 配置保留。[未] 新 CLI 实机推送、仅擦写 APP、完整用户数据保留与断电恢复。
 
 **明确不做（Won't-Do）**
 

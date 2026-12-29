@@ -14,6 +14,7 @@ cargo --offline ec200a flash --example bringup --dry-run
 | 目录 | 职责 |
 |---|---|
 | [ec200a-cli/](ec200a-cli/) | Windows、Linux 和 macOS 主机 CLI、独立项目模板和集成测试。[模式选择](ec200a-cli/src/sdk.rs)定位仓库或独立数据目录。[构建入口](ec200a-cli/src/build.rs)调用 Cargo 和构建脚本。 |
+| [fota](ec200a-cli/src/fota.rs) | [差分包与 A/B 验收](../docs/tooling/dev_debug_toolchain.md#fota-cli)使用 `diff`、`inspect`、`serve` 和 `push`。仅 `diff` 需要本机官方差分工具。`push --dry-run` 可在无设备环境下模拟完整协议。 |
 | [build/](build/) | `init` 调用 [vendor_inputs.py](build/vendor_inputs.py) 准备原厂输入。Linux、macOS 自动跳过下载引擎，Windows 可指定 `--no-flash-tools`。`build` 依次执行 [压缩](build/lzma_alone.py)、[镜像与 IRQ1 检查](build/check_image.py)、[打包](build/pack_zip.py)和[独立校验](build/verify_zip.py)，包含原包回环。 |
 | [tests/](tests/) | ARM 编译契约与反例、Rust 主机模拟、原厂输入测试和文档链接检查。 |
 | [ida/](ida/README.md) | 独立复核 ABI 和导出表，查询本地 IDA 数据库，检查 OBM 装载参数。构建和测试均不依赖 IDA。 |
@@ -22,7 +23,7 @@ cargo --offline ec200a flash --example bringup --dry-run
 
 ## 离线检查
 
-[公开 CI](../.github/workflows/ci.yml) 对仅涉及 Markdown 或 `docs/` 下 PNG、JPG、SVG、TXT 的分支推送和 PR，只在 Ubuntu 检查文档链接、锚点和双语 README 预览。其余改动（含 ABI 表格数据）、无法判定的差异、`v*` 标签和手动运行均在 Ubuntu 和 Windows 上检查 SDK 与主机 CLI。全量检查按两份锁文件分开缓存依赖。根工作区和 CLI 都检查格式、所有目标的 Clippy 和默认测试。另跑工作区 check、同步与 Embassy 两模式 Clippy 和单路 Rustdoc、HAL 契约和模拟、工业节点解析、合成厂商输入与文档检查。CLI 默认测试含独立目录、脚本缓存、模板、双语预览和合成 ELF 调用图及合成 ThreadX 栈转储，无需原厂包、Capstone、GDB、私有 Dump 或 `dist/`。下述外部工程和私有回放测试需先备齐本地材料，在 `tools/ec200a-cli/` 运行 `cargo test --offline --locked -- --include-ignored`。
+[公开 CI](../.github/workflows/ci.yml) 对仅涉及 Markdown 或 `docs/` 下 PNG、JPG、SVG、TXT 的分支推送和 PR，只在 Ubuntu 检查文档链接、锚点和双语 README 预览。其余改动（含 ABI 表格数据）、无法判定的差异、`v*` 标签和手动运行均在 Ubuntu 和 Windows 上检查 SDK 与主机 CLI。全量检查按两份锁文件分开缓存依赖。根工作区和 CLI 都检查格式、所有目标的 Clippy 和默认测试。另跑工作区 check、同步与 Embassy 两模式 Clippy 和单路 Rustdoc、HAL 契约和模拟、工业节点解析、合成厂商输入与文档检查。CLI 默认测试含独立目录、脚本缓存、模板、双语预览、合成 ELF 调用图、合成 ThreadX 栈转储、FOTA 假工具与 Port3 模拟、HTTP 回环，无需原厂包、Capstone、GDB、私有 Dump 或 `dist/`。下述外部工程和私有回放测试需先备齐本地材料，在 `tools/ec200a-cli/` 运行 `cargo test --offline --locked -- --include-ignored`。
 
 ```text
 python -B tools/tests/test_hal.py

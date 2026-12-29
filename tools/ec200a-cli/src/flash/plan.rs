@@ -7,14 +7,16 @@ use std::{
 };
 use zip::{CompressionMethod, ZipArchive};
 pub(crate) const TOP: &str = "QPY_OCPU_BETA0002_EC200A_CNHA_FW";
-const PREFIX: &str = "EC200ACNHAR01A01M16_OCPU_QPY_BETA0905";
+pub(crate) const PREFIX: &str = "EC200ACNHAR01A01M16_OCPU_QPY_BETA0905";
 pub(crate) const REFERENCE: &str =
     "98e13a8feb52ff34896277ff57b6d9cafad404cd3b3561faa56a68645961b4a0";
 const FBF: &str = "eebbed2221d8cceb996d08b36200c4ffb57ed33beb62350e3312814d8c6bdcbc";
-const BLF: &str = "10ee8858631dc9e9207001c7e32e233a3167a7311737300534ba292b12c8cf0c";
+pub(crate) const BLF: &str = "10ee8858631dc9e9207001c7e32e233a3167a7311737300534ba292b12c8cf0c";
 const APP_ORIG: &str = "fa5a4a01a2fbcfd44310493eee2ff25b6db9d08bbde17f1bdb9900c8b5858fb8";
-const APP_START: usize = 0x1966a0;
-const WINDOW: usize = 0x60000;
+pub(crate) const APP_START: usize = 0x1966a0;
+pub(crate) const WINDOW: usize = 0x60000;
+pub(crate) const APP_SIZE: usize = 0x1a930;
+pub(crate) const APP_CHECK: usize = 0x1a948;
 const TABLE: usize = 0x1a814;
 fn xor32(bytes: &[u8]) -> u32 {
     bytes
@@ -23,11 +25,15 @@ fn xor32(bytes: &[u8]) -> u32 {
         .iter()
         .fold(0, |x, &b| x ^ u32::from_le_bytes(b))
 }
-fn verify_fbf(mut expected: Vec<u8>, fbf: &[u8], app: &[u8]) -> Result<()> {
+fn verify_fbf(expected: Vec<u8>, fbf: &[u8], app: &[u8]) -> Result<()> {
     ensure!(
         expected.len() == 9534100 && sha256(&expected) == FBF,
         "invalid vendor FBF"
     );
+    verify_patch(expected, fbf, app)
+}
+pub(crate) fn verify_patch(mut expected: Vec<u8>, fbf: &[u8], app: &[u8]) -> Result<()> {
+    ensure!(expected.len() == 9_534_100, "wrong BETA0905 FBF length");
     ensure!(
         (14..=WINDOW).contains(&app.len()) && sha256(app) != APP_ORIG,
         "invalid or roundtrip APP"
@@ -38,8 +44,8 @@ fn verify_fbf(mut expected: Vec<u8>, fbf: &[u8], app: &[u8]) -> Result<()> {
     window[..app.len()].copy_from_slice(app);
     let padded = app.len().next_multiple_of(4);
     let check = xor32(&window[..padded]);
-    expected[0x1a930..0x1a934].copy_from_slice(&(padded as u32).to_le_bytes());
-    expected[0x1a948..0x1a94c].copy_from_slice(&check.to_le_bytes());
+    expected[APP_SIZE..APP_SIZE + 4].copy_from_slice(&(padded as u32).to_le_bytes());
+    expected[APP_CHECK..APP_CHECK + 4].copy_from_slice(&check.to_le_bytes());
     ensure!(expected == fbf, "FBF descriptors or APP differ");
     Ok(())
 }
@@ -90,7 +96,7 @@ type Archive<'a> = ZipArchive<Cursor<&'a [u8]>>;
 
 // Only the two BETA0905 archive layouts are admissible. zip checks the
 // local/central headers and overlaps. Also require contiguous, ordered entries.
-fn archive(bytes: &[u8]) -> Result<Archive<'_>> {
+pub(crate) fn archive(bytes: &[u8]) -> Result<Archive<'_>> {
     ensure!(
         (22..=64 << 20).contains(&bytes.len()),
         "unexpected ZIP size"
@@ -146,7 +152,7 @@ fn archive(bytes: &[u8]) -> Result<Archive<'_>> {
     ensure!(next == zip.central_directory_start(), "ZIP gap or overlap");
     Ok(zip)
 }
-fn member(zip: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
+pub(crate) fn member(zip: &mut Archive<'_>, name: &str) -> Result<Vec<u8>> {
     let file = zip.by_name(name)?;
     let (size, crc) = (file.size(), file.crc32());
     let mut data = Vec::with_capacity(size as usize);

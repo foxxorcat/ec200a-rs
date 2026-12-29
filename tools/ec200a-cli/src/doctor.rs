@@ -136,13 +136,13 @@ fn target() -> Result<String> {
     Ok(lib)
 }
 #[cfg(unix)]
-fn executable(p: &Path) -> bool {
+pub(crate) fn executable(p: &Path) -> bool {
     use std::os::unix::fs::PermissionsExt;
     p.metadata()
         .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
 }
 #[cfg(not(unix))]
-fn executable(p: &Path) -> bool {
+pub(crate) fn executable(p: &Path) -> bool {
     p.is_file()
 }
 fn debugger() -> Result<String> {
@@ -288,6 +288,12 @@ fn inspect(sdk: &crate::Sdk) -> Report {
         debugger(),
         false,
         "Set EC200A_GDB to the Arm GNU Toolchain debugger",
+    );
+    r.add(
+        "EC200A_FOTA_TOOL",
+        crate::fota::tool(None).map(|p| format!("{} (path only)", p.display())),
+        false,
+        "Optional for fota diff only. Set EC200A_FOTA_TOOL to the official adiff executable or use --tool",
     );
     r.add(
         "BETA0002",

@@ -28,6 +28,7 @@
 
 - [更新日志与迁移](../CHANGELOG.md)列出公开版本与待发布变化。
 - [`doctor` 与 `size`](tooling/dev_debug_toolchain.md#diagnostics)用于离线检查环境、分析静态内存和单函数栈帧。用 [`stacks`](tooling/dev_debug_toolchain.md#stacks) 对照已有转储中的 ThreadX 栈高水位。另见[工业集成探针](tooling/dev_debug_toolchain.md#industrial)。
+- [FOTA 主机命令](tooling/dev_debug_toolchain.md#fota-cli)说明同底座 ZIP 比对、官方差分工具配置、清单核验、HTTP 分发与 Port3 推送确认。
 - [FOTA A/B 独立验收探针](../tools/tests/fota_ab_probe/README.md)说明两份 QFlash 包的离线生成、差异检查和升级前后的版本与 NV 哨兵核对方法。另附纯主机 PCM 与 IMA-ADPCM 测试。
 - [工具索引](../tools/README.md)列出构建脚本、离线测试和文档检查入口。
 - [5 分钟新建独立项目](tooling/quickstart.md)介绍 `cargo install --git` 独立安装和仓内 `cargo ec200a` 两条路径，均可一次建项、构建并预检，也可使用离线缓存。

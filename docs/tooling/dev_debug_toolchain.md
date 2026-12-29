@@ -21,7 +21,7 @@
 
 ### 主机工具 ec200a-cli
 
-[核] [独立 Cargo 包](../../tools/ec200a-cli/) 提供 `init`、`new`、`doctor`、`build`、`size`、`flash`、`monitor`、`ramdump`、`stacks` 和 `gdb` 子命令。`workspace.exclude` 将 CLI 与根工作区隔离。根工作区的三个固件库和五个示例使用 `armv7r-none-eabi`，`ec200a-macros` 由主机编译。主机包自带 `[workspace]`、锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从根目录执行 `cargo ec200a` 会自动选用 `--target host-tuple`。直接传主机包清单给 Cargo 时需显式指定该目标。仓库内测试数据和主机缓存写入已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。外部项目测试使用仓库外的临时目录。
+[核] [独立 Cargo 包](../../tools/ec200a-cli/) 提供 `init`、`new`、`doctor`、`build`、`size`、`flash`、[`fota`](#fota-cli)、`monitor`、`ramdump`、`stacks` 和 `gdb` 子命令。`workspace.exclude` 将 CLI 与根工作区隔离。根工作区的三个固件库和五个示例使用 `armv7r-none-eabi`，`ec200a-macros` 由主机编译。主机包自带 `[workspace]`、锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从根目录执行 `cargo ec200a` 会自动选用 `--target host-tuple`。直接传主机包清单给 Cargo 时需显式指定该目标。仓库内测试数据和主机缓存写入已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。外部项目测试使用仓库外的临时目录。
 
 <a id="sdk-mode"></a>
 
@@ -90,7 +90,7 @@ cargo --offline ec200a size --project ../my-board --build --stack-warn 1024 --js
 cargo --offline ec200a size --elf dist/bringup/bringup.elf
 ```
 
-[核] `doctor` 不安装软件、不联网、不枚举串口或启动下载引擎。检查 Rust 版本和宿主、ARM 目标的 `libcore`、objcopy、nm、实际构建用的 Python 与 Capstone / lzma，以及 BETA0002 本地参考包的 SHA-256。工具查找遵循构建命令的环境变量、PATH 和 Rust sysroot。objdump、size 和 GDB 缺失仅告警。Windows 另核下载引擎摘要，缺失或不匹配告警，Unix 跳过。只读检查临时目录与 `tools/scratch` 的访问权限，两个位置都不可用时阻断，权限检查不能保证磁盘空间。正常完成检查后，仅 `FAIL` 令退出码非零。首次运行不创建状态目录。JSON 包含 `mode`、`home`、`vendor`、`scripts`、`venv`、`checks` 和 `summary`，详情可能含本机路径，请先脱敏再分享。
+[核] `doctor` 不安装软件、不联网、不枚举串口或启动下载引擎。检查 Rust 版本和宿主、ARM 目标的 `libcore`、objcopy、nm、实际构建用的 Python 与 Capstone / lzma，以及 BETA0002 本地参考包的 SHA-256。工具查找遵循构建命令的环境变量、PATH 和 Rust sysroot。objdump、size、GDB 和[可选差分工具](#fota-cli)缺失仅告警。Windows 另核下载引擎摘要，缺失或不匹配告警，Unix 跳过。只读检查临时目录与 `tools/scratch` 的访问权限，两个位置都不可用时阻断，权限检查不能保证磁盘空间。正常完成检查后，仅 `FAIL` 令退出码非零。首次运行不创建状态目录。JSON 包含 `mode`、`home`、`vendor`、`scripts`、`venv`、`checks` 和 `summary`，详情可能含本机路径，请先脱敏再分享。
 
 [核] Windows 本机默认临时目录访问被拒，备用目录可用，得到 13 PASS、1 WARN、0 FAIL。仅对本轮进程指定可写临时目录后得到 14 PASS。缺少工具时按输出的 `fix` 处理，离线初始化见[准备缓存](quickstart.md#离线准备)。
 
@@ -155,6 +155,48 @@ __ec200a_trampoline (8) -> worker (152) -> journal (568) -> save (184) -> Fs::nv
 
 [核] `PANIC CHECK` 只读，`PANIC SAVE` 才用 `persist_pending` 写专用双槽并在回读成功后确认。`CONFIG GET` 和 `CONFIG SET <1..3600>` 读写独立的 `node_period`。`ETH SNAP` 只读，`SPI ID` 要求外部 1.8 V 器件、脚 1 软片选和脚 37 悬空。`UDP` 在已有 CID 上做异步 DNS 查询，`TLS` 校验证书和主机名。`RECOVER DEFAULT` 和 `WDT START` 都需要另行确认，窗口 30 秒。前者可能更改共享配置并中断蜂窝，后者监督主任务与工作线程，监督期间禁用维护和软下载。仅在可信本地控制台使用。[未] 整体联调、实际用栈、外部器件响应、断电恢复与看门狗时序均待新板验证。
 
+<a id="fota-cli"></a>
+
+#### 同底座 FOTA 差分、分发与 Port3 验收
+
+[核] [`fota`](../../tools/ec200a-cli/src/fota.rs) 可在仓内和安装版离线使用。仓内将以下 `ec200a-cli` 换成 `cargo --offline ec200a`。准备旧版和新版**完整单层 QFlash ZIP**，例如[探针 A、B 的构建产物](../../tools/tests/fota_ab_probe/README.md)。保留源和目标构建、检查报告与摘要。以下步骤不访问模组，最后一条会启动本机 HTTP 服务，可按 Ctrl+C 退出。
+
+```text
+ec200a-cli fota diff --old old.zip --new new.zip --out dist/dfota --tool <adiff.exe> --json
+ec200a-cli fota inspect --pkg dist/dfota/package.bin --manifest dist/dfota/manifest.json --json
+ec200a-cli fota push --pkg dist/dfota/package.bin --wait-secs 300 --dry-run
+ec200a-cli fota serve --pkg dist/dfota/package.bin --bind 127.0.0.1:8080
+```
+
+[核] 只有 `diff` 需要外部工具。Windows 只接受 `.exe`，Unix 要求可执行权限。拒绝 `.bat` 和 `.cmd`。`--tool` 优先于 `EC200A_FOTA_TOOL`，两者都指向本机有权使用的官方 `adiff` 可执行文件。`doctor` 和 `doctor --json` 只检查环境变量指定的路径，不运行工具，缺失仅 `WARN`，不阻断构建。`init` 不安装差分工具。禁止提交或分发厂商程序、含底座的 ZIP 和差分产物。[推] 运行前独立核实来源和版本。本机核对过的 QPYcom 4.2.0 中 `adiff.exe` 5.8.9 的 SHA-256 为 `38476837a2485b2c508968dcba97d597d21df7e5f54488843feb9b338309c8ba`，其他工具版本的兼容性[未]验证。
+
+[核] [差分入口](../../tools/ec200a-cli/src/fota/diff.rs)与 `flash` 共用 ZIP 路径、大小、CRC 和 FBF 重建检查，在没有 SDK 参考包的机器上也能比较。按[双包检查](../../tools/tests/test_fota_ab.py)核对成员名称、顺序及内容。仅允许 `app.bin` 和对应的 9,534,100 B FBF 变化。两份 FBF 均重算 `0x1966A0` 起的 `0x60000` B APP 窗口、`0xFF` 填充、`0x1A930` 的四字节对齐长度和 `0x1A948` 的 XOR32。新旧 APP 必须不同。OSLO、`updater.bin`、BLF 及其他成员逐字节相同。
+
+[核] 为防止两个输入同时混入其他底座，另以固定的 BETA0002 参考包去掉内层 `<X>/<X>.bin` 后的 23 项为基准。按中央目录顺序，将成员名原始字节、零字节、单字节压缩方法和解压内容的 32 B SHA-256 串接求摘要。`app.bin` 跳过内容摘要，FBF 先把上述三个可变范围置零。基准值为 `5f5998bb45e56a41e092e00117296a78f311d5e4050441760d1f4fd9bc44f09e`。此项检查不能替代 `build` 的 ARM 镜像和 [ZIP 全量校验](../../tools/build/verify_zip.py)。
+
+[核] 工具仅在 `--out` 下的独占临时目录工作，`old/`、`new/` 保留两个 ZIP 的内层目录及原始 BLF。根目录的差分专用 BLF 以原始副本为起点，将第 1、2、3、9、10、11、12、13、14 项的 `Image_Enable` 从 1 改为 0，保留 CRLF 并在末尾再加一个 CRLF。仅当原始和差分版 BLF 的 SHA-256 分别为 `10ee8858631dc9e9207001c7e32e233a3167a7311737300534ba292b12c8cf0c` 和 `f8d650899817f316df3739e9c8b9bd57693a58db187e26ba737ab01892c6309a` 时直接运行以下参数。不调用批处理，不覆盖现有输出。工具退出 0 仍需生成文件并通过包长和对齐检查。
+
+```text
+adiff.exe -f Falcon_EVB_QSPI_Nor_LWG_Only_Nontrusted_PM802_LPDDR2.blf -o old -n new -x dfota_file.bin
+```
+
+[核] 输出 `package.bin` 和 `manifest.json`。`len` 为包字节数，`sha256` 为包摘要，`old_app_sha256`、`new_app_sha256` 对应两个 ZIP 内的压缩 `app.bin`，`base_fw` 为 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905`。`inspect`、`serve` 和 `push` 共用检查，长度与 [HAL Package](../../crates/ec200a-hal/src/fota.rs) 一致，须在 2,056…3,801,088 B 内且按 8 B 对齐。显式 `--manifest` 必须存在，否则自动查找包同目录的 `manifest.json`。清单存在时核对包长、SHA-256、底座、两份 APP 摘要的格式和差异。未提供也未找到清单时，仅报告实测 `len` 和 `sha256`，无法核对原发布值。单凭差分包无法重建 APP 身份，包和清单同时被替换也可能通过检查。**必须从独立可信渠道认证官方清单并核对授权分区、机型和实际运行版本。**
+
+[核] [HTTP 服务](../../tools/ec200a-cli/src/fota/serve.rs)默认 `127.0.0.1:8080`，仅接受 `GET` 和 `HEAD`，固定路径为 `/package.bin` 与 `/manifest.json`，响应带 `Content-Length`。两个资源都取自启动时核对的内存快照。无目录浏览、上传、TLS 或身份认证。[推] `--bind 0.0.0.0:8080` 会暴露到所有 IPv4 接口，仅在隔离网络经授权使用，限制客户端来源，切勿将 HTTP 返回值自身当作信任依据。
+
+[核] [`push`](../../tools/ec200a-cli/src/fota/push.rs) 仅针对[验收探针](../../tools/tests/fota_ab_probe/protocol.rs)的 `FOTA-TEST-A` → `FOTA-TEST-B`。`--dry-run` 使用相同的状态机和模拟应答，不枚举 USB、不开串口、不写设备。**去掉 `--dry-run` 会进入真实写入流程。** 仅在获得单独授权、独占物理 Port3、稳定供电、有备份和恢复途径、已排除待升级项的可恢复样机上执行。需唯一 `2C7C:6005 MI_20`，可加 `--port COMx` 指定必须匹配的端口。检测到 Dump 或多目标时停止。
+
+| [核] 阶段 | 必须满足的条件 |
+|---|---|
+| 基线与暂存 | `PING`、`VER` 确认 A 和完整 BETA0905 版本。发 `FOTA RECV <len> <sha256>` 后等待设备提示，操作者按独立清单另行确认 `FOTA RECV CONFIRM <len> <sha256>`，才允许截断暂存文件 |
+| 传输与校验 | 每个 `READY HEX` 只发一行 `HEX`，每块最多 128 B。末块等 `STAGED FOTA VERIFY` 才发 `FOTA VERIFY` |
+| 持久化与复位 | 收到 `#104=0` 后请求 `FOTA COMMIT`，单独确认 `FOTA COMMIT CONFIRM`。收到 `#105=0` 后请求 `FOTA REBOOT`，排空 I/O 并另行确认 `FOTA REBOOT CONFIRM`。探针复位前无额外 ACK |
+| 重新上线 | `--wait-secs` 默认 300 秒，覆盖 Port3 消失、原 USB 父设备的 Port3 重新出现、`PING` 和 `VER`。仅 `PING` 可周期重发。须看到 B 且完整底座版本相同 |
+
+[核] 三次确认均要求本机交互终端。看到对应提示后，30 秒内输入当次六位提示码、一个空格和完整确认行。提示码只在本机核对，不发给模组。禁止管道、批量粘贴或远程转发。短写、应答错误、超时或拒绝确认均停止，不重发写入、提交和复位。**#105 可能已经改变介质，返回 0 也不能证明安装成功。** [推] 失败后维持供电，保存现场并按厂商流程只读核对。版本切换后仍需另查 NV、业务健康与冷启动。
+
+[核] Windows 本机经新 CLI 和官方工具离线复现 [A → B 的 5,216 B](../abi/fota_abi.md#ab-board) 及 [bringup → os_demo 的 11,016 B](../abi/fota_abi.md#rust-dfota)，均与原样本逐字节相同。A → B 的 `push --dry-run` 共 41 块。默认测试用[合成 ZIP 与假工具](../../tools/ec200a-cli/src/fota/diff_tests.rs)、[Port3 逐步故障注入](../../tools/ec200a-cli/src/fota/push_tests.rs)和[真实回环 HTTP](../../tools/ec200a-cli/tests/fota.rs)，无需厂商材料。[未] 新 CLI 实机推送、分区擦写范围、断电恢复与回滚。旧板记录只覆盖当时的验收路径。
+
 #### 主机平台与端口选择
 
 | 命令 | Windows | Linux / macOS |
@@ -162,6 +204,7 @@ __ec200a_trampoline (8) -> worker (152) -> journal (568) -> save (184) -> Fs::nv
 | `init`、`new`、`build` | 默认准备 Windows 下载工具，可用 `init --no-flash-tools` 跳过 | `init` 自动跳过 QPYcom 与 SWDConsole。调用 `python3` 和不带 `.exe` 后缀的 LLVM 或 GNU ARM 工具 |
 | `flash --dry-run` | 默认同时校验引擎。加 `--no-flash-tools` 时只检查固件和擦除计划 | 自动跳过引擎。两种预检均保留参考包、FBF、BLF、APP、摘要、目录写入和清理检查 |
 | 真实 `flash`、`--probe-console`、下载后直接交接 `--monitor` | [Windows 下载路径](../../tools/ec200a-cli/src/flash/windows.rs)使用 SWDConsole 和 ConPTY | 官方引擎仅支持 Windows。在构建、检查固件或访问设备之前拒绝真实下载 |
+| [`fota`](#fota-cli) | [核] `diff` 已验证本机官方工具。真实 `push` 要求匹配唯一 Port3 | 纯主机检查、HTTP 和模拟推送使用相同代码。[未] 官方原生工具可用性。真实 `push` 要求系统能识别接口和父设备，`--port` 不能跳过检查 |
 | `monitor`、`ramdump` | SetupAPI 选择 `COMx` | [Unix 端口发现](../../tools/ec200a-cli/src/unix.rs)只看系统已经提供的 USB 串口节点。需要相应的驱动和访问权限 |
 | `gdb` | 只读 RSP、自动启动 GNU ARM GDB | 同一协议。需要启动外部调试器时可设 `EC200A_GDB` 指向支持 ARM 的 GDB，如 `gdb-multiarch`。独立 RSP 服务不依赖外部 GDB |
 
@@ -191,6 +234,7 @@ cargo --offline ec200a gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf d
 | [size](../../tools/ec200a-cli/src/size.rs) | 分析静态 RAM、压缩体积、ARM / Thumb-2 单帧和直接调用链 | [合成 ELF 和阈值测试](../../tools/ec200a-cli/tests/diagnostics.rs)，另见[九个目标的离线核对](#diagnostics) |
 | [new / build](../../tools/ec200a-cli/src/project.rs) | [独立项目](quickstart.md)支持 Git 或本地路径依赖和独立锁文件，调用 SDK 打包工具 | [外部集成测试](../../tools/ec200a-cli/tests/project.rs)覆盖 `sync`、`embassy`、`bringup-eth` 模板、中文路径、同名工程隔离、默认和自定义输出及预检 |
 | [flash](../../tools/ec200a-cli/src/flash.rs) | [计划解析](../../tools/ec200a-cli/src/flash/plan.rs) 核对原厂文件、APP 填充、13 项校验字与擦除区。实际下载只在 Windows 隔离运行 SWDConsole | §1.3–1.4，下载与应用存活分别判定 |
+| [fota](../../tools/ec200a-cli/src/fota.rs) | 官方差分工具调用、验包、只读 HTTP 与 Port3 探针推送 | [同底座差分验收](#fota-cli)，新 CLI 的设备流程仅离线模拟 |
 | [monitor](../../tools/ec200a-cli/src/monitor.rs) | 串口双向收发、接收时间戳和日志、重连与 Dump 提示 | [核] [实机自动选口、热复位重连、日志、Ctrl+C 和句柄释放](#accept-demo)。[未] `flash --monitor` 直接交接 |
 | [ramdump](../../tools/ec200a-cli/src/ymodem.rs) | 单个 `2C7C:6000`，单 C 握手、CRC16、重复帧和特殊长度，空终帧 ACK 后回读文件并写 `manifest.json` | §4.3.4，Windows 实机接收与自动复位 |
 | [stacks](../../tools/ec200a-cli/src/stacks.rs) | 只读分析 ThreadX 栈余量、峰值估计和零余量风险，按配对 ELF 标亮 APP 线程 | [填充与静态调用链对照](#stacks) |
@@ -204,7 +248,7 @@ RX 实时输出，CR、LF、CRLF 统一显示为换行，时间戳为 UTC 时分
 
 [核] 官网 BETA0002 下载 ZIP 为 16,432,105 B、4 项。`init` 生成同名的 32,336,134 B、24 项 SDK 参考包，BLF、FBF 和其他成员内容不变。两者完整摘要见[下载校验表](../../vendor/README.md#校验原包)。Rust 预检固定 `vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip` 的完整 SHA-256 为 `98e13a8feb52ff34896277ff57b6d9cafad404cd3b3561faa56a68645961b4a0`。仅接受当前布局的 ZIP32 Store/Deflate。压缩包上限 64 MiB、最多 64 项、单项解压上限 16 MiB、总解压上限 48 MiB。`validate_header_consistency` 检查本地头与中央目录及重叠。另核对连续偏移、路径、重复项（含大小写别名）、顺序、实际长度、CRC32 和成员内容。重新压缩的原厂参考包也会被拒绝。仅依据原厂成员名创建普通文件，原厂 BLF、FBF 和擦写参数不落地修改。
 
-[核] 普通下载仅在两条就绪标志顺序正确、无失败提示、父设备和串口复核一致、引擎存活且未超过 `min(15, timeout)` 秒时尝试一次切换。短写不重试。超时即使退出码为 0 也判失败。`--probe-console --timeout 3` 是另一个会**实际启动引擎**的诊断入口，其前提和限制见 §1.4。
+[核] 普通下载仅在两条就绪标志顺序正确、无失败提示、父设备和串口复核一致、引擎存活且未超过 `min(15, timeout)` 秒时尝试一次切换。短写不重试。引擎报告超时时保留原始错误行。即使退出码为 0，若未收到 `Download Completed successfully` 也判失败，并提示可能超时。两种情况都不自动重试。`--probe-console --timeout 3` 是另一个会**实际启动引擎**的诊断入口，其前提和限制见 §1.4。
 
 #### 工程模板和副作用
 
@@ -248,7 +292,7 @@ cargo test --offline --locked -- --include-ignored
 | [embassy](../../tools/ec200a-cli/template/embassy.rs) | 12,256 | 6,399 | 异步回调、定时回退和 `WORK` 计数 |
 | [bringup-eth](../../tools/ec200a-cli/template/bringup-eth/main.rs) | 41,484 | 20,245 | MDIO、注册与路由、拔线测流和 USB 恢复 |
 
-[核] Windows 主机回归包含 56 个单元测试和 20 个集成测试（含私有样本和外部工程）。默认执行其中 54 个单元测试、4 个诊断测试、3 个新板模板模拟、中英文模板预览和 3 个合成快照进程测试（含 2 个栈分析测试）。测试覆盖监控分行、日志和重连、独立项目全链路、临时目录不可用时的回退与清理、超时与断线的区别、14 组设备清单和额外 ID、真实 Toolhelp 枚举、ConPTY 替身、跨片 VT 和回车、双就绪顺序、厂商超时退出 0、延迟 PONG 及断开、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
+[核] Windows 主机回归包含 63 个单元测试和 24 个集成测试（含私有样本和外部工程）。默认执行其中 61 个单元测试、5 个诊断测试、3 个新板模板模拟、3 个 FOTA 进程测试、中英文模板预览和 3 个合成快照进程测试（含 2 个栈分析测试）。测试覆盖监控分行、日志和重连、独立项目全链路、临时目录不可用时的回退与清理、超时与断线的区别、14 组设备清单和额外 ID、真实 Toolhelp 枚举、ConPTY 替身、跨片 VT 和回车、双就绪顺序、厂商超时退出 0、延迟 PONG 及断开、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
 
 [核] Windows 在隔离目录用 `cargo install --git file:///… --locked --offline ec200a-cli` 实测，Cargo 可发现被根工作区排除的主机包并读取它的独立锁文件。首次检出前需预热 Cargo Git 缓存，即使源是本地文件。独立数据目录初始化前 `doctor` 如实报告缺少固件与 Capstone，使用本地缓存初始化后 14 项通过。三套模板均用 Git 提交锁定两个 SDK 依赖。在应用目录不传 `--project`，构建、预检、调用图均通过，镜像 28/28 含 IRQ1 与 SDK1，ZIP 23/23、原包回环 22/22。脚本缓存复用时内容和修改时间不变。[未] 尚未验证公网安装或通过安装版实刷。
 
@@ -1180,7 +1224,7 @@ cargo --offline ec200a ramdump --wait 60 --timeout 15 --block-timeout 4 --out to
 
 | 优先级 | 交付范围 | 验收条件与停止条件 |
 |---|---|---|
-| P0 已验收 | Rust CLI 主机回归 | Windows 的 56 个单元测试与 20 个集成测试覆盖三种模板、模拟输入和本地样本。见 §1、§3.5 |
+| P0 已验收 | Rust CLI 主机回归 | Windows 的 63 个单元测试与 24 个集成测试覆盖三种模板、FOTA、模拟输入和本地样本。见 §1、§3.5 |
 | P0 已验收 | 本板原厂 Dump 与多线程回放 | §4.3.4 的 21 个文件、自动复位、联网和三项回读均核对。§3.5.2 列出 187 个任务，完成断言和三个 APP 线程回溯 |
 | P0 已验收 | 本板 `net_demo` 全包烧录 | §1.4 记录单次切换、下载成功、重枚举以及独立复核。测试槽保留不构成分区安全承诺 |
 | P0 已验收 | 本板 `periph_demo` 下载后自动就绪探测 | §1.4 的第 2 次 PING 发送后成功，探测窗口内用时 1,193 ms，CLI 退出 0。失败仍须保留尾部输出和现场，禁止自动重刷 |

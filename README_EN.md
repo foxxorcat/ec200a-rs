@@ -129,7 +129,8 @@ Select **Quectel USB REPL Port** (port 3, `MI_20`) at 115200 baud, 8N1, no flow 
 **Planned as boards and applications require (TODO)**
 
 - Verify YT8512H power, clocking, packet transfer and routing alongside 4G on the target board. Test UART2 handshaking and SPI1 loopback. Check [audio routing](docs/abi/audio_pcm_abi.md), PCM clocks, capture and playback data, and late events after close.
-- Extend call event handling, SIM detection and SMS storage selection. The SDK has no [vendor FOTA](docs/abi/fota_abi.md) API yet. APP-only installation, user data retention and recovery after power loss remain unverified.
+- Extend call event handling, SIM detection and SMS storage selection.
+- The development branch includes [host tools for official differential updates](docs/tooling/dev_debug_toolchain.md#fota-cli) and a [HAL API for local submission](docs/hal/hal_api.md#fota). An [A to B board test](docs/abi/fota_abi.md#ab-board) confirmed the version change and retention of one NV record. Live transfers with the new CLI, APP-only writes, retention of all user data and recovery after power loss remain unverified.
 
 **Out of scope (Won't-Do)**
 

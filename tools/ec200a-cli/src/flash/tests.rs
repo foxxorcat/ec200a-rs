@@ -121,9 +121,19 @@ fn ordered_prompt_and_timeout_with_zero_exit() {
         false
     ));
     assert!(!p.line("please plug in USB device", false));
+    assert!(!p.confirmed(false, Some(0)));
+    assert!(
+        p.reason(Some(0))
+            .contains("exit 0 without Download Completed successfully")
+    );
     p.line(
         "SWDConsole download images timeout,please increase timeout time to retry",
         false,
+    );
+    assert!(!p.confirmed(false, Some(0)));
+    assert!(
+        p.reason(Some(0))
+            .contains("SWDConsole download images timeout")
     );
     p.line("Download Completed successfully", false);
     assert!(!p.confirmed(false, Some(0)));

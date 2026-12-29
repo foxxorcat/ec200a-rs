@@ -140,6 +140,18 @@ cargo --offline ec200a size --project ../my-board --top 5 --stack-warn 1024
 | `verify.txt` | ZIP 内容、APP 窗口、FBF 大小和描述符通过 |
 | `verify_orig_roundtrip.txt` | BETA0002 原厂镜像回环通过 |
 
+### 可选的同底座差分预检
+
+[核] 保留两次已通过构建检查的单层 QFlash ZIP，按旧版、新版顺序指定输入。`diff` 需要本机有权使用的官方 `adiff` 可执行文件，可通过 `--tool` 或 `EC200A_FOTA_TOOL` 指定。`doctor` 只检查该可选路径，缺失不阻断构建。已有差分包可直接从 `inspect` 开始。仓内将 `ec200a-cli` 换成 `cargo --offline ec200a`。
+
+```text
+ec200a-cli fota diff --old old.zip --new new.zip --out dist/dfota --tool <adiff.exe>
+ec200a-cli fota inspect --pkg dist/dfota/package.bin --manifest dist/dfota/manifest.json --json
+ec200a-cli fota push --pkg dist/dfota/package.bin --dry-run
+```
+
+[核] 以上命令不访问设备。`push --dry-run` 模拟专用 A/B 探针，普通模板没有该协议。`ec200a-cli fota serve --pkg dist/dfota/package.bin` 默认在 `127.0.0.1:8080` 提供只读 `/package.bin` 和 `/manifest.json`。[推] 仅在可信本机或隔离网络使用，独立认证发布清单。厂商程序、完整 ZIP 和差分包均留在本地。[未] 新 CLI 的实机推送与断电恢复。真实写入会覆盖暂存文件、提交持久化升级并复位，先阅读[三次确认和失败处置](dev_debug_toolchain.md#fota-cli)。
+
 <a id="bringup-eth"></a>
 
 ## 新板首次检查与 D2 测流

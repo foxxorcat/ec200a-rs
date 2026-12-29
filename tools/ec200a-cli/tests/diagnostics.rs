@@ -101,6 +101,7 @@ fn doctor_reports_blockers_and_optional_tools_as_json() {
             .args(["doctor", "--json"])
             .env("EC200A_PYTHON", &missing)
             .env("EC200A_NM", &missing)
+            .env_remove("EC200A_FOTA_TOOL")
             .env("EC200A_GDB", &missing),
     );
     assert_eq!(result.status.code(), Some(1));
@@ -119,6 +120,13 @@ fn doctor_reports_blockers_and_optional_tools_as_json() {
         assert!(find(key)["fix"].as_str().is_some_and(|s| !s.is_empty()));
     }
     assert_eq!(find("arm-none-eabi-gdb")["status"], "WARN");
+    assert_eq!(find("EC200A_FOTA_TOOL")["status"], "WARN");
+    assert!(
+        find("EC200A_FOTA_TOOL")["fix"]
+            .as_str()
+            .unwrap()
+            .contains("--tool")
+    );
     assert_eq!(
         find("SWDConsole.exe")["status"],
         if cfg!(windows) { "WARN" } else { "SKIP" }

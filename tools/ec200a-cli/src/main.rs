@@ -15,6 +15,7 @@ mod common;
 mod doctor;
 mod dump;
 mod flash;
+mod fota;
 mod gdb;
 mod monitor;
 mod platform;
@@ -54,6 +55,9 @@ enum Cli {
     Stacks(stacks::Options),
     /// Windows-only FULL vendor flash (boot, FS and calibration at risk). Use --dry-run for offline checks.
     Flash(flash::Options),
+    /// Create, inspect, serve or push an official BETA0905 differential package.
+    #[command(subcommand)]
+    Fota(fota::Command),
     /// Interactive serial terminal. Auto-select the unique 2C7C:6005 MI_20 REPL.
     Monitor(monitor::Options),
     /// Receive an existing 2C7C:6000 Dump session without triggering a reset.
@@ -98,6 +102,7 @@ fn main() -> Result<()> {
         Cli::Size(a) => size::run(a, args.sdk_root.as_deref()).context("size"),
         Cli::Stacks(a) => stacks::run(a).context("ThreadX stacks"),
         Cli::Flash(a) => flash::run(a, &sdk()?).context("flash"),
+        Cli::Fota(a) => fota::run(a).context("fota"),
         Cli::Monitor(a) => monitor::run(a).context("monitor"),
         Cli::Ramdump(a) => ymodem::run(a).context("ramdump"),
         Cli::Gdb(a) => gdb::run(a, args.sdk_root.as_deref()).context("GDB replay"),

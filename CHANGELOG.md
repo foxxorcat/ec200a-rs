@@ -6,6 +6,7 @@
 
 ### 新增
 
+- [核] [`ec200a-cli fota`](docs/tooling/dev_debug_toolchain.md#fota-cli) 支持同底座 QFlash 包检查、本机官方工具差分、清单核验、只读 HTTP 和 A/B 探针 Port3 推送。`doctor` 增加可选差分工具路径检查。`flash` 区分下载器明确报错与退出码为 0 但缺少成功标记的情况。Windows 离线复现两份原样本，模拟推送与回环 HTTP 验证通过。[未] 新 CLI 的实机推送。
 - [核] [`os_diag` 和 `pm::boot_reason()`](docs/hal/hal_api.md#runtime-health) 支持当前 ThreadX 任务摘要、系统任务计数、当前线程栈水位、OSLO 共享堆占用及峰值、整机开机或复位原因。未知栈水位保留 `None`。通过主机模拟、既有转储回放与独立 ARM 镜像检查。[核] [旧板实测](docs/abi/oslo_capabilities.md#soak-tls) 20 轮 HTTPS 均通过认证并返回 HTTP 200，工作线程填充峰值 3,556 B。静置约 5 分钟，OSLO 空闲堆较基线少 1,440 B。[未] 差额归属、长期回收和中断延迟。
 - [核] [`Pm::power_key_pressed`](docs/hal/hal_api.md#低功耗观测和投票) 在检查底座指纹后读取按键缓存，保留默认长按行为。[`SignalStrength::lte_rssi_dbm`](docs/hal/hal_api.md#modem-services) 从同一份 LTE 样本提取 RSSI，测量字段无效时返回 `None`。
 - [核] [FOTA A/B 验收探针](tools/tests/fota_ab_probe/README.md)离线生成两份完整 QFlash 包，比较包成员和 FBF。固件支持版本查询、NV 哨兵、分块暂存和独立确认的提交与复位。另附纯主机 PCM 提示音与 IMA-ADPCM 参考。[核] [旧板实测](docs/abi/fota_abi.md#ab-board)从 A 升级到 B，再次软复位后仍为 B，BETA0905 底座版本、NV 槽 A、代次 1 及测试哨兵均保持一致。
@@ -15,6 +16,7 @@
 
 ### 文档
 
+- [核] [UART0 调试日志与 UART2 归属](docs/abi/uart_debug_abi.md)核对引导期接收、普通日志门控、异常输出与 AT 通道占用。UART0 屏蔽普通日志后仍可能发出异常信息。[推] 预留 TX 12 供高阻监听，避免将调试口接入生产总线。[未] 无 USB 时的输出时序和测流影响。
 - [核] [旧板 NV 和 Panic 试验](docs/hal/roadmap_and_gaps.md#soak-nv)完成 300 轮 512 B 写入与回读。破坏 B:300 后重启回退至 A:299，Panic 摘要转存后再经软件 WDT 复位仍逐字节一致。[三种复位路径](docs/abi/eth_pm_abi.md#soak-reset)均读到原码 2 `Reset`。[未] 真实断电恢复。
 - [核] [公开 CI](docs/tooling/dev_debug_toolchain.md) 对纯文档分支推送和 PR 只检查链接、锚点和双语 README 预览。代码、ABI 测试数据、标签与手动触发保留双平台检查。
 - [核] 补充[全任务遍历的并发限制](docs/abi/oslo_capabilities.md#runtime-diagnostics)、[FDI 余量查询](docs/abi/eth_pm_abi.md#fdi-space)及 [DRX、频段、SIMDET 的共享 AT 路径](docs/abi/oslo_inventory.md#radio-queries)。这些路径未开放为在线诊断 API。
