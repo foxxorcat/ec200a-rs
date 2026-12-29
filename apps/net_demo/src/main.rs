@@ -31,7 +31,7 @@
 //!   awaits completion with `Timer` polls, so the heartbeat is never blocked.
 //!
 //! No `alloc`, no `#[global_allocator]`: every buffer is a fixed stack array
-//! or a static slot; `Line` builds output lines in a 224-byte stack buffer.
+//! or a static slot; `Line` builds output lines in a 256-byte buffer.
 
 #![no_std]
 #![no_main]
@@ -54,7 +54,7 @@ mod lan;
 mod netmgr;
 mod onchip;
 mod proxy;
-use ec200a_hal::net::{Error, sync};
+use ec200a_hal::net::{Error, cellular::CellInfo, netmgr::NetStats, sync, tls::TlsWorkspace};
 use ec200a_hal::os::{Semaphore, Task};
 use ec200a_hal::{download, port3};
 use ec200a_hal::{peripherals::Peripherals, pm::Pm, rtc::Rtc};
@@ -118,18 +118,18 @@ impl Line {
         }
     }
 
-    fn bytes(mut self, s: &[u8]) -> Self {
+    fn bytes(&mut self, s: &[u8]) -> &mut Self {
         let take = core::cmp::min(s.len(), self.buf.len() - self.n);
         self.buf[self.n..self.n + take].copy_from_slice(&s[..take]);
         self.n += take;
         self
     }
 
-    fn s(self, s: &str) -> Self {
+    fn s(&mut self, s: &str) -> &mut Self {
         self.bytes(s.as_bytes())
     }
 
-    fn u(self, mut v: u32) -> Self {
+    fn u(&mut self, mut v: u32) -> &mut Self {
         let mut tmp = [0u8; 10];
         let mut i = tmp.len();
         loop {
@@ -143,7 +143,7 @@ impl Line {
         self.bytes(&tmp[i..])
     }
 
-    fn hex(self, value: u32) -> Self {
+    fn hex(&mut self, value: u32) -> &mut Self {
         let mut out = [0; 8];
         for (i, digit) in out.iter_mut().enumerate() {
             *digit = b"0123456789ABCDEF"[((value >> (28 - i * 4)) & 15) as usize];
@@ -151,7 +151,7 @@ impl Line {
         self.bytes(&out)
     }
 
-    fn i(self, v: i32) -> Self {
+    fn i(&mut self, v: i32) -> &mut Self {
         if v < 0 {
             self.s("-").u(v.unsigned_abs())
         } else {
@@ -159,27 +159,27 @@ impl Line {
         }
     }
 
-    fn identifier(self, id: Result<Identifier, Error>) -> Self {
+    fn identifier(&mut self, id: Result<Identifier, Error>) -> &mut Self {
         match id {
             Ok(id) => self.bytes(id.as_bytes()),
             Err(e) => self.s("err(").i(e.code()).s(")"),
         }
     }
 
-    fn reading(self, value: Option<i32>) -> Self {
+    fn reading(&mut self, value: Option<i32>) -> &mut Self {
         match value {
             Some(n) => self.i(n),
             None => self.s("n/a"),
         }
     }
 
-    fn ip(mut self, ip: Ipv4Addr) -> Self {
+    fn ip(&mut self, ip: Ipv4Addr) -> &mut Self {
         let o = ip.octets();
-        self = self.u(o[0] as u32).s(".").u(o[1] as u32).s(".");
+        self.u(o[0] as u32).s(".").u(o[1] as u32).s(".");
         self.u(o[2] as u32).s(".").u(o[3] as u32)
     }
 
-    fn send(self) {
+    fn send(&self) {
         Self::send_bytes(&self.buf[..self.n]);
     }
 
@@ -385,9 +385,9 @@ async fn listen_async() -> Result<(), Error> {
 
 /// Only an explicit USB INFO command reveals these identifiers. CSQ may wait
 /// on OSLO's internal AT channel, so collect every field on the worker.
-fn run_info(modem: &Modem) -> Line {
+fn run_info<'a>(line: &'a mut Line, modem: &Modem) -> &'a mut Line {
     let ids = modem.identifiers();
-    let line = Line::new()
+    let line = line
         .s("INFO IMEI=")
         .identifier(ids.imei)
         .s(" ICCID=")
@@ -423,6 +423,20 @@ pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
     let Some(p) = Peripherals::take() else {
         fatal(-16)
     };
+    struct Scratch {
+        cells: CellInfo,
+        tls: Option<TlsWorkspace>,
+        text: [u8; 480],
+    }
+    static mut WORK: Scratch = Scratch {
+        cells: CellInfo::empty(),
+        tls: None,
+        text: [0; 480],
+    };
+    let ptr = &raw mut WORK;
+    // SAFETY: the unique consumer (also guarded by Peripherals::take) owns
+    // these workspaces for its lifetime. No references escape the job loop.
+    let Scratch { cells, tls, text } = unsafe { &mut *ptr };
     let pm = Pm::new(p.pm);
     let mut fs = ec200a_hal::fs::Fs::new(p.fs);
     let mut rtc = Rtc::new(p.rtc);
@@ -445,25 +459,46 @@ pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
         let mut rlen = 0usize;
         let mut result_ip = 0u32;
         let mut result_ms = 0u32;
-        let mut result = [0u8; RESULT_MAX];
+        // SAFETY: JOB_BUSY grants exclusive access until JOB_DONE (Release).
+        let result = unsafe { &mut *st.result.get() };
+        result.fill(0);
 
         match kind {
             JOB_INFO | JOB_HTTPS | JOB_HTTPS_ASYNC | JOB_HTTPS_INSECURE | JOB_LISTEN | JOB_CELL
             | JOB_NITZ | JOB_PWR | JOB_USBNET | JOB_NV | JOB_STATUS => {
+                let line = &mut Line::new();
                 let info = match kind {
-                    JOB_STATUS => run_status(st, &modem),
-                    JOB_INFO => run_info(&modem),
-                    JOB_HTTPS => https::run_https(st, host, https::Mode::Verified),
-                    JOB_HTTPS_ASYNC => https::run_https(st, host, https::Mode::Async),
-                    JOB_HTTPS_INSECURE => https::run_https(st, host, https::Mode::Insecure),
-                    JOB_CELL => onchip::cell(&modem),
-                    JOB_NITZ => onchip::nitz(&modem, &mut rtc),
-                    JOB_PWR => onchip::power(&pm),
-                    JOB_USBNET => onchip::usbnet(host),
-                    JOB_NV => diagnostics::nv_job(&mut fs, host),
+                    JOB_STATUS => run_status(line, st, &modem),
+                    JOB_INFO => run_info(line, &modem),
+                    JOB_HTTPS => https::run_https(
+                        line,
+                        st,
+                        tls.get_or_insert_with(TlsWorkspace::new),
+                        host,
+                        https::Mode::Verified,
+                    ),
+                    JOB_HTTPS_ASYNC => https::run_https(
+                        line,
+                        st,
+                        tls.get_or_insert_with(TlsWorkspace::new),
+                        host,
+                        https::Mode::Async,
+                    ),
+                    JOB_HTTPS_INSECURE => https::run_https(
+                        line,
+                        st,
+                        tls.get_or_insert_with(TlsWorkspace::new),
+                        host,
+                        https::Mode::Insecure,
+                    ),
+                    JOB_CELL => onchip::cell(line, &modem, cells),
+                    JOB_NITZ => onchip::nitz(line, &modem, &mut rtc),
+                    JOB_PWR => onchip::power(line, &pm),
+                    JOB_USBNET => onchip::usbnet(line, host),
+                    JOB_NV => diagnostics::nv_job(line, &mut fs, host),
                     _ => match listen_sync() {
-                        Ok(()) => Line::new().s("LISTEN sync OK"),
-                        Err(e) => Line::new().s("LISTEN sync err=").i(e.code()),
+                        Ok(()) => line.s("LISTEN sync OK"),
+                        Err(e) => line.s("LISTEN sync err=").i(e.code()),
                     },
                 };
                 rlen = info.n;
@@ -484,7 +519,8 @@ pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
                 }
             },
             JOB_SMS => {
-                rlen = diagnostics::sms_job(host, &mut result);
+                rlen = diagnostics::sms_job(host, result, text);
+                text.fill(0);
                 result_ms = elapsed_ms_since(start);
             }
             JOB_SYNC => match run_sync(host, &mut result[..RESP_MAX]) {
@@ -527,24 +563,13 @@ pub unsafe extern "C" fn net_bg_worker(_arg: usize) {
             }
         }
         args.fill(0);
-        publish(st, &result, rlen, result_ip, result_ms, err);
+        publish(st, rlen, result_ip, result_ms, err);
     }
 }
 
 /// Publish job results (stored before the release-store of `JOB_DONE`).
-fn publish(
-    st: &NetState,
-    result: &[u8; RESULT_MAX],
-    rlen: usize,
-    result_ip: u32,
-    result_ms: u32,
-    err: i32,
-) {
+fn publish(st: &NetState, rlen: usize, result_ip: u32, result_ms: u32, err: i32) {
     let n = rlen.min(RESULT_MAX);
-    if n > 0 {
-        let rp = unsafe { &mut *st.result.get() };
-        rp[..n].copy_from_slice(&result[..n]);
-    }
     st.result_len.store(n as u32, Ordering::Relaxed);
     st.result_ip.store(result_ip, Ordering::Relaxed);
     st.result_ms.store(result_ms, Ordering::Relaxed);
@@ -612,27 +637,25 @@ fn pick_host(arg: &[u8]) -> Result<&[u8], ()> {
 }
 
 #[inline(never)]
-fn run_status(st: &NetState, modem: &Modem) -> Line {
-    let mut line = Line::new().s("net status: ");
+fn run_status<'a>(line: &'a mut Line, st: &NetState, modem: &Modem) -> &'a mut Line {
+    line.s("net status: ");
     match modem.sim_status() {
-        Ok(s) => line = line.s("sim=").u(s.code()),
-        Err(e) => line = line.s("sim_err=").i(e.code()),
-    }
+        Ok(s) => line.s("sim=").u(s.code()),
+        Err(e) => line.s("sim_err=").i(e.code()),
+    };
     match modem.network_status() {
-        Ok(n) => {
-            line = line
-                .s(" reg_a=")
-                .u(n.reg_a() as u32)
-                .s(" reg_b=")
-                .u(n.reg_b() as u32)
-                .s(" reg=")
-                .u(n.is_registered() as u32);
-        }
-        Err(e) => line = line.s(" net_err=").i(e.code()),
-    }
+        Ok(n) => line
+            .s(" reg_a=")
+            .u(n.reg_a() as u32)
+            .s(" reg_b=")
+            .u(n.reg_b() as u32)
+            .s(" reg=")
+            .u(n.is_registered() as u32),
+        Err(e) => line.s(" net_err=").i(e.code()),
+    };
     // The DIAL result is historical. Sample the current PDP on net_bg and
     // never show the previous lease as current after a disconnect.
-    line = match modem.query_data_call(IP_VERSION_BOTH) {
+    let line = match modem.query_data_call(IP_VERSION_BOTH) {
         Ok(info) => {
             let active = info.is_active();
             st.online.store(active, Ordering::Release);
@@ -946,7 +969,7 @@ async fn heartbeat_task() {
     }
 }
 
-async fn dispatch_line(st: &'static NetState, line: &[u8]) {
+async fn dispatch_line(stats: &mut NetStats, st: &'static NetState, line: &[u8]) {
     // Trim ASCII spaces/tabs/CR at both ends.
     let mut l = line;
     while let Some((&f, rest)) = l.split_first() {
@@ -988,7 +1011,7 @@ async fn dispatch_line(st: &'static NetState, line: &[u8]) {
         b"NITZ" if arg.is_empty() => worker_line(st, JOB_NITZ, b"").await,
         b"PWR" if arg.is_empty() => worker_line(st, JOB_PWR, b"").await,
         b"EVENTS" if arg.is_empty() => diagnostics::events(st.registrations),
-        b"NETSTAT" if arg.is_empty() => netmgr::netstat().await,
+        b"NETSTAT" if arg.is_empty() => netmgr::netstat(stats).await,
         b"FW" if arg == b"DUMP" => netmgr::dump().await,
         b"PROXY" => {
             let Some(route) = proxy::Route::parse(arg) else {
@@ -997,7 +1020,7 @@ async fn dispatch_line(st: &'static NetState, line: &[u8]) {
                     .send();
                 return;
             };
-            if !ec200a_hal::net::netmgr::netstat().is_ok_and(|s| route.ready(&s)) {
+            if !ec200a_hal::net::netmgr::netstat_into(stats).is_ok_and(|()| route.ready(stats)) {
                 Line::new()
                     .s("PROXY refused, check USB/ETH/WAN with NETSTAT\r\n")
                     .send();
@@ -1078,6 +1101,8 @@ async fn dispatch_line(st: &'static NetState, line: &[u8]) {
 #[embassy_executor::task]
 async fn shell_task() {
     let st = state();
+    // Owned by the statically allocated shell future, including between rows.
+    let mut stats = NetStats::empty();
     let mut framer = Framer::new();
     loop {
         Timer::after_millis(10).await;
@@ -1099,14 +1124,14 @@ async fn shell_task() {
             }
             for &b in &tmp[..got as usize] {
                 match framer.feed(b) {
-                    Ok(Some(line)) => dispatch_line(st, line).await,
+                    Ok(Some(line)) => dispatch_line(&mut stats, st, line).await,
                     Ok(None) => (),
                     Err(()) => Line::new().s("ERR malformed or long command\r\n").send(),
                 }
             }
             if unsafe { port3::rx_len() } == 0 {
                 if let Some(line) = framer.bare() {
-                    dispatch_line(st, line).await;
+                    dispatch_line(&mut stats, st, line).await;
                 }
                 break;
             }

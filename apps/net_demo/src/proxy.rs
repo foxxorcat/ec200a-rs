@@ -68,7 +68,8 @@ impl Route {
             Ok(stage) => (stage, None),
             Err((stage, error)) => (stage, Some(error)),
         };
-        let line = Line::new()
+        let mut line = Line::new();
+        let line = line
             .s("PROXY END ")
             .s(stage)
             .s(" up=")
@@ -158,7 +159,7 @@ struct Report {
 }
 
 impl Report {
-    fn source(&self, line: Line) -> Line {
+    fn source<'a>(&self, line: &'a mut Line) -> &'a mut Line {
         let line = line.s(" up_local=");
         match self.local {
             Some(Ok(addr)) => line.ip(*addr.ip()).s(":").u(addr.port().into()),

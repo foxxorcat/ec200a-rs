@@ -54,13 +54,14 @@ async fn serve_once(port: u16) -> Result<SocketAddrV4, Error> {
     let eof = with_timeout(Duration::from_millis(500), drain_headers(&mut client))
         .await
         .unwrap_or(Ok(false))?;
-    let body = Line::new()
-        .s("EC200A peer=")
+    let mut body = Line::new();
+    body.s("EC200A peer=")
         .ip(*peer.ip())
         .s(":")
         .u(peer.port().into())
         .s("\r\n");
-    let response = Line::new()
+    let mut response = Line::new();
+    response
         .s("HTTP/1.0 200 OK\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: ")
         .u(body.n as u32)
         .s("\r\n\r\n")
@@ -91,7 +92,8 @@ pub(super) async fn listen(arg: &[u8]) {
         Line::new().s("ERR LISTEN LAN [1..65535]\r\n").send();
         return;
     };
-    let line = Line::new().s("LISTEN LAN");
+    let mut line = Line::new();
+    line.s("LISTEN LAN");
     match with_timeout(Duration::from_secs(30), serve_once(port)).await {
         Ok(Ok(peer)) => line
             .s(" OK peer=")

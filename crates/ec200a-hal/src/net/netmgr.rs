@@ -243,15 +243,37 @@ pub struct NetStats {
 /// consistency check. No atomicity across interfaces or across a redial.
 #[inline(never)]
 pub fn netstat() -> Result<NetStats, Error> {
+    let mut stats = NetStats::empty();
+    netstat_into(&mut stats)?;
+    Ok(stats)
+}
+
+impl NetStats {
+    /// Unsampled slots for [`netstat_into`]. No driver counters are valid yet.
+    pub const fn empty() -> Self {
+        Self {
+            usb: Ok(None),
+            eth: Ok(None),
+            wan: [Ok(None); 32],
+            usb_traffic: Err(Error::Unstable),
+            eth_traffic: Err(Error::Unstable),
+            wan_traffic: Err(Error::Unstable),
+        }
+    }
+}
+
+/// Like [`netstat`], without a large return value. A fingerprint error
+/// leaves the previous snapshot untouched. Only consume results on success.
+#[inline(never)]
+pub fn netstat_into(out: &mut NetStats) -> Result<(), Error> {
     check_firmware()?;
-    Ok(NetStats {
-        usb: interface(abi::USB, *b"pc", abi::LAN_INPUT),
-        eth: interface(abi::ETH, *b"et", abi::LAN_INPUT),
-        wan: core::array::from_fn(|i| {
-            interface(abi::WAN + i * abi::STRIDE, *b"nw", abi::WAN_INPUT)
-        }),
-        usb_traffic: traffic(abi::USB_STATS),
-        eth_traffic: traffic(abi::ETH_STATS),
-        wan_traffic: traffic(abi::WAN_STATS),
-    })
+    out.usb = interface(abi::USB, *b"pc", abi::LAN_INPUT);
+    out.eth = interface(abi::ETH, *b"et", abi::LAN_INPUT);
+    for (i, slot) in out.wan.iter_mut().enumerate() {
+        *slot = interface(abi::WAN + i * abi::STRIDE, *b"nw", abi::WAN_INPUT);
+    }
+    out.usb_traffic = traffic(abi::USB_STATS);
+    out.eth_traffic = traffic(abi::ETH_STATS);
+    out.wan_traffic = traffic(abi::WAN_STATS);
+    Ok(())
 }

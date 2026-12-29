@@ -2327,27 +2327,38 @@ def checks_net_demo(img, ck):
 
     # SMS and NV side effects belong exclusively to explicit worker jobs.
     # Require both directions of the edges, including any direct tail calls.
-    sms = find1('11diagnostics7sms_job')
-    nv = find1('11diagnostics6nv_job')
-    required = {'ql_sms_get_msg_status', 'ql_get_sms_center_address',
-                'ql_get_sms_save_location_and_nums', 'ql_search_sms_pdu_message',
-                'ql_get_sms_msg_mode', 'ql_set_sms_msg_mode', 'ql_sms_send_pdu_msg'}
-    missing = required - (cnames(full(sms)) if sms else set())
-    if not nv or not all(has(cnames(full(nv)), k) for k in ('7NvStore4save', '7NvStore4load')):
-        missing.add('NV A/B save and reload')
-    for job in (sms, nv):
-        if not job or short(job) not in bg_calls:
-            missing.add('worker job')
+    # Check every edge across the isolated stack frames and reject any
+    # other caller of the mutating primitives, including direct tail jumps.
+    sms = '11diagnostics7sms_job'
+    info = '11diagnostics8sms_info'
+    read = '11diagnostics8read_sms'
+    pdu = '3net3sms4read'
+    nv = '11diagnostics6nv_job'
+    verify = '11diagnostics12verify_saved'
+    required = {
+        'net_bg_worker': (sms, nv),
+        sms: (info, read, 'ql_get_sms_msg_mode', 'ql_set_sms_msg_mode', 'ql_sms_send_pdu_msg'),
+        info: ('ql_sms_get_msg_status', 'ql_get_sms_center_address', 'ql_get_sms_save_location_and_nums'),
+        read: (pdu,),
+        pdu: ('ql_search_sms_pdu_message', 'ql_get_sms_msg_mode', 'ql_set_sms_msg_mode'),
+        nv: ('7NvStore4save', '7NvStore4load', verify),
+        verify: ('7NvStore4load',),
+    }
+    missing = set()
+    owners = {}
+    for parent, children in required.items():
+        calls = cnames(body(parent))
+        for child in children:
+            if not has(calls, child):
+                missing.add(parent + ' -> ' + child)
+            owners.setdefault(child, []).append(parent)
     for stub in ('quectel_nv_fat_read_file', 'quectel_nv_fat_write_file', 'quectel_nv_fat_file_is_exist'):
         if stub not in syms:
             missing.add(stub)
-    owners = {**{k: ('11diagnostics7sms_job',) for k in required},
-              '11diagnostics7sms_job': ('net_bg_worker',), '11diagnostics6nv_job': ('net_bg_worker',),
-              '7NvStore4save': ('11diagnostics6nv_job',),
-              'quectel_nv_fat_write_file': ('7NvStore4save',),
-              'quectel_nv_fat_read_file': ('7NvStore4read',),
-              'ql_stop_data_call': ('net_bg_worker', 'Modem14stop_data_call'),
-              'Modem14stop_data_call': ('net_bg_worker',)}
+    owners.update({'quectel_nv_fat_write_file': ('7NvStore4save',),
+                   'quectel_nv_fat_read_file': ('7NvStore4read',),
+                   'ql_stop_data_call': ('net_bg_worker', 'Modem14stop_data_call'),
+                   'Modem14stop_data_call': ('net_bg_worker',)})
     unexpected = [k for k in ('ql_sms_delete_msg', 'quectel_nv_fat_delete_file') if k in syms]
     netmgr_prefix = '10ec200a_hal3net6netmgr'
     netmgr_callers = []
@@ -2356,7 +2367,7 @@ def checks_net_demo(img, ck):
             continue
         for callee in cnames(full(caller)):
             if netmgr_prefix in callee and netmgr_prefix not in caller:
-                if caller != disp or not callee.endswith(('6netmgr8firewall', '6netmgr7netstat')):
+                if caller != disp or not callee.endswith(('6netmgr8firewall', '6netmgr12netstat_into')):
                     netmgr_callers.append((caller, callee))
             for sub, allowed in owners.items():
                 if sub in callee and not any(owner in caller for owner in allowed):
@@ -2370,7 +2381,7 @@ def checks_net_demo(img, ck):
     problems = netmgr_callers
     netmgr = {n for n in a2n.values() if netmgr_prefix in n and 'Thunk' not in n}
     guard, load, table, dump, stats = [img.find_code(netmgr_prefix, part) for part in
-        ('14check_firmware', '4word', '12sample_table', '8firewall', '7netstat')]
+        ('14check_firmware', '4word', '12sample_table', '8firewall', '12netstat_into')]
     if not all((guard, load, table, dump, stats, disp)):
         problems.append('missing netmgr symbols')
     else:

@@ -3,12 +3,12 @@
 use super::Line;
 use ec200a_hal::net::{
     Error,
-    cellular::Modem,
+    cellular::{CellInfo, Modem},
     usbnet::{UsbNet, WorkType},
 };
 use ec200a_hal::{pm::Pm, rtc::Rtc};
 
-fn text(line: Line, raw: &[u8]) -> Line {
+fn text<'a>(line: &'a mut Line, raw: &[u8]) -> &'a mut Line {
     match core::str::from_utf8(raw) {
         Ok("") => line.s("n/a"),
         Ok(s) if !s.chars().any(char::is_control) => line.s(s),
@@ -17,8 +17,8 @@ fn text(line: Line, raw: &[u8]) -> Line {
 }
 
 #[inline(never)]
-pub(super) fn cell(modem: &Modem) -> Line {
-    let line = Line::new().s("CELL");
+pub(super) fn cell<'a>(line: &'a mut Line, modem: &Modem, cells: &mut CellInfo) -> &'a mut Line {
+    let line = line.s("CELL");
     let line = match modem.operator_name() {
         Ok(op) => {
             let line = text(line.s(" op="), op.name());
@@ -27,10 +27,9 @@ pub(super) fn cell(modem: &Modem) -> Line {
         }
         Err(e) => line.s(" op_err=").i(e.code()),
     };
-    let cells = match modem.cell_info() {
-        Ok(c) => c,
-        Err(e) => return line.s(" cells_err=").i(e.code()),
-    };
+    if let Err(e) = modem.cell_info_into(cells) {
+        return line.s(" cells_err=").i(e.code());
+    }
     let line = line
         .s(" GSM=")
         .u(cells.gsm_raw().len() as u32)
@@ -53,24 +52,24 @@ pub(super) fn cell(modem: &Modem) -> Line {
         None => line.s(" serving=n/a"),
     };
     let neighbors = cells.neighbors_lte();
-    let mut line = line.s(" neighbors=").u(neighbors.clone().count() as u32);
+    let line = line.s(" neighbors=").u(neighbors.clone().count() as u32);
     for c in neighbors {
         // Bounded PCI/strength summary. Retain the total even if elided.
         if line.n + 26 > super::RESP_MAX {
             return line.s(" ...");
         }
-        line = line.s(" ").u(c.pci).s("/").i(c.strength);
+        line.s(" ").u(c.pci).s("/").i(c.strength);
     }
     line
 }
 
-fn two(line: Line, v: u8) -> Line {
+fn two(line: &mut Line, v: u8) -> &mut Line {
     let line = if v < 10 { line.s("0") } else { line };
     line.u(v.into())
 }
 
-pub(super) fn nitz(modem: &Modem, rtc: &mut Rtc<'_>) -> Line {
-    let line = Line::new().s("NITZ");
+pub(super) fn nitz<'a>(line: &'a mut Line, modem: &Modem, rtc: &mut Rtc<'_>) -> &'a mut Line {
+    let line = line.s("NITZ");
     let line = match modem.nitz_time() {
         Ok(t) => line
             .s(" network=")
@@ -98,9 +97,8 @@ pub(super) fn nitz(modem: &Modem, rtc: &mut Rtc<'_>) -> Line {
     }
 }
 
-pub(super) fn power(pm: &Pm<'_>) -> Line {
-    Line::new()
-        .s("PWR VBAT=")
+pub(super) fn power<'a>(line: &'a mut Line, pm: &Pm<'_>) -> &'a mut Line {
+    line.s("PWR VBAT=")
         .u(pm.get_vbatt())
         .s("mV power_on=")
         .i(pm.power_on_reason())
@@ -108,7 +106,7 @@ pub(super) fn power(pm: &Pm<'_>) -> Line {
         .i(pm.power_down_reason())
 }
 
-fn reading(line: Line, result: Result<u8, Error>) -> Line {
+fn reading(line: &mut Line, result: Result<u8, Error>) -> &mut Line {
     match result {
         Ok(v) => line.u(v.into()),
         Err(e) => line.s("err(").i(e.code()).s(")"),
@@ -116,9 +114,9 @@ fn reading(line: Line, result: Result<u8, Error>) -> Line {
 }
 
 #[inline(never)]
-pub(super) fn usbnet(args: &[u8]) -> Line {
+pub(super) fn usbnet<'a>(line: &'a mut Line, args: &[u8]) -> &'a mut Line {
     let mut usb = UsbNet;
-    let line = Line::new().s("USBNET");
+    let line = line.s("USBNET");
     let (result, message) = match args {
         b"" => {
             let state = usb.snapshot();

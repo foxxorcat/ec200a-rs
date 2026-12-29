@@ -421,9 +421,14 @@ fn lte_views_deduplicate_identities_without_losing_unknown_flags() {
     raw[LTE] = 1;
     raw[LTE + 1] = 11;
     assert!(matches!(snapshot(raw), Err(Error::InvalidArg)));
+    let mut buffer = CellInfo::empty();
+    assert_eq!(modem.cell_info_into(&mut buffer), Err(Error::InvalidArg));
+    assert!(buffer.lte().is_empty());
     for count in [3, 6] {
         raw[LTE + 1] = count;
         let cells = snapshot(raw).unwrap();
+        modem.cell_info_into(&mut buffer).unwrap();
+        assert_eq!(buffer.lte().len(), count as usize);
         assert_eq!(cells.lte().len(), count as usize);
         assert_eq!(cells.serving_cells_lte().count(), 1);
         assert_eq!(cells.neighbors_lte().count(), 0);

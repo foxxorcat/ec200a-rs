@@ -2,7 +2,7 @@
 use super::{Line, Timer};
 use ec200a_hal::net::netmgr::{self, Endpoint, Error, Slot, Traffic};
 
-fn report(line: Line, err: Error) {
+fn report(line: &mut Line, err: Error) {
     line.s(match err {
         Error::FirmwareMismatch => " BETA0905 fingerprint mismatch",
         Error::Unstable => " unstable, retry",
@@ -12,7 +12,7 @@ fn report(line: Line, err: Error) {
     .send();
 }
 
-fn endpoint(line: Line, ep: Endpoint) -> Line {
+fn endpoint(line: &mut Line, ep: Endpoint) -> &mut Line {
     line.ip(ep.address)
         .s("/")
         .ip(ep.mask)
@@ -39,7 +39,8 @@ pub(super) async fn dump() {
     for (i, row) in table.rules.iter().enumerate() {
         Timer::after_millis(10).await;
         let rule = row.decode();
-        let line = Line::new()
+        let line = &mut Line::new();
+        let line = line
             .s("FW[")
             .u(i as u32)
             .s("] en=")
@@ -47,16 +48,16 @@ pub(super) async fn dump() {
             .s(" proto=")
             .u(rule.protocol as u32);
         let line = endpoint(line.s(" src="), rule.source);
-        let mut line = endpoint(line.s(" dst="), rule.destination).s(" raw=");
+        let line = endpoint(line.s(" dst="), rule.destination).s(" raw=");
         for w in row.0 {
-            line = line.hex(w.swap_bytes()); // increasing addresses, including padding
+            line.hex(w.swap_bytes()); // increasing addresses, including padding
         }
         line.s("\r\n").send();
     }
     Line::new().s("FW END rows=16\r\n").send();
 }
 
-fn slot(line: Line, result: Slot) {
+fn slot(line: &mut Line, result: Slot) {
     match result {
         Ok(Some(s)) => line
             .s(" ip=")
@@ -78,7 +79,7 @@ fn slot(line: Line, result: Slot) {
     }
 }
 
-fn decimal(line: Line, mut n: u64) -> Line {
+fn decimal(line: &mut Line, mut n: u64) -> &mut Line {
     let mut digits = [0; 20];
     let mut pos = digits.len();
     loop {
@@ -92,7 +93,8 @@ fn decimal(line: Line, mut n: u64) -> Line {
 }
 
 fn totals(label: &str, result: Result<Traffic, Error>) {
-    let line = Line::new().s(label).s(" bytes/packets");
+    let line = &mut Line::new();
+    let line = line.s(label).s(" bytes/packets");
     match result {
         Ok(t) => {
             let line = decimal(line.s(" RX="), t.rx_bytes).s("/").u(t.rx_packets);
@@ -107,11 +109,10 @@ fn totals(label: &str, result: Result<Traffic, Error>) {
     }
 }
 
-pub(super) async fn netstat() {
-    let stats = match netmgr::netstat() {
-        Ok(s) => s,
-        Err(e) => return report(Line::new().s("NETSTAT"), e),
-    };
+pub(super) async fn netstat(stats: &mut netmgr::NetStats) {
+    if let Err(e) = netmgr::netstat_into(stats) {
+        return report(Line::new().s("NETSTAT"), e);
+    }
     Line::new()
         .s("NETSTAT driver counters, WAN shared across PDPs\r\n")
         .send();

@@ -142,28 +142,28 @@ impl Line {
     fn new() -> Self {
         Self(String::new())
     }
-    fn s(mut self, v: &str) -> Self {
+    fn s(&mut self, v: &str) -> &mut Self {
         self.0.push_str(v);
         self
     }
-    fn u(self, v: u32) -> Self {
+    fn u(&mut self, v: u32) -> &mut Self {
         self.s(&v.to_string())
     }
-    fn i(self, v: i32) -> Self {
+    fn i(&mut self, v: i32) -> &mut Self {
         self.s(&v.to_string())
     }
-    fn reading(self, v: Option<i32>) -> Self {
+    fn reading(&mut self, v: Option<i32>) -> &mut Self {
         match v {
             Some(n) => self.i(n),
             None => self.s("n/a"),
         }
     }
-    fn ip(self, v: Ipv4Addr) -> Self {
+    fn ip(&mut self, v: Ipv4Addr) -> &mut Self {
         self.s(&v.to_string())
     }
-    fn send(self) {
+    fn send(&self) {
         assert!(self.0.len() <= 256);
-        model().last = self.0;
+        model().last.clone_from(&self.0);
     }
 }
 

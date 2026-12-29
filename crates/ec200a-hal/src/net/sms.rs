@@ -123,6 +123,8 @@ fn pdu_transaction(send: bool, op: impl FnOnce() -> i32) -> Result<(), Error> {
 
 /// Read in the current CPMS read store. May mark a message read. The caller
 /// must match the storage and index convention to the actual SIM/ME record.
+// Keep the 513-byte OSLO buffer out of the caller's decoding/formatting frame.
+#[inline(never)]
 pub fn read(index: u16) -> Result<Pdu, Error> {
     if index == u16::MAX {
         return Err(Error::InvalidArg);

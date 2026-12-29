@@ -44,7 +44,7 @@ pub(super) async fn event_task(mut events: Events) {
 }
 
 fn print_event(event: Event) {
-    let line = Line::new();
+    let mut line = Line::new();
     match event {
         Event::Pdp { cid, status } => line.s("PDP cid=").u(cid).s(" status=").i(status),
         Event::Network {
@@ -127,16 +127,17 @@ pub(super) fn events(results: [i32; 4]) {
     }
 }
 
-fn sms_info() -> Line {
+#[inline(never)]
+fn sms_info(line: &mut Line) -> &mut Line {
     let status = sms::status();
-    let line = Line::new()
+    let line = line
         .s("SMS status=")
         .i(status)
         .s(" ready=")
         .u((status == 0) as u32)
         .s(" SMSC=");
     let mut address = [0; 258];
-    let mut line = match sms::center_address(&mut address) {
+    let line = match sms::center_address(&mut address) {
         Ok(number) => line.s(number),
         Err(e) => line.s("err=").i(e.code()),
     }
@@ -144,8 +145,7 @@ fn sms_info() -> Line {
     match sms::usage() {
         Ok(u) => {
             for (name, store) in [(" rd=", u.read), (" wr=", u.write), (" rx=", u.receive)] {
-                line = line
-                    .s(name)
+                line.s(name)
                     .s(store.name().unwrap_or("?"))
                     .s(" ")
                     .u(store.used)
@@ -158,14 +158,15 @@ fn sms_info() -> Line {
     }
 }
 
-fn read_sms(index: u16, raw: bool, out: &mut [u8; RESULT_MAX]) -> usize {
-    let line = Line::new().s("SMS READ index=").u(index.into());
+#[inline(never)]
+fn read_sms(text: &mut [u8; 480], index: u16, raw: bool, out: &mut [u8; RESULT_MAX]) -> usize {
+    let line = &mut Line::new();
+    let line = line.s("SMS READ index=").u(index.into());
     let pdu = match sms::read(index) {
         Ok(pdu) => pdu,
         Err(e) => return copy(line.s(" err=").i(e.code()), out),
     };
-    let mut text = [0; 480];
-    let decoded = if raw { None } else { pdu.text(&mut text).ok() };
+    let decoded = if raw { None } else { pdu.text(text).ok() };
     if let Some(body) = decoded {
         let mut n = copy(line.s(" text="), out);
         // Never forward terminal controls from an incoming message.
@@ -191,16 +192,16 @@ fn read_sms(index: u16, raw: bool, out: &mut [u8; RESULT_MAX]) -> usize {
     n
 }
 
-fn copy(line: Line, out: &mut [u8; RESULT_MAX]) -> usize {
+fn copy(line: &Line, out: &mut [u8; RESULT_MAX]) -> usize {
     out[..line.n].copy_from_slice(&line.buf[..line.n]);
     line.n
 }
 
 #[inline(never)]
-pub(super) fn sms_job(args: &[u8], out: &mut [u8; RESULT_MAX]) -> usize {
+pub(super) fn sms_job(args: &[u8], out: &mut [u8; RESULT_MAX], text: &mut [u8; 480]) -> usize {
     let args = core::str::from_utf8(args).unwrap_or("?");
     if args.is_empty() {
-        return copy(sms_info(), out);
+        return copy(sms_info(&mut Line::new()), out);
     }
     if let Some(value) = args.strip_prefix("READ ") {
         let digits = value.strip_suffix(" PDU").unwrap_or(value);
@@ -209,12 +210,13 @@ pub(super) fn sms_job(args: &[u8], out: &mut [u8; RESULT_MAX]) -> usize {
             .ok()
             .filter(|_| digits.bytes().all(|b| b.is_ascii_digit()))
         {
-            return read_sms(index, value != digits, out);
+            return read_sms(text, index, value != digits, out);
         }
     }
     if let Some((number, text)) = args.strip_prefix("SEND ").and_then(|s| s.split_once(' ')) {
         let encoding = Encoding::for_text(text);
-        let line = Line::new().s("SMS SEND ").s(match encoding {
+        let line = &mut Line::new();
+        let line = line.s("SMS SEND ").s(match encoding {
             Encoding::Gsm7 => "GSM-7",
             Encoding::Ucs2 => "UCS2",
         });
@@ -237,33 +239,41 @@ fn slot(s: Slot) -> &'static str {
     }
 }
 
-fn nv_test(fs: &mut Fs<'_>, write: bool) -> Result<Line, nv::Error> {
+// Do not reserve a third full Record in the two-write path.
+#[inline(never)]
+fn verify_saved(store: &nv::NvStore<'_>, expected: &nv::Record) -> Result<bool, nv::Error> {
+    Ok(store.load()?.as_ref() == Some(expected))
+}
+
+fn nv_test(line: &mut Line, fs: &mut Fs<'_>, write: bool) -> Result<(), nv::Error> {
     let mut store = fs.nv("ab_test")?;
-    let mut line = Line::new().s("NV");
+    line.s("NV");
     let value = if write {
-        let first = store.save(b"rust_ab_test:1")?;
+        let (first_slot, first_seq) = {
+            let first = store.save(b"rust_ab_test:1")?;
+            (first.slot(), first.sequence())
+        };
         let second = store.save(b"rust_ab_test:2")?;
-        if first.slot() == second.slot()
-            || first.sequence().checked_add(1) != Some(second.sequence())
-            || store.load()?.as_ref() != Some(&second)
+        if first_slot == second.slot()
+            || first_seq.checked_add(1) != Some(second.sequence())
+            || !verify_saved(&store, &second)?
         {
             return Err(nv::Error::Verify);
         }
-        line = line
-            .s(" verified ")
-            .s(slot(first.slot()))
+        line.s(" verified ")
+            .s(slot(first_slot))
             .s("->")
             .s(slot(second.slot()));
         second
     } else {
         let Some(value) = store.load()? else {
-            return Ok(line.s(" empty"));
+            line.s(" empty");
+            return Ok(());
         };
         value
     };
     let seq = value.sequence();
-    Ok(line
-        .s(" slot=")
+    line.s(" slot=")
         .s(slot(value.slot()))
         .s(" seq=0x")
         .hex((seq >> 32) as u32)
@@ -275,27 +285,30 @@ fn nv_test(fs: &mut Fs<'_>, write: bool) -> Result<Line, nv::Error> {
             b"rust_ab_test:1" => "1",
             b"rust_ab_test:2" => "2",
             _ => "unknown",
-        }))
+        });
+    Ok(())
 }
 
 #[inline(never)]
-pub(super) fn nv_job(fs: &mut Fs<'_>, args: &[u8]) -> Line {
+pub(super) fn nv_job<'a>(line: &'a mut Line, fs: &mut Fs<'_>, args: &[u8]) -> &'a mut Line {
     use nv::Error::*;
     let write = match args {
         b"" => true,
         b"READ" => false,
-        _ => return Line::new().s("usage NV [READ]"),
+        _ => return line.s("usage NV [READ]"),
     };
-    match nv_test(fs, write) {
-        Ok(line) => line,
-        Err(e) => Line::new().s("NV err=").s(match e {
-            Oslo(rc) => return Line::new().s("NV OSLO rc=").i(rc),
+    if let Err(e) = nv_test(line, fs, write) {
+        line.n = 0;
+        let msg = match e {
+            Oslo(rc) => return line.s("NV OSLO rc=").i(rc),
             Corrupt => "corrupt",
             Conflict => "conflict",
             Exhausted => "sequence exhausted",
             Verify => "verify",
             TooLong => "too long",
             InvalidKey => "key",
-        }),
+        };
+        line.s("NV err=").s(msg);
     }
+    line
 }

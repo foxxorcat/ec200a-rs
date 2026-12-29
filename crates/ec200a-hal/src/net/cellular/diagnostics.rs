@@ -120,6 +120,12 @@ pub struct CellInfo {
 }
 
 impl CellInfo {
+    /// A reusable zeroed destination for [`Modem::cell_info_into`].
+    pub const fn empty() -> Self {
+        // SAFETY: repr(C) records of integers only. Zero denotes absent sections.
+        unsafe { core::mem::zeroed() }
+    }
+
     pub fn gsm_raw(&self) -> &[[u32; 8]] {
         self.gsm.used()
     }
@@ -196,18 +202,28 @@ impl Modem {
     /// Blocking QCELL query. Run on a worker with IRQs enabled, outside
     /// critical sections. Reject inconsistent counts before publishing.
     pub fn cell_info(&self) -> Result<CellInfo, Error> {
+        let mut out = CellInfo::empty();
+        self.cell_info_into(&mut out)?;
+        Ok(out)
+    }
+
+    /// Like [`Self::cell_info`], writing directly into caller storage. Clears
+    /// stale results and rejects malformed counts, even when OSLO reports failure.
+    pub fn cell_info_into(&self, out: &mut CellInfo) -> Result<(), Error> {
+        *out = CellInfo::empty();
         at_transaction(|| {
-            let mut out = CellInfo::default();
             // SAFETY: all fields allow arbitrary bits. #189 writes exactly
             // 256 aligned words synchronously. See the layout assertions.
-            let rc = unsafe { ffi::ql_nw_get_cell_info((&raw mut out).cast()) };
-            if rc != 0 {
-                return Err(Error::Os(rc));
+            let rc = unsafe { ffi::ql_nw_get_cell_info((&raw mut *out).cast()) };
+            if rc != 0 || out.gsm.count > 10 || out.umts.count > 10 || out.lte.count > 10 {
+                *out = CellInfo::empty();
+                return Err(if rc != 0 {
+                    Error::Os(rc)
+                } else {
+                    Error::InvalidArg
+                });
             }
-            if out.gsm.count > 10 || out.umts.count > 10 || out.lte.count > 10 {
-                return Err(Error::InvalidArg);
-            }
-            Ok(out)
+            Ok(())
         })
     }
 

@@ -12,6 +12,8 @@ pub struct Pdu {
     n: usize,
 }
 impl Pdu {
+    // Keep conversion temporaries separate from the OSLO hex scratch buffer.
+    #[inline(never)]
     pub fn from_hex(hex: &[u8]) -> Result<Self, DecodeError> {
         if hex.is_empty() || hex.len() > 512 || hex.len() & 1 != 0 {
             return Err(Invalid);
