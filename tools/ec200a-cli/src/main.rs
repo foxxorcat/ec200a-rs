@@ -22,6 +22,7 @@ mod project;
 mod rsp;
 mod sdk;
 mod size;
+mod stacks;
 use sdk::Sdk;
 #[cfg(test)]
 mod tests;
@@ -49,6 +50,8 @@ enum Cli {
     Doctor(doctor::Options),
     /// Measure static APP RAM, ARM/Thumb-2 stack frames and optional direct call paths.
     Size(size::Options),
+    /// Inspect ThreadX stack watermarks in an existing BETA0905 Ramdump, offline.
+    Stacks(stacks::Options),
     /// Windows-only FULL vendor flash (boot, FS and calibration at risk). Use --dry-run for offline checks.
     Flash(flash::Options),
     /// Interactive serial terminal. Auto-select the unique 2C7C:6005 MI_20 REPL.
@@ -93,6 +96,7 @@ fn main() -> Result<()> {
         }
         Cli::Doctor(a) => doctor::run(a, &sdk()?).context("doctor"),
         Cli::Size(a) => size::run(a, args.sdk_root.as_deref()).context("size"),
+        Cli::Stacks(a) => stacks::run(a).context("ThreadX stacks"),
         Cli::Flash(a) => flash::run(a, &sdk()?).context("flash"),
         Cli::Monitor(a) => monitor::run(a).context("monitor"),
         Cli::Ramdump(a) => ymodem::run(a).context("ramdump"),

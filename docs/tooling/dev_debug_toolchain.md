@@ -9,6 +9,7 @@
 | [命令行刷机](../../tools/ec200a-cli/src/flash.rs) | [核] 五包离线预检通过。`net_demo` 全包下载后独立核对联网、RNDIS 与 APP 测试槽。`periph_demo` 全包下载后 `f9142b8` 周期探测第 2 次发送后成功，见 §1.4 | [未] 各分区逐字节变化，以及其他主机和应用上的启动时间分布 |
 | 只更新 APP | [核] 现有工具可替换整包内的 APP。BLF 另启用了地址 0 起的擦除区。[推] 当前缺少安全生成和下发 APP-only 刷写包的依据 | [未] 厂商单分区模式及主机与目标侧都只改 APP 的证据 |
 | 用 J-Link 接开发板 | [核] 可定位 MFPR 和调试 UART。五根 JTAG 信号均无可据以接线的映射 | [未] 芯片 pad 复用表、模组走线、调试授权、TAP/DAP 拓扑 |
+| [线程栈高水位](#stacks) | [核] 两份快照各 187 线程，184 个栈可估算峰值，配对 ELF 识别 3 个 APP 入口 | [未] 最坏栈深。2 个零前缀风险和 1 个未导出栈保留未知值 |
 | [离线 GDB](../../tools/ec200a-cli/src/gdb.rs) | [核] Rust CLI 用本板样本列出 187 个 ThreadX 任务，186 个有寄存器上下文。`--ramdump` 和 `--elf` 自动载入七处已核验的 OSLO 调用帧信息后，三个 APP 线程可回溯到 Rust 源码 | [未] 通用 OSLO 展开信息及未导出的 `tcpip_th` 栈。仅配 APP ELF 时 `bt` 在 OSLO 停止 |
 | [原厂 Dump](../../tools/ec200a-cli/src/ymodem.rs) | [核] Rust `serialport` 经 `2C7C:6000` 收齐 21 个文件，共 37,698,437 B。受控 ASSERT 后自动恢复 `2C7C:6005`、联网、PONG 和 `dumpcfg=1/1/0` | [未] 持久配置逐字节比对、冷启动和其他异常路径 |
 | 能否删除 `crash.rs` | [推] **保留可选 `crash`**。默认自动复位不写 EE 文件，OSLO 在 `rust_main` 前已消费旧记录。人工开发台可优先使用原厂 Dump，详见 §4.3.6 | [未] 缺少与入口 ASSERT 等价且无人值守可回收的原厂记录 |
@@ -20,7 +21,7 @@
 
 ### 主机工具 ec200a-cli
 
-[核] [独立 Cargo 包](../../tools/ec200a-cli/) 提供 `init`、`new`、`doctor`、`build`、`size`、`flash`、`monitor`、`ramdump` 和 `gdb` 子命令。`workspace.exclude` 将 CLI 与根工作区隔离。根工作区的三个固件库和五个示例使用 `armv7r-none-eabi`，`ec200a-macros` 由主机编译。主机包自带 `[workspace]`、锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从根目录执行 `cargo ec200a` 会自动选用 `--target host-tuple`。直接传主机包清单给 Cargo 时需显式指定该目标。仓库内测试数据和主机缓存写入已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。外部项目测试使用仓库外的临时目录。
+[核] [独立 Cargo 包](../../tools/ec200a-cli/) 提供 `init`、`new`、`doctor`、`build`、`size`、`flash`、`monitor`、`ramdump`、`stacks` 和 `gdb` 子命令。`workspace.exclude` 将 CLI 与根工作区隔离。根工作区的三个固件库和五个示例使用 `armv7r-none-eabi`，`ec200a-macros` 由主机编译。主机包自带 `[workspace]`、锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从根目录执行 `cargo ec200a` 会自动选用 `--target host-tuple`。直接传主机包清单给 Cargo 时需显式指定该目标。仓库内测试数据和主机缓存写入已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。外部项目测试使用仓库外的临时目录。
 
 <a id="sdk-mode"></a>
 
@@ -192,6 +193,7 @@ cargo --offline ec200a gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf d
 | [flash](../../tools/ec200a-cli/src/flash.rs) | [计划解析](../../tools/ec200a-cli/src/flash/plan.rs) 核对原厂文件、APP 填充、13 项校验字与擦除区。实际下载只在 Windows 隔离运行 SWDConsole | §1.3–1.4，下载与应用存活分别判定 |
 | [monitor](../../tools/ec200a-cli/src/monitor.rs) | 串口双向收发、接收时间戳和日志、重连与 Dump 提示 | [核] [实机自动选口、热复位重连、日志、Ctrl+C 和句柄释放](#accept-demo)。[未] `flash --monitor` 直接交接 |
 | [ramdump](../../tools/ec200a-cli/src/ymodem.rs) | 单个 `2C7C:6000`，单 C 握手、CRC16、重复帧和特殊长度，空终帧 ACK 后回读文件并写 `manifest.json` | §4.3.4，Windows 实机接收与自动复位 |
+| [stacks](../../tools/ec200a-cli/src/stacks.rs) | 只读分析 ThreadX 栈余量、峰值估计和零余量风险，按配对 ELF 标亮 APP 线程 | [填充与静态调用链对照](#stacks) |
 | [gdb](../../tools/ec200a-cli/src/gdb.rs) | [只读 RSP](../../tools/ec200a-cli/src/rsp.rs)、[EE/ThreadX](../../tools/ec200a-cli/src/dump.rs) 与 [CFI](../../tools/ec200a-cli/src/cfi.rs) | §3.5.2，两份实机样本的离线回放 |
 
 **交互监控。** 在线执行 `cargo --offline ec200a monitor --timestamps --log tools/scratch/repl.log --reconnect` 前先创建日志父目录。默认唯一 `2C7C:6005` 的 `MI_20`，115200、8N1、无流控。自动重连绑定最初的 USB 父实例，允许 COM 号变化。`--port COM19` 固定使用指定 COM 号，须自行核实接口，`--baud` 可改速率。遇到 `2C7C:6000` 暂停连接，提示用 `ec200a-cli ramdump --out <新目录>` 接收，不向 Dump 口写数据。
@@ -216,9 +218,9 @@ RX 实时输出，CR、LF、CRLF 统一显示为换行，时间戳为 UTC 时分
 
 - 两平台使用稳定版 Rust、`armv7r-none-eabi`、`llvm-tools`、Clippy、rustfmt 和 x64 Python 3.12。根工作区检查格式、锁定依赖、所有目标的 check 与 Clippy（`-D warnings`）以及工作区测试。两种 SDK 配置另跑 HAL、RT、Macros 的 Clippy 和单路 `rustdoc --no-deps`，均拒绝警告。
 - 运行 ARM 契约与 HAL 主机模拟、工业命令解析（`--host-only`）、合成厂商输入与文档链接检查。预先 `cargo fetch --locked` 供脚本内部离线调用。
-- CLI 使用 `rustc --print host-tuple` 输出的具体目标，检查格式、所有目标的 Clippy 和默认测试。覆盖独立模式、缓存完整性、三套模板、双语预览、合成 ELF 调用图、YModem 和 RSP 进程。无需 Capstone、厂商 ZIP、`dist/`、外部 GDB、串口或私有 Dump。完整固件构建和实物输入留在本地。
+- CLI 使用 `rustc --print host-tuple` 输出的具体目标，检查格式、所有目标的 Clippy 和默认测试。覆盖独立模式、缓存完整性、三套模板、双语预览、合成 ELF 调用图、ThreadX 栈高水位、YModem 和 RSP 进程。无需 Capstone、厂商 ZIP、`dist/`、外部 GDB、串口或私有 Dump。完整固件构建和实物输入留在本地。
 
-**扩展离线回归。** `--include-ignored` 还会启用固件、外部工程和私有样本测试。先按[独立项目指南](quickstart.md)准备环境，Windows 默认需要 SWDConsole。先完成五应用构建再运行扩展测试，避免 GDB 占用待更新的 ELF。备齐五个 `dist/<Example>` 和本地参考包，PATH 需要 `arm-none-eabi-gdb` 与 `arm-none-eabi-readelf`。缺少私有 Dump 时可用 `-- --include-ignored --skip real_net_demo`。以下 `real_net_demo` 测试只在有本机样本时执行，默认查找 `tools/scratch/real_ramdump_20261227`，也可用 `EC200A_TEST_RAMDUMP` 指定配对的 `rust_ramdump_20261227` 绝对路径。历史样本测试优先取 `EC200A_TEST_ELF`，其次查找本机归档 `dist/net_demo-4721b65/net_demo.elf`，最后尝试当前 `dist/net_demo/net_demo.elf`。所有路径都要通过原有 DDR 字节比对。重建前请把配对 ELF 另存到不同的 `dist/` 子目录。示例见 §3.5.2。
+**扩展离线回归。** `--include-ignored` 还会启用固件、外部工程和私有样本测试。先按[独立项目指南](quickstart.md)准备环境，Windows 默认需要 SWDConsole。先完成五应用构建再运行扩展测试，避免 GDB 占用待更新的 ELF。备齐五个 `dist/<Example>` 和本地参考包，PATH 需要 `arm-none-eabi-gdb` 与 `arm-none-eabi-readelf`。缺少私有 Dump 时可用 `-- --include-ignored --skip real_net_demo --skip stacks_paired_net_demo`。`real_net_demo` 和 `stacks_paired_net_demo` 只在有本机样本时执行。可设置 `EC200A_TEST_RAMDUMP` 与 `EC200A_TEST_ELF`，分别指定私有快照目录和配对 ELF 的绝对路径。未指定时从本机归档查找 ELF，最后尝试当前 `dist/net_demo/net_demo.elf`。所有路径都要通过原有 DDR 字节比对。重建前请把配对 ELF 另存到不同的 `dist/` 子目录。示例见 §3.5.2。
 
 在 `tools/ec200a-cli/` 目录执行以下命令。
 
@@ -231,7 +233,7 @@ cargo test --offline --locked -- --include-ignored
 
 [核] 复现内置示例的发布镜像请使用 `cargo --offline ec200a build --example <name>`。Cargo 将工作区相对路径计入包标识，目录改名会改变符号名和 LTO 排序。Rust 1.97.1 下直接用 `cargo build --release -p <name>` 构建 `embassy_demo` 和 `periph_demo` 时观察到函数重排。CLI 对五个示例统一使用 `cargo rustc`，仅向最终二进制传 `-Cmetadata=ec200a:release`，保留调试信息。外部工程仍用 `cargo build`。更换工具链后需重新比对镜像。
 
-[核] 用 `ec200a-cli build` 重建五个示例并由 `five_dry_runs` 分别离线预检。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `34 / 43 / 37 / 46 / 42`，各含 `IRQ1` 和启动路径检查 `S4`。`periph_demo` 另通过 `IRQ2`，核对工作线程的关中断边界。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --all-targets --offline --locked` 通过。相对 `fb43782`，`net_demo` 和 `periph_demo` 的 `app.bin` 分别减少 19 B 和 21 B，另外三个示例逐字节一致。两份锁文件均未变。[五个镜像的体积和 SHA-256](../hal/hal_api.md#如何验证)按同一工具链实测。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。使用 LLVM LLD 在隔离目录复测 CLI 的 Clippy 和默认测试，均无警告。
+[核] 用 `ec200a-cli build` 重建五个示例并由 `five_dry_runs` 分别离线预检。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `34 / 43 / 37 / 46 / 42`，各含 `IRQ1` 和启动路径检查 `S4`。`periph_demo` 另通过 `IRQ2`，核对工作线程的关中断边界。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --all-targets --offline --locked` 通过。相对 `b0b1f7e`，五个示例的原始镜像与压缩后的 `app.bin` 均逐字节一致。两份锁文件均未变。[五个镜像的体积和 SHA-256](../hal/hal_api.md#如何验证)按同一工具链实测。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。使用 LLVM LLD 在隔离目录复测 CLI 的 Clippy 和默认测试，均无警告。
 
 [核] 另在内存副本中依次移除五个镜像各自的主入口调用、破坏三个异步主任务的 `poll` 地址、断开两个 ThreadX 线程跳板到工作函数的分支。十个反例分别被 [S4、O2 或 N2](../../tools/build/check_image.py) 拒绝。另在 `periph_demo` 启动任务中逐个篡改三个捕获地址、重放字面量池基址及两个预期字值，六例均被 P11 拒绝。原始产物未改动。
 
@@ -243,7 +245,7 @@ cargo test --offline --locked -- --include-ignored
 | [embassy](../../tools/ec200a-cli/template/embassy.rs) | 12,256 | 6,399 | 异步回调、定时回退和 `WORK` 计数 |
 | [bringup-eth](../../tools/ec200a-cli/template/bringup-eth/main.rs) | 41,484 | 20,245 | MDIO、注册与路由、拔线测流和 USB 恢复 |
 
-[核] Windows 主机回归包含 54 个单元测试和 17 个集成测试（含私有样本和外部工程）。默认执行其中 52 个单元测试、4 个诊断测试、3 个新板模板模拟、中英文模板预览和合成快照进程测试。测试覆盖监控分行、日志和重连、独立项目全链路、临时目录不可用时的回退与清理、超时与断线的区别、14 组设备清单和额外 ID、真实 Toolhelp 枚举、ConPTY 替身、跨片 VT 和回车、双就绪顺序、厂商超时退出 0、延迟 PONG 及断开、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
+[核] Windows 主机回归包含 56 个单元测试和 20 个集成测试（含私有样本和外部工程）。默认执行其中 54 个单元测试、4 个诊断测试、3 个新板模板模拟、中英文模板预览和 3 个合成快照进程测试（含 2 个栈分析测试）。测试覆盖监控分行、日志和重连、独立项目全链路、临时目录不可用时的回退与清理、超时与断线的区别、14 组设备清单和额外 ID、真实 Toolhelp 枚举、ConPTY 替身、跨片 VT 和回车、双就绪顺序、厂商超时退出 0、延迟 PONG 及断开、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
 
 [核] Windows 在隔离目录用 `cargo install --git file:///… --locked --offline ec200a-cli` 实测，Cargo 可发现被根工作区排除的主机包并读取它的独立锁文件。首次检出前需预热 Cargo Git 缓存，即使源是本地文件。独立数据目录初始化前 `doctor` 如实报告缺少固件与 Capstone，使用本地缓存初始化后 14 项通过。三套模板均用 Git 提交锁定两个 SDK 依赖。在应用目录不传 `--project`，构建、预检、调用图均通过，镜像 28/28 含 IRQ1 与 SDK1，ZIP 23/23、原包回环 22/22。脚本缓存复用时内容和修改时间不变。[未] 尚未验证公网安装或通过安装版实刷。
 
@@ -641,6 +643,38 @@ cargo --offline ec200a flash --example periph_demo --build --dry-run --timeout 1
 
 [核] OSA 的任务句柄与裸 TCB 要分清。`0x06838BEA` 将 TCB 指针存入输出槽。创建链能覆盖仍挂在链上的 ThreadX 对象，无法列出已删除任务、ISR 或每个 Embassy future。`rust_main` 经该命名规则可能显示为 `rust_mai`，不能把名称当作唯一线程 ID。
 
+<a id="stacks"></a>
+
+#### 3.2.1 ThreadX 栈高水位
+
+[核] [stacks](../../tools/ec200a-cli/src/stacks.rs) 仅读取已有的 BETA0905 Ramdump 目录（DDR、EE，DTCM 可选），可在仓外直接运行。分析无需连接模组、GDB 或 SDK。以下命令使用同一份快照和采集当时的 ELF，最后一行填入 APP 行的 `ENTRY` 值。
+
+```text
+ec200a-cli stacks --dump <dump-dir> --sort free --top 20
+ec200a-cli stacks --dump <dump-dir> --elf <matching.elf> --filter net --warn-pct 80
+ec200a-cli stacks --dump <dump-dir> --elf <matching.elf> --top 1024 --json
+ec200a-cli size --elf <matching.elf> --call-graph --entry <0xENTRY>
+```
+
+[核] 默认按峰值百分比 `pct` 降序显示前 20 行。`--sort used` 按峰值字节降序，`size` 按栈大小降序，`free` 按剩余字节升序，优先查看零余量。`--filter` 按线程名子串匹配，忽略 ASCII 大小写。`--warn-pct` 接受 0 到 100 的整数，达到阈值即 `WARN`。汇总在过滤后、截取前计算，`--top 0` 只看汇总。`--json` 用 `null` 表示无法确定的值。线程名、地址和快照均限本地分析，公开报告只保留汇总。
+
+**[核] 填充和指针。** `0x0694188C` 置 `0xEF`，`0x06941898` 调用 `0x06947190` 扩展填充值并经 `0x06809108` 填满原始申请区。`0x0694189C..A0` 将可用长度裁为 `(n & ~3) - 4`，`0x069418CC..DC` 写入上表的栈界。`0x0688F718..0x0688F788` 写入 72 B 初始帧。调度器在 `0x7974` 读、`0x7A04` 写 `+08` 的保存 SP。两份样本各 187 个 TCB 的 `+90` 均为零。`+7C` 有时指向本栈，但 `0x0694095C` 在等待路径写入该槽，不能据此认定为水位。[推] 本构建没有可用的 `tx_thread_stack_highest_ptr`。[未] 其编译选项及其他固件版本的偏移。
+
+[核] [快照解析器](../../tools/ec200a-cli/src/dump.rs) 校验 THRD、4 B 对齐、TCB 全跨度、双向环和计数（上限 1,024），坏环直接报错。逐线程检查区间、加法溢出、映射和 SP。`stack_end` 包含末字节，故用 `end = stack_end + 1`。当前线程取 EE 的 SP，其他线程取 `+08` 原始保存值，`current_used = end - SP` 包含切出帧的 44 或 72 B，不加回 §3.3 的恢复偏移。
+
+| `measurement` | 计算与限制 |
+|---|---|
+| `measured` | [核] 从 `stack_start` 逐字节数连续 `0xEF`，遇首个异值停止，所得为 `free_bytes`。`peak_used = stack_size - free_bytes`，`peak_pct = peak_used × 100 / stack_size`。栈内部填充不计入余量 |
+| `unknown` 且 `OVERFLOW_RISK` | [推] 首字节被改写，且符合至少一条填充线索（高端保留字全为 `0xEF` 或栈内仍有连续 16 B 填充）。此时前缀为 0 B，峰值未知。栈底可能另作他用，不能据此断言发生溢出 |
+| `unfilled` | [推] 前缀为零且没有上述填充证据，无法区分未填充与完全覆盖，余量和峰值均未知 |
+| `unknown` | [核] 区间非法或未导出、SP 异常、非当前线程运行计数为零、全栈未动或推算峰值小于当前占用时，不报峰值 |
+
+**[核] 与[静态调用链](#diagnostics)对照。** 指定 `--elf` 后按 §3.5.1 逐段比对只读 `PT_LOAD`，错配拒绝分析。线程入口 `+44` 清除 Thumb 位后落在已比对的可执行段内才标亮 `APP`。`ENTRY`（JSON 的 `graph_entry`）可跟随一层已识别的 APP 跳板，例如从 `rust_task_stub` 到 `rust_main`。JSON 同时保留原始 `entry`。无 ELF 时 `app` 和 `graph_entry` 均为 `null`。若入口在 OSLO 包装函数内或缺少函数符号，无法据此确定具体业务函数。
+
+[核] 两份历史样本各枚举到 187 个线程，均无运行计数为零的线程。每份有 186 个栈可读（DDR 184、DTCM 2），184 个能估算峰值，中位数 15.46%，最高 83.99%，其中 2 个达到 80% 告警线（83.99% 和 82.01%），可测项的最小剩余填充为 344 B。另有 2 个零前缀风险和 1 个栈未导出。配对 ELF 在每份样本均识别 3 个 APP 线程，三个入口都能定位静态链。两份样本中这些线程的填充水位估计从 5.37% 到 39.54%，均低于默认告警线。公网测试仅使用[合成快照](../../tools/ec200a-cli/tests/offline.rs)，真实样本测试 `stacks_paired_net_demo` 默认忽略。
+
+[未] 填充法会漏掉只移动 SP、未改写内存的保留区，也可能把栈底的其他写入误判为峰值。快照时点、负载覆盖和切换时序均会影响结果。创建环不包含独立中断栈、已删除线程或单个 Embassy future。静态链也无法覆盖全部间接调用、OSLO 和中断栈。两者都不能独立证明最坏栈深或据此直接缩栈。
+
 ### 3.3 两种上下文帧与非停核一致性
 
 [核] 启动 `0x067CCE32..0x067CCE46` 把 p5 起始 `0xD6BC` 字节从 `0x06B02F58` 复制到地址 0，见 [低地址重定位依据](../net/net_firewall_abi.md)。下表使用**运行低地址**。在原始 `oslo_p5.bin` 上按文件偏移作 ARM 反汇编即可复核。令 `S=*(TCB+8)`，`w[i]=*(u32 *)(S+4×i)`，以下 SP 是恢复完成后的值。
@@ -744,7 +778,7 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 
 [核] 线程 1 固定为 EE。350 显示 `EE ASSERT handler`，450 显示 `EE exception`。按 §3.2 的创建环枚举，检查 head/count、上限 1024、TCB 对齐和跨度、THRD、双向链接及准确闭环。坏环退到 EE 并告警。current 的栈界与 EE SP 相符时合并，无法对应时单列 current 且寄存器不可用。其余按 §3.3 解帧，坏 SP、栈界或帧标记只令对应任务失去寄存器。主动帧按 `BX LR` 合成续行 PC 和 T 位，IRQ 使用已修正 PC。任务 ID 只在本次回放有效。不能从链上恢复已删除任务、独立 ISR 或任意 future。
 
-[核] §1 的主机测试包含 [YModem 模拟](../../tools/ec200a-cli/src/ymodem/tests.rs) 和 [快照回放](../../tools/ec200a-cli/src/tests.rs)。默认测试只在 `tools/scratch/` 构造少量有效页面，DDR 文件逻辑长度与真机表一致，嵌入当前 `net_demo.raw.bin` 和三个合成 TCB。合成测试用 `arm-none-eabi-readelf -Ws` 从当前 ELF 取 `rust_main + 0x38` 和 `__bss_start`，允许平坦镜像末尾与 BSS 之间的对齐填充。前者用内存发送端模拟分片、首包等待、CRC/反码/序号错误、短包、重发、回绕、重复 EOT、同名切片、占位长度、危险文件名、错误端口和损坏 EE，三份核心文件合计 **33,587,976 B**。后者覆盖坏环、坏帧、缺失区段、多页、EE 校验和跨界访问，另调用真实 ARM GDB，加载当前 `net_demo.elf`。
+[核] §1 的主机测试包含 [YModem 模拟](../../tools/ec200a-cli/src/ymodem/tests.rs) 和 [快照回放](../../tools/ec200a-cli/src/tests.rs)。默认测试使用[合成 APP 和三个 TCB](../../tools/ec200a-cli/tests/common/mod.rs)，DDR 文件逻辑长度与真机表一致。YModem 测试用内存发送端模拟分片、首包等待、CRC/反码/序号错误、短包、重发、回绕、重复 EOT、同名切片、占位长度、危险文件名、错误端口和损坏 EE，三份核心文件合计 **33,587,976 B**。快照测试覆盖坏环、坏帧、缺失区段、多页、EE 校验和跨界访问。仅本地扩展测试嵌入当前 `net_demo.raw.bin` 并使用 ARM GDB 和 `net_demo.elf`。其中 `arm-none-eabi-readelf -Ws` 从当前 ELF 取 `rust_main + 0x38` 和 `__bss_start`，允许平坦镜像末尾与 BSS 之间的对齐填充。
 
 | 合成镜像操作 | [核] 本机 ARM GDB 观察 |
 |---|---|
@@ -1143,7 +1177,7 @@ cargo --offline ec200a ramdump --wait 60 --timeout 15 --block-timeout 4 --out to
 
 | 优先级 | 交付范围 | 验收条件与停止条件 |
 |---|---|---|
-| P0 已验收 | Rust CLI 主机回归 | Windows 的 54 个单元测试与 17 个集成测试覆盖三种模板、模拟输入和本地样本。见 §1、§3.5 |
+| P0 已验收 | Rust CLI 主机回归 | Windows 的 56 个单元测试与 20 个集成测试覆盖三种模板、模拟输入和本地样本。见 §1、§3.5 |
 | P0 已验收 | 本板原厂 Dump 与多线程回放 | §4.3.4 的 21 个文件、自动复位、联网和三项回读均核对。§3.5.2 列出 187 个任务，完成断言和三个 APP 线程回溯 |
 | P0 已验收 | 本板 `net_demo` 全包烧录 | §1.4 记录单次切换、下载成功、重枚举以及独立复核。测试槽保留不构成分区安全承诺 |
 | P0 已验收 | 本板 `periph_demo` 下载后自动就绪探测 | §1.4 的第 2 次 PING 发送后成功，探测窗口内用时 1,193 ms，CLI 退出 0。失败仍须保留尾部输出和现场，禁止自动重刷 |

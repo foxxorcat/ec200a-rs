@@ -266,9 +266,7 @@ fn synthetic_frames_and_fallback() {
         assert!(s.lines().any(|l| l.split_whitespace().take(2).eq(pair)))
     }
 }
-#[test]
-#[ignore = "requires private 20261227 capture, run with --include-ignored"]
-fn real_net_demo() {
+fn paired_net_demo() -> (PathBuf, PathBuf) {
     let dir = env::var_os("EC200A_TEST_RAMDUMP")
         .map(PathBuf::from)
         .unwrap_or_else(|| repo().join("tools/scratch/real_ramdump_20261227"));
@@ -284,6 +282,13 @@ fn real_net_demo() {
                 repo().join("dist/net_demo/net_demo.elf")
             }
         });
+    (dir, elf)
+}
+
+#[test]
+#[ignore = "requires private 20261227 capture, run with --include-ignored"]
+fn real_net_demo() {
+    let (dir, elf) = paired_net_demo();
     let out = gdb_with_elf(
         "--ramdump",
         &dir,
@@ -374,4 +379,182 @@ fn stdio_snapshot_without_elf_or_vendor_files() {
     let result = child.wait_with_output().unwrap();
     assert!(result.status.success());
     assert!(result.stdout.starts_with(b"+$48003307#"));
+}
+
+fn stack_report(
+    dir: &std::path::Path,
+    args: &[&str],
+    elf: Option<&std::path::Path>,
+) -> serde_json::Value {
+    let mut cmd = cli();
+    cmd.args(["stacks", "--dump"])
+        .arg(dir)
+        .args(args)
+        .arg("--json");
+    if let Some(elf) = elf {
+        cmd.arg("--elf").arg(elf);
+    }
+    let out = cmd.output().unwrap();
+    assert!(out.status.success());
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+#[test]
+fn stacks_synthetic_json_and_validation() {
+    use std::io::{Seek, SeekFrom};
+    let tmp = test_dir("stack test");
+    let dir = tmp.path();
+    synthetic_fixture(dir, 450);
+    let put = |addr: usize, data: &[u8]| {
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join(FILE))
+            .unwrap();
+        file.seek(SeekFrom::Start((addr - BASE) as u64)).unwrap();
+        file.write_all(data).unwrap();
+    };
+    // First is current. The EE SP and the last saved SP intentionally differ.
+    put(SP - 4096, &[0xef; 4096]);
+    put(TCB + 0x44, &words(&[SYNTHETIC_PC | 1]));
+    put(SP + 0x4000 - 4096, &[0xef; 2048]);
+    put(SP + 0x8000 - 4096 + 32, &[0xef; 512]);
+    let report = stack_report(dir, &[], None);
+    assert_eq!(report["total"], 3);
+    assert_eq!(report["measured"], 2);
+    assert_eq!(report["warn_count"], 1);
+    assert_eq!(report["overflow_risk_count"], 1);
+    assert!(report["app_count"].is_null());
+    let rows = report["threads"].as_array().unwrap();
+    assert_eq!(rows[0]["name"], "writer");
+    assert_eq!(rows[0]["status"], "WARN");
+    assert_eq!(rows[0]["peak_pct"], 87.5);
+    assert_eq!(rows[0]["current_used"], 0x3000 + 44);
+    assert_eq!(rows[1]["current"], true);
+    assert_eq!(rows[1]["current_used"], 0x3000);
+    assert_eq!(rows[1]["peak_used"], 0x3000);
+    assert_eq!(rows[2]["status"], "OVERFLOW_RISK");
+    assert!(rows[2]["peak_pct"].is_null());
+    let top = stack_report(dir, &["--top", "1", "--sort", "free"], None);
+    assert_eq!(top["threads"][0]["free_bytes"], 0);
+    assert_eq!(top["warn_count"], 1);
+    let filtered = stack_report(
+        dir,
+        &["--filter", "WRit", "--sort", "used", "--warn-pct", "100"],
+        None,
+    );
+    assert_eq!(filtered["matched"], 1);
+    assert_eq!(filtered["warn_count"], 0);
+    let summary = stack_report(dir, &["--sort", "size", "--top", "0"], None);
+    assert_eq!(summary["threads"].as_array().unwrap().len(), 0);
+    assert_eq!(summary["overflow_risk_count"], 1);
+    let invoke = || {
+        let mut cmd = cli();
+        cmd.args(["stacks", "--dump"]).arg(dir);
+        cmd
+    };
+    assert_eq!(
+        invoke()
+            .args(["--warn-pct", "101"])
+            .output()
+            .unwrap()
+            .status
+            .code(),
+        Some(2)
+    );
+    // Reject a bad TCB address rather than reporting a plausible prefix.
+    put(TCB + 0x88, &words(&[TCB as u32 + 1]));
+    let bad = invoke().arg("--json").output().unwrap();
+    assert!(!bad.status.success() && bad.stdout.is_empty());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("unaligned"));
+}
+
+#[test]
+fn stacks_marks_only_matched_elf_code() {
+    use std::io::{Seek, SeekFrom};
+    let tmp = test_dir("stack elf");
+    let dir = tmp.path();
+    synthetic_fixture(dir, 450);
+    let mut ddr = fs::OpenOptions::new()
+        .write(true)
+        .open(dir.join(FILE))
+        .unwrap();
+    ddr.seek(SeekFrom::Start((TCB + 0x44 - BASE) as u64))
+        .unwrap();
+    ddr.write_all(&words(&[SYNTHETIC_PC | 1])).unwrap();
+    drop(ddr);
+    let path = dir.join("board.elf");
+    let mut elf = vec![0; 52];
+    elf[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
+    elf[16..20].copy_from_slice(&words(&[(40 << 16) | 2]));
+    elf[28..32].copy_from_slice(&words(&[52]));
+    elf[42..46].copy_from_slice(&words(&[(1 << 16) | 32]));
+    elf.extend(words(&[1, 84, 0x07330000, 0x07330000, 128, 128, 5, 4]));
+    elf.extend([0x55; 128]);
+    fs::write(&path, &elf).unwrap();
+    let result = stack_report(dir, &[], Some(&path));
+    assert_eq!(result["app_count"], 1);
+    assert_eq!(result["threads"][0]["graph_entry"], SYNTHETIC_PC);
+    assert_eq!(result["threads"][0]["measurement"], "unfilled");
+    elf[84] ^= 1;
+    fs::write(&path, &elf).unwrap();
+    let bad = cli()
+        .args(["stacks", "--dump"])
+        .arg(dir)
+        .arg("--elf")
+        .arg(path)
+        .output()
+        .unwrap();
+    assert!(!bad.status.success());
+    assert!(String::from_utf8_lossy(&bad.stderr).contains("ELF mismatch"));
+}
+
+#[test]
+#[ignore = "requires the private 187-thread reference dump and matching ELF"]
+fn stacks_paired_net_demo() {
+    let (dir, elf) = paired_net_demo();
+    let report = stack_report(&dir, &["--top", "1024"], Some(&elf));
+    let threads = report["threads"].as_array().unwrap();
+    assert_eq!(threads.len(), 187);
+    assert_eq!(report["measured"], 184);
+    assert_eq!(report["warn_count"], 2);
+    assert_eq!(report["overflow_risk_count"], 2);
+    assert_eq!(report["app_count"], 3);
+    assert!(
+        threads
+            .iter()
+            .any(|t| t["current"] == true && t["current_used"].is_number() && t["app"] == false)
+    );
+    assert!(
+        threads
+            .iter()
+            .any(|t| t["name"] == "tcpip_th" && t["peak_used"].is_null())
+    );
+    for t in threads {
+        if let Some(peak) = t["peak_used"].as_u64() {
+            assert!(t["current_used"].as_u64().unwrap() <= peak);
+            assert!(peak + t["free_bytes"].as_u64().unwrap() == t["stack_size"].as_u64().unwrap());
+        }
+        if t["app"] == true {
+            assert!(matches!(
+                t["name"].as_str(),
+                Some("rust_mai" | "net_bg" | "net_reac")
+            ));
+            assert!(t["peak_used"].as_u64().unwrap() > 0);
+            let addr = t["graph_entry"].as_u64().unwrap();
+            let out = cli()
+                .args(["size", "--elf"])
+                .arg(&elf)
+                .args(["--call-graph", "--entry", &format!("{addr:#x}"), "--json"])
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            let size: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert!(
+                size["call_graph"]["entries"][0]["total_bytes"]
+                    .as_u64()
+                    .unwrap()
+                    > 0
+            );
+        }
+    }
 }

@@ -13,6 +13,23 @@ use std::{
     process::Command,
 };
 
+/// ThreadX can enter a Thumb veneer (notably rust_task_stub) rather than the
+/// sized function symbol accepted by --entry. Follow one verified APP hop.
+pub(crate) fn graph_entry(
+    img: &crate::dump::Image,
+    entry: u32,
+    ranges: &[std::ops::Range<u32>],
+) -> Option<u32> {
+    let address = entry & !1;
+    let text = ranges.iter().find(|r| r.contains(&address))?;
+    let bytes = img.read(address, (text.end - address).min(12) as usize)?;
+    Some(
+        branch::veneer(bytes, entry & 1 != 0)
+            .filter(|target| ranges.iter().any(|r| r.contains(target)))
+            .unwrap_or(address),
+    )
+}
+
 const BASE: u32 = 0x07330000;
 const LIMIT: u32 = 0x07470000;
 const NOTE: &str = "Single-function static frame lower bounds from recognized ARM/Thumb-2 entry instructions only. Excludes later or dynamic adjustments, call chains, indirect calls, recursion and OSLO stack use.";

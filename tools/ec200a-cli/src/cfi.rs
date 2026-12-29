@@ -68,7 +68,8 @@ const SITES: [Site; 7] = [
         digest: "7646c61de46a3630aef5f67c32efb47a4336973d3c470872122864e275ef8f32",
     },
 ];
-pub fn check_app(img: &Image, b: &[u8]) -> Result<()> {
+/// Return the executable ranges only after matching every read-only load segment.
+pub fn check_app(img: &Image, b: &[u8]) -> Result<Vec<std::ops::Range<u32>>> {
     ensure!(
         b.len() >= 52 && &b[..7] == b"\x7fELF\x01\x01\x01" && half(b, 16) == 2 && half(b, 18) == 40,
         "expected ARM ELF32 executable"
@@ -76,10 +77,10 @@ pub fn check_app(img: &Image, b: &[u8]) -> Result<()> {
     let off = word(b, 28) as usize;
     let count = half(b, 44) as usize;
     ensure!(
-        half(b, 42) == 32 && off + count * 32 <= b.len(),
+        half(b, 42) == 32 && off <= b.len() && count * 32 <= b.len() - off,
         "invalid program headers"
     );
-    let mut executable = false;
+    let mut executable = Vec::new();
     for ph in b[off..off + count * 32].as_chunks::<32>().0 {
         let size = word(ph, 16) as usize;
         let flags = word(ph, 24);
@@ -89,17 +90,22 @@ pub fn check_app(img: &Image, b: &[u8]) -> Result<()> {
         let start = word(ph, 4) as usize;
         let addr = word(ph, 8);
         ensure!(
-            addr >= 0x07330000 && addr as usize + size <= 0x07470000 && start + size <= b.len(),
+            (0x07330000..0x07470000).contains(&addr)
+                && size <= (0x07470000 - addr) as usize
+                && start <= b.len()
+                && size <= b.len() - start,
             "invalid APP load range"
         );
         ensure!(
             img.read(addr, size) == Some(&b[start..start + size]),
             "APP ELF mismatch at {addr:#x}"
         );
-        executable |= flags & 1 != 0;
+        if flags & 1 != 0 {
+            executable.push(addr..addr + size as u32);
+        }
     }
-    ensure!(executable, "no read-only APP code");
-    Ok(())
+    ensure!(!executable.is_empty(), "no read-only APP code");
+    Ok(executable)
 }
 fn words(out: &mut Vec<u8>, v: &[u32]) {
     for n in v {

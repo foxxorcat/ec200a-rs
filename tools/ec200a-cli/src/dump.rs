@@ -36,6 +36,34 @@ pub struct Task {
     pub label: String,
     pub regs: Regs,
 }
+/// BETA0905 ThreadX creation ring. The end address is inclusive. Use the EE
+/// SP for the current thread, never the stale value from a previous switch.
+#[derive(serde::Serialize)]
+pub struct Thread {
+    pub name: String,
+    pub tcb: u32,
+    pub priority: u32,
+    pub state: u32,
+    pub entry: u32,
+    pub runs: u32,
+    pub current: bool,
+    pub sp: u32,
+    pub stack_start: u32,
+    pub stack_end: u32,
+    pub stack_size: u32,
+}
+impl Thread {
+    pub fn stack<'a>(&self, img: &'a Image) -> Option<&'a [u8]> {
+        if self.stack_size == 0
+            || !self.stack_start.is_multiple_of(4)
+            || !self.stack_size.is_multiple_of(4)
+            || self.stack_start.checked_add(self.stack_size)? != self.stack_end.checked_add(1)?
+        {
+            return None;
+        }
+        img.read(self.stack_start, self.stack_size as usize)
+    }
+}
 #[derive(Default)]
 pub struct Image {
     pub ddr: Vec<u8>,
@@ -95,7 +123,7 @@ impl Image {
                 .with_context(|| format!("unmapped {addr:#x}"))?,
         ))
     }
-    pub fn load(dir: &Path) -> Result<Self> {
+    pub fn snapshot(dir: &Path) -> Result<(Self, u32)> {
         let mut img = Self {
             ddr: region(dir, 0)?,
             dtcm: region(dir, 1)?,
@@ -153,7 +181,11 @@ impl Image {
             label: label.into(),
             regs: regs.map(Some),
         });
-        if let Err(e) = img.threads(regs[13]) {
+        Ok((img, regs[13]))
+    }
+    pub fn load(dir: &Path) -> Result<Self> {
+        let (mut img, ee_sp) = Self::snapshot(dir)?;
+        if let Err(e) = img.threads(ee_sp) {
             img.warnings.push(format!("ThreadX list rejected: {e}"))
         }
         Ok(img)
@@ -173,7 +205,7 @@ impl Image {
             })
             .collect()
     }
-    fn threads(&mut self, ee_sp: u32) -> Result<()> {
+    pub fn thread_ring(&mut self, ee_sp: u32) -> Result<Vec<Thread>> {
         let [current, _, head, count] = self.words(CURRENT)?;
         ensure!(
             (head == 0) == (count == 0) && count <= 1024,
@@ -198,19 +230,32 @@ impl Image {
             self.warnings
                 .push("current TCB absent from creation ring".into())
         }
-        for (a, w) in ring {
-            let (sp, low, high, len) = (w[2], w[3], w[4], w[5]);
+        Ok(ring
+            .into_iter()
+            .map(|(tcb, w)| Thread {
+                name: self.name(w[10]),
+                tcb,
+                priority: w[11],
+                state: w[12],
+                entry: w[17],
+                runs: w[1],
+                current: tcb == current,
+                sp: if tcb == current { ee_sp } else { w[2] },
+                stack_start: w[3],
+                stack_end: w[4],
+                stack_size: w[5],
+            })
+            .collect())
+    }
+    fn threads(&mut self, ee_sp: u32) -> Result<()> {
+        for thread in self.thread_ring(ee_sp)? {
             let label = format!(
-                "{} tcb={a:#010x} prio={} state={}",
-                self.name(w[10]),
-                w[11],
-                w[12]
+                "{} tcb={:#010x} prio={} state={}",
+                thread.name, thread.tcb, thread.priority, thread.state
             );
-            let valid = len > 0
-                && low.checked_add(len - 1) == Some(high)
-                && self.read(low, len as usize).is_some();
-            let frame = if a == current {
-                if valid && (low..=high + 1).contains(&ee_sp) {
+            let valid = thread.stack(self).is_some();
+            let frame = if thread.current {
+                if valid && (thread.stack_start..=thread.stack_end + 1).contains(&ee_sp) {
                     self.tasks[0].label = format!("{label} {}", self.tasks[0].label);
                     continue;
                 }
@@ -218,7 +263,7 @@ impl Image {
             } else if !valid {
                 Err("bad stack bounds")
             } else {
-                self.saved(sp, low, high, w[1])
+                self.saved(thread.sp, thread.stack_start, thread.stack_end, thread.runs)
             };
             let (source, regs) = frame.unwrap_or_else(|why| {
                 self.warnings.push(format!("{label}: {why}"));
