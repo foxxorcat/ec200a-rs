@@ -6,7 +6,7 @@
 ## 5 条铁律
 
 1. **禁止根目录散落过程文档。**
-   仓库根目录只允许：`AGENTS.md`、`README.md`、`README_EN.md`、`LICENSE-MIT`、`LICENSE-APACHE`、`Cargo.toml`、`Cargo.lock`、`.gitignore`、`.gitattributes`、
+   仓库根目录只允许：`AGENTS.md`、`README.md`、`README_EN.md`、`CHANGELOG.md`、`LICENSE-MIT`、`LICENSE-APACHE`、`Cargo.toml`、`Cargo.lock`、`.gitignore`、`.gitattributes`、
    `.cargo/`、`.github/`、`crates/`、`apps/`、`tools/`、`docs/`、`vendor/`、`dist/`。
    调研笔记、实验记录、临时报告一律不要放根目录；需要长期保留的结论写进 `docs/` 对应主题文件。
 
@@ -57,16 +57,16 @@ crates/ec200a-rt/           底座调用只依赖 ec200a-sys（严禁依赖 ec20
                             .bss 清零、版本防呆（0x06B51BBC / 0x06ACB071）、panic_handler、heap_region()、
                             critical-section（CPSR 保存/恢复）、可选 feature `embassy`（ThreadX 信号量唤醒的
                             raw Executor + 5 ms tick 时间驱动；信号量/时钟/睡眠由本 crate 直接调 ec200a-sys）、
-                            可选 feature `crash`（post-format/ASSERT/异常 trampoline + 0x07C7F200 fatal 黑匣子）
-crates/ec200a-hal/          硬件/OS/网络抽象（默认只依赖 ec200a-sys，feature 默认全关）
-                            rng — 实例独占的非密码 PCG32，可选 rand_core 0.10 / 0.9 / 0.6
-                            eh02 / eio06 — 旧版 GPIO、延时、阻塞总线和字节流 Trait，详见 docs/hal/hal_api.md
+                            显式注册 `crash`（post-format/ASSERT/异常 trampoline + 0x07C7F200 fatal 黑匣子）
+crates/ec200a-hal/          硬件/OS/网络抽象（默认同步，异步仅需 embassy）
+                            rng — 实例独占的非密码 PCG32，兼容 rand_core 0.10 / 0.9 / 0.6
+                            embedded-hal 0.2 / embedded-io 0.6 — 旧版 GPIO、延时、阻塞总线和字节流 Trait，详见 docs/hal/hal_api.md
                             port3 — USB port 3（TX 门控 0x06B32F54 + open/write/read）；
                             download — 软进下载（0x07C7F048=0x444B4E4F + cache flush + reset）；
                             os — 零分配 OS 原语（Semaphore/Mutex<T>+MutexGuard/Queue<T: Copy>/Task/spawn_task!/
                               block_on/systicks；无 alloc、无 embassy-executor、无全局分配器）；
-                            power-control — 仅整机复位和关机。cellular-control — 启用 net 及显式停拨确认、恢复与射频操作。两项默认独立关闭
-                            net（feature `net`，启用 embedded-io 和 embassy-sync）— 4G 蜂窝管理 + lwIP Socket：
+                            sys — 系统诊断、显式复位与关机。console — 独占 Port3 和显式软下载
+                            net（embedded-io 和 embassy-sync）— 4G 蜂窝管理 + lwIP Socket：
                               cellular（Modem/DataCall/SIM/驻网/显式 PDP/IPv4+DNS/wait_register/身份与信号/运营商/小区/NITZ）、
                               usbnet（UsbNet/WorkType，内部 AT，显式模式与 CID 1 共享控制）、
                               netmgr（BETA0905 指纹守卫，显式只读 netif、驱动计数器和防火墙运行表）、
@@ -75,9 +75,9 @@ crates/ec200a-hal/          硬件/OS/网络抽象（默认只依赖 ec200a-sys�
                             net::async_io（feature `embassy`，并启用 embedded-io-async + embassy-time）：
                               固定 8 槽 + 后台 ThreadX net_reactor 线程 + O_NONBLOCK/lwip_select 20 ms 轮询；
                               AsyncTcpStream/AsyncTcpListener/AsyncUdpSocket，
-                            net::tls（feature `tls` 启用 net，TLS 1.2 客户端 TlsStream，加开 embassy 提供 AsyncTlsStream），
+                            net::tls（TLS 1.2 客户端 TlsStream，加开 embassy 提供 AsyncTlsStream），
                             全局 lwIP 锁（crate::os::Mutex<()>）+ select 分片保证同步/异步共存；
-                            periph（feature `periph`，并启用 embedded-hal v1.0 + embedded-io）— 片上外设/文件/低功耗：
+                            periph（embedded-hal v1.0 + embedded-io）— 片上外设/文件/低功耗：
                               peripherals（Peripherals::take 单例 + Peri<'d,T>/reborrow；30 个 ZST 引脚与
                                 Uart/Spi/I2c 关联引脚类型约束，禁止同时复用）、
                               delay（任务上下文 DelayNs，5 ms tick）、gpio（Output/Input/Flex，ExtiInput 用静态 WakerSlot 等待边沿，
@@ -87,7 +87,7 @@ crates/ec200a-hal/          硬件/OS/网络抽象（默认只依赖 ec200a-sys�
                               spi（Spi0→ql port0 / Spi1→ql port2；Blocking/Async SpiBus）、
                               i2c（I2c0 固定 ql port0，需外部 1.8 V 上拉；Blocking/Async I2c）、
                               adc / rtc / wdt（电压、日历和软件任务看门狗，Peripherals 独占令牌）、
-                              worker（periph+embassy：单一静态 job + ThreadX 卸载线程，prio 101；
+                              worker（embassy：单一静态 job + ThreadX 卸载线程，prio 101；
                                 空闲只 Semaphore::wait_forever，静态 256 B 分片缓冲，支持取消）、
                               fs（Fs 服务令牌、File Drop 自动 ql_fclose、write_atomic、nv 模块的 A/B 配置）、
                               pm（Pm 服务令牌 + autosleep_enable + RAII SleepLock + USB 状态 + VBAT 与开关机原因）
@@ -105,13 +105,13 @@ apps/net_demo/              零分配 4G/lwIP 验证（ec200a_hal::net）：SIM 
                             PROXY 仅在本板 USB IPv4 上接收指定 PC 的一次连接，目标由本地串口指定。
                             HTTPS 和 HTTPS_ASYNC 均校验证书，HTTPS_INSECURE 仅供手动诊断。启动不自动重拨、发送短信、改 NV 或 USB 共享状态
 apps/periph_demo/           零分配强类型/异步外设验证（Peripherals::take + reborrow；ec200a_hal 的
-                            periph/embassy/rng/pwm/eio06），port 3 shell + 3 s 心跳。上电不接管外部脚，不写 PM、RTC、PWM。
+                            embassy），port 3 shell + 3 s 心跳。上电不接管外部脚，不写 PM、RTC、PWM。
                             RTC 只读并记录 #111。LOOP GPIO/PWM/UART/SPI 及 PM VOTE 仅接收完整命令行。
                             WDT 与监督复位每次启动二选一。WDT STALL 必须在 30 s 内另发确认行，复位试验最后做。
                             环回各串 1 kΩ，GPIO28/PWM0(脚1)→GPIO29(脚2)、UART1 63/66、SPI0 38/39。
                             I2C 41/42 需外部 1.8 V 上拉
 tools/README.md             工具目录与离线检查命令
-tools/ec200a-cli/           Windows / Linux / macOS 独立主机包（真实下载仅 Windows），init / new / build / flash / monitor / ramdump / gdb，独立锁文件
+tools/ec200a-cli/           Windows / Linux / macOS 独立主机包（真实下载仅 Windows），init / new / doctor / build / size / flash / monitor / ramdump / gdb，独立锁文件
   src/build.rs              构建入口（Cargo → objcopy → LZMA → check → pack → verify → 回环）
                             内置应用用 --app，独立项目用 --project / --manifest-path 和可选 --out-dir
 tools/build/                CLI 调度的 Python 脚本
@@ -122,6 +122,7 @@ tools/build/                CLI 调度的 Python 脚本
   verify_zip.py             ZIP 校验（硬断言 FBF == 9,534,100 B）
 tools/tests/                离线测试入口与配套 Rust 测试桩
   test_hal.py               ARM Trait 约束与借用反例、主机外设测试、UDP/TCP 与代理模拟（含 test_proxy.py）
+  test_industrial.py        全栈工业参考工程，--host-only 仅验证命令解析
   test_vendor_inputs.py     离线验证 init 原厂输入处理
   check_docs.py             Markdown 相对链接和锚点检查
 tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 docs/tooling/dev_debug_toolchain.md
@@ -191,7 +192,7 @@ dist/<App>/                 构建产物（gitignore）
   编号对照（QuecPython `Pin.GPIO1..47`→app 47 项表→芯片 GPIO 号→OSLO `ql_gpio/eint`；UART0/1/2、SPI0/1、I2C0
   端口与物理脚/签名/结构体；RMII/UART0/boot strap 冲突；1.8 V 1 kΩ 环回接线：GPIO28→GPIO29、UART1 63/66、
   SPI0 38/39、I2C 41/42+4.7 kΩ 上拉。**GPIO/ExtInt、UART、SPI、I2C、ADC、RTC、软件 WDT 已接 FFI**，见 `ec200a_hal` 的
-  `periph` feature）、`docs/abi/oslo_exports.md` + `docs/abi/oslo_exports.csv`（474 静态项 +
+  片上驱动）、`docs/abi/oslo_exports.md` + `docs/abi/oslo_exports.csv`（474 静态项 +
   1 预置项：名/地址/Thumb/分类；439 项已哈希核对，未恢复名称留空，**不得猜测/编造**）、`docs/abi/ql_symbols.csv`
   （`ql_*` 签名）。新事实写进对应主题文件并原地更新。
 * **代码**：`unsafe` 只出现在 `ec200a-sys`/`ec200a-rt`/`ec200a-hal` 的硬件/ABI 边界及
@@ -207,11 +208,10 @@ dist/<App>/                 构建产物（gitignore）
   （OS 原语与网络层分别是 `ec200a_hal::os`、`ec200a_hal::net` 模块，**不是独立 crate**；不要再拆分）。依赖方向：
   `ec200a-sys ← ec200a-rt`、`ec200a-sys ← ec200a-hal`、apps → `ec200a-hal`/`ec200a-rt`/`ec200a-sys`。
   运行时直接重导出 `entry`，仅在主机上编译 `ec200a-macros`，不引入第三方宏依赖。
-  **`ec200a-rt` 的底座调用只依赖 `ec200a-sys`，严禁 `rt -> hal` 反向依赖**；`ec200a-hal` 只依赖 `ec200a-sys`
-  外加 feature 打开时的 `embedded-io`/`embedded-io-async`/`embassy-time`/`embedded-hal`/
-  `embedded-hal-async`/`embassy-sync`，以及 `rng` 相关的 `rand_core`/`rand_pcg`。全部默认关闭。
-  `eth` 默认关闭，仅启用 `net`。遵守 [RMII 诊断和持久化边界](docs/hal/hal_api.md#rmii)。
-  `embassy` 只有同时开 `net` 才编译 `net::async_io`。`eh02`/`eio06` 与新版 Trait 共用驱动，
+  **`ec200a-rt` 的底座调用只依赖 `ec200a-sys`，严禁 `rt -> hal` 反向依赖**。
+  HAL 和运行时默认同步，唯一开关 `embassy` 增加异步 Trait、网络与时间驱动。同步 HAL 同时提供新旧 Trait、
+  `rand_core`/`rand_pcg` 和事件队列所需的 `embassy-sync`。未使用的代码由 Release LTO 裁剪。
+  整机、蜂窝、USB 共享和 NV 写入均须显式调用，不靠 feature 授权。遵守 [RMII 诊断和持久化边界](docs/hal/hal_api.md#rmii)。
   HAL 不暴露 `nb` 串口接口。`rng` 仅用于非安全场景，禁止给 PCG32 标记 `CryptoRng`。
 * **OS 原语**（`ec200a_hal::os`，只依赖 `ec200a-sys`，**禁 alloc / embassy-executor / 全局分配器**）：
   `Mutex` 是**非递归二值互斥**（OSA 与 `init=1,max=1` 信号量同核，超时/忙 = `-6711`），`MutexGuard`
@@ -223,7 +223,7 @@ dist/<App>/                 构建产物（gitignore）
   失败空转的 `ql_rtos_task_sleep_ms` 直接调 `ec200a-sys::ffi`（薄封装只存在于 `ec200a-rt` 内部）。
   可能迟到的网络和定时器唤醒用 `block_on::block_on_static`，每个等待线程独占一个常驻信号量。
   `apps/os_demo` 是零分配应用（无 `#[global_allocator]`/`alloc`）。
-* **网络层**（`ec200a_hal::net`，feature `net` 才编译；`embassy` 才引入 `embedded-io-async` + `embassy-time`；
+* **网络层**（`ec200a_hal::net`，`embassy` 才引入 `embedded-io-async` + `embassy-time`；
   禁 alloc/全局分配器）。全局 lwIP 锁为 `crate::os::Mutex<()>`，所有 lwIP 调用持锁、`errno` 在锁内读取；
   所有 socket 非阻塞，阻塞等待只以 20 ms `lwip_select` 分片持锁（同步/异步可共存）。async 为固定 8 槽 +
   后台 ThreadX `net_reactor` 线程（`select` 轮询窗口 20 ms）+ `ReadyFuture` 槽 waker；`Drop` 必须清槽并

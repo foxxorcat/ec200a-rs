@@ -1,7 +1,7 @@
 # EC200A-CNHA 外设引脚与底层编号对照
 
 > **状态**　GPIO/ExtInt、UART、SPI、I2C、ADC、RTC、软件 WDT 已接入 FFI（`crates/ec200a-sys/src/addr.rs` + `ffi.rs`）
-> 与 HAL（`ec200a_hal` 的 `periph` feature）。工程采用
+> 与 HAL（`ec200a_hal` 片上驱动）。工程采用
 > `Peripherals`/`Peri` 强类型所有权与 `Blocking`/`Async` 双模式驱动，并由 `apps/periph_demo` 验证。
 > 固件底座 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905`；
 > 物理脚以 Quectel QuecPython 官方 Pin 页 `EC200A/UC200A` 表为准，并用手册 Table 6 的专用外设脚、
@@ -331,7 +331,7 @@ OSLO 内部另有 28 B/端口配置（`0x6C03C1C+28*port`：`+4` baud、`+8` dat
 
 **SPI0 软件片选接线**
 
-[核] `periph` 已提供 [`spi::ExclusiveDevice`](../../crates/ec200a-hal/src/spi/device.rs)，叠加 `embassy` 可用异步 `SpiDevice<u8>`。OSLO 初始化仍占用整组四脚，未核到硬件 CS 禁用入口。既有 38 ↔ 39 环回只证明数据路径和取消后排空。
+[核] HAL 已提供 [`spi::ExclusiveDevice`](../../crates/ec200a-hal/src/spi/device.rs)，叠加 `embassy` 可用异步 `SpiDevice<u8>`。OSLO 初始化仍占用整组四脚，未核到硬件 CS 禁用入口。既有 38 ↔ 39 环回只证明数据路径和取消后排空。
 
 | 模组脚 | [推] 接独立软件片选从机时的连线 |
 |---|---|

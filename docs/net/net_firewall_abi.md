@@ -200,7 +200,7 @@ typedef struct Node {
 
 ## 5. HAL 和 REPL 边界
 
-[核] 在 HAL 的 `net` feature 下，`ec200a_hal::net::netmgr::netstat()` 返回 `Result<NetStats, Error>`，`firewall()` 返回 `Result<FirewallSnapshot, Error>`。对应的串口命令为 `NETSTAT` 和 `FW DUMP`。
+[核] `ec200a_hal::net::netmgr::netstat()` 返回 `Result<NetStats, Error>`，`firewall()` 返回 `Result<FirewallSnapshot, Error>`。对应的串口命令为 `NETSTAT` 和 `FW DUMP`。
 
 - [核] [地址与指纹](../../crates/ec200a-sys/src/addr.rs)、[HAL](../../crates/ec200a-hal/src/net/netmgr.rs)、[命令](../../apps/net_demo/src/netmgr.rs)。每次显式采样先核对 11 对地址和值，包括 resolver、装载指令、表与控制块字面量、三张网卡、汇总计数地址及三个驱动指针槽。失败返回 `BETA0905 fingerprint mismatch`，不采业务 RAM。指纹为防误用检查，不提供固件签名认证。
 - [核] 只用对齐 volatile u32 读取固定地址，绝不跟随读到的指针。网卡核对标签和 input 指针，两者均零报 absent，异常时不解析。每个对象最多三轮双读。表按 112 个字完整复采，末尾重查控制字。读数不稳定报告 `unstable, retry`。不锁 OSLO、不关 IRQ、不用堆、不插入 waker 或阻塞调用。等样仍可能遇到写者暂停或先改后还原，没有全局瞬时一致性保证。

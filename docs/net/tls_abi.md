@@ -43,7 +43,7 @@
 
 ## 4. 接口与等待约束
 
-- [核] HAL 的 `tls` feature 启用 `net`。先 `net::init()`，再把已连接的 `sync::TcpStream` 移交给 `TlsStream::connect(socket, &mut workspace, host, verification, timeout_ms)`。流实现 `embedded_io::{Read, Write}`。握手和后续每次操作各有非零等待预算，`set_timeout_ms` 可传入本次操作剩余的毫秒数。
+- [核] 同步 TLS 默认可用，异步 TLS 另需 `embassy`。先 `net::init()`，再把已连接的 `sync::TcpStream` 移交给 `TlsStream::connect(socket, &mut workspace, host, verification, timeout_ms)`。流实现 `embedded_io::{Read, Write}`。握手和后续每次操作各有非零等待预算，`set_timeout_ms` 可传入本次操作剩余的毫秒数。
 - [核] `Verification::Pem(&CStr)` 接收尾部含一个 NUL 的 PEM，可含多张根证书。`Verification::Der(&[u8])` 接收单张 DER。两者都要求证书链验证、主机名和验证结果通过。显式的 `InsecureSkipVerification` 仅限受控实验，无法确认对端身份。只有手动输入 `HTTPS_INSECURE` 才选择此模式。认证失败不会重试、降级或发送 HTTP 请求。
 - [核] 加开 `embassy` 后先 `async_io::init()`，`AsyncTlsStream::connect(...).await` 消耗 `AsyncTcpStream`，保留其原槽位，实现 `embedded_io_async::{Read, Write}`。取消已开始的握手会清理整条连接。取消进行中的读写会使流失效，调用方应立即丢弃。加密计算仍在调用任务执行。
 - [核] 同步 DNS 持有 lwIP 全局锁。`lwip_close` 的 `0x065FC04A → 0x066935C4 → 0x06589F3E → 0x0658A00E` 路径等待 TCPIP 工作完成，`0x06589710..26` 把 0 等待值转为无限等待。[推] 20 ms 只限制一次 select，无法限制锁竞争、DNS、证书运算和 close 等内部步骤。创建、读写和销毁均在 IRQ 开启的任务上下文执行，不能持有网络锁再调用 TLS。

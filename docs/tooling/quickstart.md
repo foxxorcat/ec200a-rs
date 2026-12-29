@@ -38,8 +38,9 @@ cargo --offline ec200a new ../board-test --template bringup-eth
 - [模板](../../tools/ec200a-cli/template/)使用独立的 `[workspace]`、`Cargo.lock` 和 `.cargo/config.toml`，目标为 `armv7r-none-eabi`。将锁文件纳入自己的版本库，忽略 `target/` 和 `dist/`。
 - `Cargo.toml` 用本机绝对 `path` 依赖 `ec200a-rt` 和 `ec200a-hal`。团队共享时可改成相对路径，例如相邻仓库的 `../ec200a-rs/crates/ec200a-rt`。另行记录 SDK 提交号，Cargo 锁文件不固定本地路径的源码版本。
 - [运行时构建脚本](../../crates/ec200a-rt/build.rs)导出 `ec200a.ld`。应用的 `build.rs` 只对二进制传入 `-Tec200a.ld`。保留模板的同步入口或 Embassy 入口及 Release 配置。宏会生成 `.keep` 锚点和 `rust_main` 导出，无需手写 C 入口或复制链接脚本。
-- `sync` 和 `embassy` 的 `net` feature 默认关闭，首次生成独立锁文件时已解析 HAL 的可选网络依赖。需要网络时在工程的 `[features]` 下加 `default = ["net"]`，仍可使用 `--offline --locked`。这不会启用蜂窝控制或整机电源操作。`bringup-eth` 已通过 HAL 的 `eth` 启用 `net`，先读[被动快照与使用边界](../hal/hal_api.md#rmii)。注册可能写入持久配置。
-- 在 `src/main.rs` 写业务代码。默认模板用 `#![no_std]`、固定缓冲和 [HAL prelude](../../crates/ec200a-hal/src/prelude.rs)，启用 `periph`，未安装 Rust 分配器。启动后通过 USB port 3 输出 `EC200A ready`，整行 `PING` 返回 `PONG`。整行 `BOOT` 会触发复位进入下载模式，勿用它测试连通性。
+- HAL 和运行时默认同步，异步项目对两者启用 `embassy`。网络、外设和控制接口直接可用，Release LTO 裁剪未使用的实现。旧项目去掉其他 SDK feature 和模板中转发它们的配置，按[更新日志](../../CHANGELOG.md)迁移 Panic 记录。工程自行限制复位、射频、写 NV 等操作的调用权限。
+- 使用 RMII 时先读[被动快照与使用边界](../hal/hal_api.md#rmii)。注册可能写入持久配置。
+- 在 `src/main.rs` 写业务代码。默认模板用 `#![no_std]`、固定缓冲和 [HAL prelude](../../crates/ec200a-hal/src/prelude.rs)，未安装 Rust 分配器。启动后通过 USB port 3 输出 `EC200A ready`，整行 `PING` 返回 `PONG`。整行 `BOOT` 会触发复位进入下载模式，勿用它测试连通性。
 
 ### 选择入口与并发方式
 
@@ -66,6 +67,15 @@ cargo --offline ec200a flash --project ../my-board --build --dry-run
 ```
 
 成功时应看到 `BUILD PASS  app=my-board` 和 `DRY RUN PASS app=my-board`。前者包含 ARM Release 编译、镜像检查、压缩、打包和回环，后者额外核对摘要、原厂内容、FBF、BLF 和暂存目录，随后在 USB 枚举前退出。
+
+本地工具缺失时先跑 `doctor`。已有 ELF 可直接用 `size` 比较不同实现的内存代价。两个命令都支持 `--json`。详见[环境与内存诊断](dev_debug_toolchain.md#diagnostics)。
+
+```text
+cargo --offline ec200a doctor
+cargo --offline ec200a size --project ../my-board --top 5 --stack-warn 1024
+```
+
+`size` 默认不重建。源代码有改动时可加 `--build`。结果中的剩余空间是 APP 地址窗口扣除静态占用后的值。单函数栈帧只统计能识别的入口指令，分配任务栈时还须考虑下层调用和底座用栈。
 
 检查项目下 `dist/my-board/` 中的三份报告。
 

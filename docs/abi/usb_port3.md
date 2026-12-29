@@ -77,7 +77,7 @@ BETA0905 p4 偶地址。`ql_uart_register_tx_cb`（导出 #53，Thumb `0x06A54E5
 
 ### 3.2 `apps/periph_demo` 的 RX 与黑匣子命令
 
-[核] 开启 `periph` 后可用 `Port3::new(p.port3)` 包装已打开的 REPL。`read` / `write` 和 `embedded_io` 同步接口在任务上下文等待进展，写成功返回实际入环量，可能短写。发送整帧使用 Trait 的 `write_all`。`flush` 只确认 HAL 侧无积压，不能保证 USB 主机已收到。`release` 归还令牌，释放令牌不关闭全局 REPL。禁止与裸接口并发抢读。
+[核] 可用 `Port3::new(p.port3)` 包装已打开的 REPL。需要在任务入口打开端口时，用 `Port3::open(p.port3)` 获取[独占控制台](../../crates/ec200a-hal/src/console.rs)，它校验底座和任务上下文，打开 TX 门控和 REPL。仅后者提供消耗控制台并复位整机的 `enter_download()`。`read` / `write` 和 `embedded_io` 同步接口在任务上下文等待进展，写成功返回实际入环量，可能短写。发送整帧使用 Trait 的 `write_all`。`flush` 只确认 HAL 侧无积压，不能保证 USB 主机已收到。`release` 归还令牌，释放令牌不关闭全局 REPL。禁止与裸接口并发抢读。
 
 [核] 叠加 `embassy` 后，`Port3::new_async` 在构造时注册，`embedded_io_async::Read::read` 在首次非空读时按需注册，失败会返回错误。直接调用 `read_async` 时，若尚未注册则用 5 ms 定时器轮询。异步 RX future 独占借用端口和缓冲区直到完成或取消。`write_async` 和异步 Trait 同样允许短写。不要在异步任务里误用同名的固有阻塞方法。
 

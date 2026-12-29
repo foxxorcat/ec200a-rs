@@ -1,0 +1,40 @@
+# 更新日志
+
+按 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/) 整理面向使用者的变化。[核] 标明已核对的源码、离线检查或实板记录，[推] 表示工程建议，[未] 表示仍待验证。
+
+## [Unreleased]
+
+### 新增
+
+- [核] [`cargo ec200a doctor`](docs/tooling/dev_debug_toolchain.md#diagnostics) 离线检查工具链和本地构建材料。`cargo ec200a size` 查看 ELF 静态内存、APP 余量及单函数栈帧下界。两者均支持 `--json`。栈帧统计不包含完整调用链和 OSLO 内部开销。
+- [核] `new` 与 `init` 的 [`--template`](docs/tooling/quickstart.md#templates) 支持 `sync`、`embassy` 和 `bringup-eth`。新增 [工业节点集成探针](tools/tests/industrial_node.rs)，通过[独立工程测试](tools/tests/test_industrial.py)组合故障记录、双槽配置、双任务监督、SPI 软件片选、蜂窝恢复、UDP、TLS 和以太网快照。[未] 尚未在目标板联调。
+- [核] HAL 提供设备与 SIM 标识的分项结果、短信到达索引、网络时间和 USB 共享查询。`Port3::open` 返回独占控制台，显式请求软下载时消耗该句柄。
+
+### 迁移
+
+- [核] HAL 和运行时默认提供同步接口，异步工程为两者启用 `embassy` 即可。删除旧清单中的其他 SDK feature，包括 `periph`、`net`、`tls`、`eth`、`cellular-control`、`power-control`、`crash` 和 `panic-record`。需要保留 Rust Panic 摘要时，在入口显式调用 `ec200a_rt::enable_panic_record()`。写入 NV 仍需应用主动转存。控制操作由应用显式授权，见[迁移指南](docs/hal/hal_api.md#选择功能和-trait)。
+- [核] UART2 硬件流控改用 `new_with_rts_cts` 或 `new_async_with_rts_cts`，独占 TX、RX、RTS 和 CTS。无流控用 `new_blocking` 或 `new_async`。`PcmPins::reserve` 可预留与 SPI1 共用的四个引脚。
+
+## [0.1.0]
+
+EC200A-CNHA（ASR1803S，ARMv7-R）的首个公开源码版本，适配 BETA0905，沿用原厂 OSLO 的 ThreadX 和蜂窝栈。非官方独立项目，与 Quectel 和 ASR 无关联。
+
+### 新增
+
+- [核] `no_std`、零 `alloc` 的运行时与 HAL，提供 `#[ec200a_rt::entry]`、Embassy 执行器、`spawn_task!`、类型化引脚、同步和异步外设与网络接口。五个内置示例中仅 `embassy_demo` 演示应用层分配器。
+- [核] [主机 CLI](docs/tooling/dev_debug_toolchain.md) 支持独立建项、ARM 构建、镜像与 ZIP 校验、离线预检、串口监控和 GDB 回放。原厂全包下载仅支持 Windows。
+
+### 开发板验证
+
+- [核] [EVB 环回](docs/hal/pinout_periph.md#55-汇总接线表)覆盖 GPIO / EXTI、PWM0、SPI0 和 UART1。另测 ADC、RTC、看门狗停喂复位及睡眠投票。
+- [核] 已实测 4G 拨号、TCP、[UDP 超长包清理和下一包接收](docs/net/net_abi.md#qiact-cid1)，以及带证书和主机名校验的 TLS 1.2 客户端。
+- [核] [独立工程实测](docs/tooling/dev_debug_toolchain.md#accept-demo)覆盖 512 B / 1 KiB 双槽 NV 回读、Panic 摘要跨热复位保留与幂等转存，以及监控自动重连。[未] 未验证断电原子性。
+
+### 硬件限制
+
+- [核] 按[模组物理脚号](docs/hal/pinout_periph.md)接线。普通 GPIO、UART 和 SPI 使用 1.8 V 域。脚 115（USB_BOOT）开机前禁止上拉，脚 119（RMII_RST_N）开机成功前禁止上拉。保留脚 43、47 悬空。EMAC 会改写脚 62 的复用。
+- [核] [RMII 驱动](docs/abi/eth_pm_abi.md#rmii-pins)固定 PHYAD 0，YT8512H 路径要求完整 ID `0x00000128`。[推] 首板按 3.3 V 数据域预留调整位，脚 119 固定为 1.8 V。[未] RMII 实际电平与链路、D2 深睡电流、UART2 流控和 SPI1 / PCM 共脚时序均待新板验证。
+
+### 许可与原厂材料
+
+原创代码和文档采用 [MIT](LICENSE-MIT) 或 [Apache-2.0](LICENSE-APACHE)，第三方材料按各自条款使用。仓库不分发原厂固件或下载工具。通过 `cargo ec200a init` 或[移远产品页](https://www.quectel.com.cn/product/ec200a-series)取得原件，参阅[版本及校验值](vendor/README.md)。原厂 Beta 包限功能验证，禁止用于批量生产。烧录可能丢失数据或损坏设备，请自行确认授权与风险。

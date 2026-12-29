@@ -4,30 +4,20 @@
 
 ## 选择功能和 Trait
 
-[核] [HAL 清单](../../crates/ec200a-hal/Cargo.toml) 默认关闭全部 feature，默认只依赖 `ec200a-sys`。本轮不新增依赖，沿用根 [Cargo.lock](../../Cargo.lock)，未启用 `std`、`alloc` 或额外执行器。HAL 保持 `no_std`，固定缓冲和泛型静态分派。ThreadX、lwIP 与 TLS 在 OSLO 内部管理各自的资源。
+[核] [HAL](../../crates/ec200a-hal/Cargo.toml) 和[运行时](../../crates/ec200a-rt/Cargo.toml) 都只保留一个可选 feature。新项目可直接选择[工程模板](../tooling/quickstart.md#templates)。
 
-| feature | 可用模块 | 从 `ec200a_hal` 导入的 Trait crate |
+| 用法 | 两个依赖的配置 | 可用能力 |
 |---|---|---|
-| 默认 | `os`、只读 `sys`、`port3` 的启动接口、`download` | 无 |
-| `periph` | `Peripherals`、GPIO、Delay、SPI、I²C、UART、`Port3`、ADC、RTC、WDT、PM、FS、NV | `embedded_hal` 1.0.0、`embedded_io` 0.7.1 |
-| `power-control` | 仅 `sys::reboot`、`sys::power_down`，不启用网络 | 不新增依赖 |
-| `cellular-control` | 启用 `net`，开放 USBNET 模式写入和共享开关、停拨确认、射频模式与受限 IPv4 恢复，不启用整机电源操作 | 复用 `net` 依赖 |
-| `eth` | 启用 `net`，提供实验性 [YT8512H 诊断和显式控制](#rmii)。不自动注册、写配置或切路由 | 复用 `net` 依赖 |
-| `pwm` | 自动启用 `periph`，开放 PWM0 和 PWM1，独占引脚并共享时钟门控 | 不新增依赖 |
-| `net` | [蜂窝、短信、USBNET 查询](#modem-services)、事件、网络管理、同步 TCP/UDP 和 DNS | `embedded_io` 0.7.1，保留 `net::embedded_io` |
-| `periph + embassy` | EXTI 等待、异步总线和串口 | 另有 `embedded_hal_async` 1.0.0、`embedded_io_async` 0.7.0 |
-| `net + embassy` | `net::async_io` 的 TCP、UDP 和 reactor | 另有 `embedded_io_async` 0.7.0，保留 `net::embedded_io_async` |
-| `tls` | 自动启用 `net`，提供 TLS 1.2 客户端，叠加 `embassy` 可异步收发 | 复用对应的流 Trait |
-| `eh02` | 开启 `periph`，附加 GPIO、延时、阻塞 SPI 和 I²C | `embedded_hal_02` 0.2.7，启用 `unproven` 以使用 `digital::v2` |
-| `eio06` | 给已启用的 UART、Port3 和 TCP 增加 0.6 Trait。异步实现需 `embassy` | `embedded_io_06`、`embedded_io_async_06` 均为 0.6.1 |
-| `rng` | `rng::Rng` 和 `rand_pcg` 0.10.3 的 PCG32 | `rand_core` 0.10.1 |
-| `rand-core-06`、`rand-core-09` | 各自开启 `rng`，三个版本可叠加 | `rand_core_06` 0.6.4、`rand_core_09` 0.9.5 |
+| 同步 | 省略 `features` | ThreadX、控制台、片上外设、文件和 NV、PM、系统诊断、[蜂窝服务](#modem-services)、TCP/UDP、DNS、TLS、[RMII](#rmii) 和显式控制接口 |
+| 同步加异步 | 两者均设 `features = ["embassy"]` | 另有执行器与时间驱动、EXTI 等待、异步串口与总线、异步套接字和 TLS。参见[异步入口](#embassy-异步入口) |
 
-兼容 feature 默认关闭，开启后保留 1.0 / 0.7。直接使用重导出可以避免泛型约束来自另一版 Trait。异步应用还需安装 [运行时](../abi/boot_abi.md) 时间驱动，参见 [periph_demo](../../apps/periph_demo/Cargo.toml)。
+[核] 旧工程需移除其他 SDK feature 和模板中转发它们的配置。需要 Rust Panic 摘要时在入口显式调用 `ec200a_rt::enable_panic_record()`。编译开关不再隔离整机控制、蜂窝恢复、USB 共享或持久化操作。产品应把这些调用集中到受授权的任务，先停业务并核实前置条件。链接驱动不会自动拨号、改 NV 或接管引脚。
+
+[核] 两种模式都重导出 `embedded_hal` 1.0、`embedded_hal_02` 0.2.7、`embedded_io` 0.7、`embedded_io_06` 0.6 和 `rand_core` 0.10 / 0.9 / 0.6 的对应版本。异步另有 `embedded_hal_async`、`embedded_io_async` 和 `embedded_io_async_06`。同步事件队列仍用 `embassy-sync` 的临界区互斥。HAL 和运行时均为 `no_std`、零 `alloc`，沿用[锁文件](../../Cargo.lock)。Release LTO 可裁剪未引用的驱动，实际占用用 [`size`](../tooling/dev_debug_toolchain.md#diagnostics) 核对。ThreadX、lwIP 和 TLS 还会使用 OSLO 的资源。
 
 ### 同一实例接入两版驱动
 
-[核] 开启 `eh02` 后，已有类型直接实现以下 [0.2 Trait](../../crates/ec200a-hal/src/compat02.rs)，无须再领令牌。旧版和新版同时导入时，`delay_us`、`write` 等同名方法可能产生 `E0034`。按模块起别名并用 Trait 限定调用即可。
+[核] 已有类型直接实现以下 [0.2 Trait](../../crates/ec200a-hal/src/compat02.rs)，无须再领令牌。旧版和新版同时导入时，`delay_us`、`write` 等同名方法可能产生 `E0034`。按模块起别名并用 Trait 限定调用即可。
 
 | 驱动 | 0.2 接口 | 与 1.0 共用的行为 |
 |---|---|---|
@@ -46,7 +36,7 @@ pub fn settle(delay: &mut Delay) {
 }
 ```
 
-[核] `eio06` 只引入兼容 Trait。与 `periph` 或 `eh02` 共用时，`Uart` 双向、`UartRx` 只读、`UartTx` 只写、`Port3` 双向。与 `net` 共用时覆盖 `TcpStream`。叠加 `embassy` 会为异步 UART、Port3 和 `AsyncTcpStream` 增加对应异步实现。[0.6 适配](../../crates/ec200a-hal/src/io06.rs) 委托给 0.7，沿用同一错误值、短读写、EOF、等待和 `flush` 行为。`ErrorKind` 在版本间按已知种类映射，未知种类保留 `Other`。`eio06` 单独开启不会引入外设或网络栈。
+[核] 两版字节流 Trait 均覆盖 `Uart`、`Port3`、`TcpStream` 双向收发，以及 `UartRx` 只读和 `UartTx` 只写。叠加 `embassy` 会为异步 UART、Port3 和 `AsyncTcpStream` 增加对应异步实现。[0.6 适配](../../crates/ec200a-hal/src/io06.rs) 委托给 0.7，沿用同一错误值、短读写、EOF、等待和 `flush` 行为。`ErrorKind` 在版本间按已知种类映射，未知种类保留 `Other`。
 
 [核] **不提供 `nb` 读写。** `embedded-hal` 0.2.7 自身依赖 `nb` 0.1.3 → 1.1.0，HAL 无直接依赖、重导出或单独的 `embedded-hal-nb` feature。UART 和 Port3 只提供现有固有接口和字节流 Trait。[串口写入口](../abi/usb_port3.md) 可能永久等待内部信号量，HAL 不增设发送任务或队列。OSLO SPI 全双工传输是同步整笔调用，没有可独立轮询的单字发送和接收接口，故不实现 `FullDuplex<u8>`。
 
@@ -67,9 +57,11 @@ fn main() -> ! {
 
 [核] [过程宏](../../crates/ec200a-macros/src/lib.rs)只使用主机标准 `proc_macro`。函数须为私有、安全、同步、无泛型、无参数的 Rust 函数，显式返回 `!`。保留依赖名 `ec200a-rt`，每个二进制只放一个入口。宏在匿名常量内生成 `.keep` 锚点和导出名为 `rust_main` 的 C ABI 函数，丢弃一个 `usize` 参数后调用原函数。不要另写锚点或同名导出。[启动桩与版本检查](../abi/boot_abi.md)仍在业务代码之前执行，主任务栈 16 KiB、优先级 100。
 
+[核] 在 ARM 任务入口中可用 `Port3::open(p.port3)` 获取[独占控制台](../../crates/ec200a-hal/src/console.rs)，它检查 BETA0905 resolver、CPU 模式、IRQ 和当前任务。普通收发通过 `Port3`，只有独占控制台有消耗自身的 `enter_download() -> !`。该方法会写下载标记并复位整机。先确认授权、停止新请求、排空存储与通信。裸 `Port3` 令牌不提供此方法。
+
 ### Embassy 异步入口
 
-[核] 在外部工程的 `[dependencies]` 中为 `ec200a-rt` 设置 `features = ["embassy"]`，并直接声明 SDK 已用的 `embassy-executor = "=0.10.0"`，不选 `platform-*`。使用异步串口时另为 HAL 启用 `["periph", "embassy"]`。上游宏生成的代码会按 `::embassy_executor` 查找依赖。
+[核] 在外部工程的 `[dependencies]` 中为 `ec200a-rt` 设置 `features = ["embassy"]`，并直接声明 SDK 已用的 `embassy-executor = "=0.10.0"`，不选 `platform-*`。为 HAL 同样启用 `["embassy"]`。上游宏生成的代码会按 `::embassy_executor` 查找依赖。
 
 ```rust
 #[embassy_executor::main(entry = "ec200a_rt::entry", executor = "ec200a_rt::embassy::Executor")]
@@ -117,7 +109,7 @@ pub fn start_worker(period_ms: u32) -> Result<Task, SpawnError> {
 - `Rng::seed_from_u64(seed)` 或 `Rng::from_seed([u8; 16])` 可复现。`Rng::from_ticks(stream)` 只在构造时调用一次 OS 的 5 ms 系统计数，流编号取低 63 位。交接完成后在任务中使用，重启或计数回绕都可能重复。
 - `next_u32`、`next_u64`、`fill_bytes(&mut [u8])` 和 `try_fill_bytes` 只需独占 `&mut self`，不调 FFI，不关 IRQ，不依赖调度或锁。最后一项的固有方法返回 `Result<(), Infallible>`。各版 `SeedableRng` 和 0.6/0.9 `RngCore`、0.10 `TryRng` / `Rng` 共享同一实例和序列。多任务各持自己的实例或由调用者同步。
 
-开启 `rng` 后即可显式选定种子。下例展示如何给 0.10 泛型驱动提供非安全用途的抖动数据。
+显式选定种子。下例展示如何给 0.10 泛型驱动提供非安全用途的抖动数据。
 
 ```rust
 use ec200a_hal::{rand_core, rng::Rng};
@@ -166,7 +158,7 @@ pub fn jitter(seed: u64) -> u32 {
 
 [核] SPI 同步 `transfer_bytes` 和 1.0 `SpiBus::transfer` 支持收发长度不同。已完成的传输没有待排空缓冲。取消异步等待不会中止已经开始的 OSLO 调用，重配引脚前执行 `flush().await`，它会等待共享 worker 退出已取消的作业。worker 只持有静态数据，成功才向仍存活的 future 回拷结果。SPI 和 I²C 共用一个作业槽，另有一个等待者位置，更多提交者要在应用层串行化。
 
-[核] [`spi::ExclusiveDevice::new(bus, cs, delay)`](../../crates/ec200a-hal/src/spi/device.rs) 取得整条总线、独立 `OutputPin` 与 `DelayNs`。构造先拉高，非空事务只选中一次。同步 `SpiDevice<u8>` 与 `periph + embassy` 下的异步实现均支持 `Read`、`Write`、`Transfer`、`TransferInPlace`、`DelayNs`。跳过空读写和零延时，收发仅一侧为空时保留另一侧。全空只确认 CS 高，不提交总线作业。延时前及事务末尾排空，出错也尝试释放。`DeviceError::{Bus,Cs,BusAndCs}` 保留总线和片选错误。选中失败后也尝试复位 CS，无法保证故障引脚的实际电平。
+[核] [`spi::ExclusiveDevice::new(bus, cs, delay)`](../../crates/ec200a-hal/src/spi/device.rs) 取得整条总线、独立 `OutputPin` 与 `DelayNs`。构造先拉高，非空事务只选中一次。同步 `SpiDevice<u8>` 与 `embassy` 下的异步实现均支持 `Read`、`Write`、`Transfer`、`TransferInPlace`、`DelayNs`。跳过空读写和零延时，收发仅一侧为空时保留另一侧。全空只确认 CS 高，不提交总线作业。延时前及事务末尾排空，出错也尝试释放。`DeviceError::{Bus,Cs,BusAndCs}` 保留总线和片选错误。选中失败后也尝试复位 CS，无法保证故障引脚的实际电平。
 
 [核] 异步取消立即尝试拉高 CS，下一笔非空事务选中前先 `flush().await`。丢弃 future 时无法报告引脚错误。取回 `into_parts()` 后重配前也要排空。在 IRQ 开启的任务上下文轮询和取消。`Delay` 的异步版本按正数向上取整至 5 ms 再加一 tick，依赖运行时定时器。[推] **SPI0 硬件 CS 脚 37 必须 NC**，见[接线约束](pinout_periph.md#soft-cs)。[未] 外部器件对截短事务、停钟和精细延时的容忍度。
 
@@ -188,7 +180,7 @@ fn read_reg<B: I2c>(bus: &mut B, addr: u8, reg: u8) -> Result<u8, B::Error> {
 
 ### UART2 硬件流控与 SPI1 共用引脚
 
-[核] `periph` 中的 [UART2](../../crates/ec200a-hal/src/uart.rs) 硬件流控需要四个引脚。将旧 `new_with_flow(..., false)` 换成 `new_blocking`，使用流控时改为以下构造。叠加 `embassy` 可换为同参数的 `new_async_with_rts_cts`。仅在主串口已从 AT 通道交接给应用时使用。
+[核] HAL 的 [UART2](../../crates/ec200a-hal/src/uart.rs) 硬件流控需要四个引脚。将旧 `new_with_flow(..., false)` 换成 `new_blocking`，使用流控时改为以下构造。叠加 `embassy` 可换为同参数的 `new_async_with_rts_cts`。仅在主串口已从 AT 通道交接给应用时使用。
 
 ```rust
 use ec200a_hal::{peripherals::PcmPins, uart::Uart};
@@ -211,7 +203,7 @@ let _pcm = PcmPins::reserve(p.gpio3, p.gpio4, p.gpio2, p.gpio1);
 | 类型与入口 | 错误 | 语义与迁移 |
 |---|---|---|
 | `Uart<'d, M>::new_blocking/new_async(bus, tx, rx, baud: u32)`、`split(self)` | `periph::Error` | 整口读写，拆分后 `UartTx` 写、`UartRx` 读，最后一半释放才关闭。异步 `UartRx::read<'a>(&'a mut self, &'a mut [u8]) -> RxFuture<'a>` 同时借用接收器和缓冲区。UART2 与 AT 通道有冲突风险 |
-| `Uart<Blocking>::with_timeout_ms(ms)` | `TimedUart` 实现 `embedded_io` 的 `Read/Write`，可叠加 `eio06` | 独占借用整口，所有短读写共享从借用时起的预算，按 5 ms 系统 tick 向上取整。零预算不做非空收发。超时返回 `TIMED_OUT (-110)`，两版均映射到 `TimedOut`。无法抢占单次阻塞 FFI |
+| `Uart<Blocking>::with_timeout_ms(ms)` | `TimedUart` 实现 `embedded_io` 的 `Read/Write`，兼容 0.6 和 0.7 | 独占借用整口，所有短读写共享从借用时起的预算，按 5 ms 系统 tick 向上取整。零预算不做非空收发。超时返回 `TIMED_OUT (-110)`，两版均映射到 `TimedOut`。无法抢占单次阻塞 FFI |
 | `port3::Port3::new(p.port3)`、`new_async`、`enable_async`、`release` | `periph::Error` | 包装已打开的 USB REPL。固有 `read/write` 为阻塞调用。异步用 `read_async/write_async` 或全限定 Trait。接收 future 独占借用端口，不依赖具名返回类型。`write` 返回实际入环量 |
 | `net::sync::TcpStream<'a>`、`net::async_io::AsyncTcpStream<'a>` | `net::Error` | `connect(SocketAddrV4, timeout_ms)` 的 0 选 10 秒默认值。同步读写超时 `None` 无限等，`Some(0)` 单次尝试。异步 `local_addr()` 读本地地址，`shutdown_write()` 仅关闭写方向 |
 | `TcpListener`、`AsyncTcpListener` | `net::Error` | `bind(SocketAddrV4)` 后调用一次 `listen(backlog: u8)`。`accept(&mut self)` 成功得到子流和 `SocketAddrV4`，子流借用监听器。异步取消等待保留监听器 |
@@ -248,9 +240,9 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 | 运营商和时间 | `operator_name()?.name()` 优先长名，为空则取短名。`nitz_time()?.checked_text()` 对空缓存返回 `Ok(None)`，非法 UTF-8 或控制字符报错。读取不设 RTC，文本有效不保证网络时间新鲜。 |
 | 到达通知 | `Event::sms_arrival()` 提取存储、来源和原始 `u16` 索引。`me_index()` 仅接受普通 `0x1003`、kind 0、ME 1 且索引非 `0xFFFF`。先核对 `sms::usage()?.read`，再显式 `sms::read(index)`。普通 ME 无需再减一。读取可能置已读，通知不触发读取或删除。 |
 | 短信收发 | `Storage::name()` 和 `Store::name()` 分别解释事件及 CPMS，未知值保留原码。`Encoding::for_text(text)` 沿用示例的 GSM-7 / UCS2 选择，`sms::send_text(number, text, encoding)` 仍校验单段限制。发送可能计费，提交成功不代表送达，失败勿自动重发。 |
-| USB 网络 | `UsbNet::snapshot()` 依次读取 `worktype` 和 `status`，两项独立报告错误。绑定状态不能证明 USB 物理连接或公网可达。单项查询仍可用。`set_worktype` 写 NV，`open` / `close` 可能改动自动拨号。三者均须显式启用 `cellular-control`。 |
+| USB 网络 | `UsbNet::snapshot()` 依次读取 `worktype` 和 `status`，两项独立报告错误。绑定状态不能证明 USB 物理连接或公网可达。单项查询仍可用。`set_worktype` 写 NV，`open` / `close` 可能改动自动拨号。三者均须由应用显式授权调用。 |
 
-[核] `net_demo` 已显式开启 `cellular-control` 以保留原 USBNET 命令。单开 `eth` 或 `net` 均不能调用上述三项 USBNET 控制。[未] VoLTE、SM 索引和实际共享恢复需分开验证。见[短信和 USBNET 证据](../abi/qpy_onchip_abi.md)及[身份字段边界](../net/cellular_abi.md)。
+[核] `net_demo` 保留原 USBNET 命令。查询不会调用三项控制方法。[未] VoLTE、SM 索引和实际共享恢复需分开验证。见[短信和 USBNET 证据](../abi/qpy_onchip_abi.md)及[身份字段边界](../net/cellular_abi.md)。
 
 ### APN、LTE 和 UDP 数据报
 
@@ -262,7 +254,7 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 
 ### 只读系统诊断
 
-[核] [`ec200a_hal::sys`](../../crates/ec200a-hal/src/sys.rs) 无需 feature、外设令牌或网络初始化。在 OS 交接后、IRQ 开启的任务上下文调用。默认构建没有复位、关机或写 NV 的 `sys` 入口。
+[核] [`ec200a_hal::sys`](../../crates/ec200a-hal/src/sys.rs) 无需 feature、外设令牌或网络初始化。在 OS 交接后、IRQ 开启的任务上下文调用。查询不会触发复位、关机或写 NV。
 
 | 接口 | [核] 返回值和限制 |
 |---|---|
@@ -274,15 +266,15 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 
 ### 受控复位、关机和蜂窝恢复
 
-[核] 仅 `power-control` 开启时提供 `sys::reboot(ShutdownReady::Drained) -> !` 与 `sys::power_down(ShutdownReady::Drained) -> !`。**#92 是无参复位，#91 是关机，HAL 固定 mode 1**。两者没有可依赖的成功返回值。只请求一次，异常返回则按秒休眠等待。没有写下载标记的路径。`Drained` 由应用主动声明，不能代替排空。仅限 IRQ 开启的控制任务，先停新请求、确认 NV 读回、关闭文件与共享网络、排空通信。关机前必须具备物理重新上电条件。[未] 受控复位和模式 1 关机的实板时间线。
+[核] 两种模式都提供 `sys::reboot(ShutdownReady::Drained) -> !` 与 `sys::power_down(ShutdownReady::Drained) -> !`。**#92 是无参复位，#91 是关机，HAL 固定 mode 1**。两者没有可依赖的成功返回值。只请求一次，异常返回则按秒休眠等待。没有写下载标记的路径。`Drained` 由应用主动声明，不能代替排空。仅限 IRQ 开启的控制任务，先停新请求、确认 NV 读回、关闭文件与共享网络、排空通信。关机前必须具备物理重新上电条件。[未] 受控复位和模式 1 关机的实板时间线。
 
-[核] 仅 `cellular-control` 开放 `Modem::{stop_data_call_confirmed,recover_ipv4,radio_state,set_cfun}`。单一控制任务独占 CID，先处理 RNDIS 和既有 socket。#124 返回 0 后仍要回查 #126。`stop_data_call_confirmed` 超时返回 `Error::Timeout`。在恢复流程中包装为 `RecoveryError::Control(Error::Timeout)`，不继续重拨。每次恢复尝试包含一次停拨确认、退避、一次显式 IPv4 重拨及状态校验。`RecoveryPolicy` 要求 1…8 次和有限的等待参数。没有后台任务。底座调用可能阻塞，详见[蜂窝恢复契约](../net/cellular_abi.md#recovery)。[未] #123 与 #143 对冷启动配置的影响，不把它们当作临时 RAM 开关。
+[核] 显式控制方法包括 `Modem::{stop_data_call_confirmed,recover_ipv4,radio_state,set_cfun}`。单一控制任务独占 CID，先处理 RNDIS 和既有 socket。#124 返回 0 后仍要回查 #126。`stop_data_call_confirmed` 超时返回 `Error::Timeout`。在恢复流程中包装为 `RecoveryError::Control(Error::Timeout)`，不继续重拨。每次恢复尝试包含一次停拨确认、退避、一次显式 IPv4 重拨及状态校验。`RecoveryPolicy` 要求 1…8 次和有限的等待参数。没有后台任务。底座调用可能阻塞，详见[蜂窝恢复契约](../net/cellular_abi.md#recovery)。[未] #123 与 #143 对冷启动配置的影响，不把它们当作临时 RAM 开关。
 
 <a id="rmii"></a>
 
 ### RMII 以太网与 YT8512H
 
-[核] 在 `ec200a-hal` 的 `features` 中加入 `"eth"`，通过 [`net::eth`](../../crates/ec200a-hal/src/net/eth.rs) 访问。默认关闭，仅带入 `net`，无新依赖。限 BETA0905，先完成运行时交接。首板在普通任务、IRQ 开启、时钟稳定时从下面的读取开始。不要同时运行其他 EMAC 控制、AT 配置或电源切换任务。
+[核] 直接访问 [`net::eth`](../../crates/ec200a-hal/src/net/eth.rs)。限 BETA0905，先完成运行时交接。首板在普通任务、IRQ 开启、时钟稳定时从下面的读取开始。不要同时运行其他 EMAC 控制、AT 配置或电源切换任务。
 
 ```rust
 use ec200a_hal::net::eth::{self, EthNetif};
@@ -335,7 +327,7 @@ fn inspect() -> Result<(eth::Snapshot, Option<eth::Phy>), eth::Error> {
 
 [核] 四次写入的返回内容、槽、序号及独立读回全部匹配。测试未访问 `rust_ab_test`。[未] 这些单次样本不代表最坏写入延迟，未量测物理擦写次数或断电原子性。
 
-[核] 应用显式启用 `ec200a-rt/panic-record`（含 `crash`）与 `ec200a-hal/periph`。前者只在底座交接验证后启用 Rust panic 记录，沿用 [CRSH 保留区](../../crates/ec200a-rt/src/crash/record.rs)。没有新增保留地址，不自动安装 OSLO 钩子或发起复位。正常启动后，应用在 IRQ 开启的任务上下文按需调用以下函数。运行时只接收返回已核对数据的闭包，无需依赖 HAL。
+[核] 在应用入口调用 `ec200a_rt::enable_panic_record()`，底座交接验证通过后才对本次启动启用 Rust panic 记录。默认关闭。`ec200a_rt::crash::panic_record::has_pending()` 只读检查，`Some(true)` 表示有有效待处理摘要，`None` 表示槽正忙。读写均沿用 [CRSH 保留区](../../crates/ec200a-rt/src/crash/record.rs)。没有新增保留地址，不自动安装 OSLO 钩子或发起复位。正常启动后，应用在 IRQ 开启的任务上下文按需调用以下函数。运行时只接收返回已核对数据的闭包，无需依赖 HAL。
 
 ```rust
 use ec200a_hal::fs::{Fs, nv::{Error, NvWorkspace}};
@@ -351,7 +343,7 @@ fn archive(fs: &mut Fs<'_>, work: &mut NvWorkspace<512>)
 
 [核] `Ok(Some(generation))` 表示完整回读匹配，RAM 已标记消费。`Ok(None)` 表示没有有效待处理摘要。`Busy`、`Storage`、`Verify`、`Changed` 均不确认消费。回调必须返回存储端的真实回读值。再次启动遇到已成功写入的相同摘要时跳过写入。首因未消费时旧钩子、`clear` 和 `write_test` 不覆盖它。`crash::record()` 仍可读已确认的黑匣子。[未] 断电、栈用尽、保留区损坏或复位打断 RAM 提交后，不能保证摘要或代次延续。
 
-[核] [一次 Rust Panic 热复位实测](../tooling/dev_debug_toolchain.md#accept-demo)中，触发前 `PANIC CHECK` 返回 `pending=none`。复位后首次检查在 `0x07C7F200` 的 `CRSH` 内找到第 1 代 `PAN1`，将 256 B 摘要存入专用 `rflt_panic_a`（A:1），完整回读匹配后置 `consumed=1`。随后独立 `load` 核对 NV 保留的未确认副本，再次 `PANIC CHECK` 返回 `pending=none`。检查命令有待处理摘要时会写入专用日志，开机不自动转存。
+[核] [一次 Rust Panic 热复位实测](../tooling/dev_debug_toolchain.md#accept-demo)中，触发前 `PANIC CHECK` 返回 `pending=none`。复位后首次检查在 `0x07C7F200` 的 `CRSH` 内找到第 1 代 `PAN1`，将 256 B 摘要存入专用 `rflt_panic_a`（A:1），完整回读匹配后置 `consumed=1`。随后独立 `load` 核对 NV 保留的未确认副本，再次 `PANIC CHECK` 返回 `pending=none`。该版 `accept-demo` 的检查命令会转存。[工业探针](../tooling/dev_debug_toolchain.md#industrial)将只读检查与转存命令分开。
 
 ## 电源与片上外设
 
@@ -377,7 +369,7 @@ fn archive(fs: &mut Fs<'_>, work: &mut NvWorkspace<512>)
 
 ### PWM 引脚与时钟
 
-[核] 打开 `pwm` 后，`Pwm0` 消耗 `gpio28`（脚 1 / GPIO117），`Pwm1` 消耗 `gpio30`（脚 4 / GPIO118）。不接收脚 6 的 `gpio46`。示例中的 `p` 是唯一的 `Peripherals`，在确认引脚空闲后才执行。`Clock::Fast` 与 `Clock::Slow` 分别对应原厂时钟选择值 0 和 1，名义频率 12,799,800 Hz 和 32,787 Hz，实际频率待测。
+[核] `Pwm0` 消耗 `gpio28`（脚 1 / GPIO117），`Pwm1` 消耗 `gpio30`（脚 4 / GPIO118）。不接收脚 6 的 `gpio46`。示例中的 `p` 是唯一的 `Peripherals`，在确认引脚空闲后才执行。`Clock::Fast` 与 `Clock::Slow` 分别对应原厂时钟选择值 0 和 1，名义频率 12,799,800 Hz 和 32,787 Hz，实际频率待测。
 
 ```rust
 use ec200a_hal::pwm::{Clock, Config, Pwm0, Pwm1};
@@ -416,27 +408,21 @@ python -B tools/tests/test_hal.py
 python -B tools/tests/feature_matrix.py --list
 ```
 
-[核] 裸机目标没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py) 先针对 ARM 元数据编译[泛型约束](../../tools/tests/hal_contracts.rs)，同步、异步入口与线程宏均在 `#![forbid(unsafe_code)]` 下通过。另要求 81 个编译反例分别触发指定的错误。入口宏覆盖 9 种非法签名或属性用法，线程宏拒绝隐式捕获、借用局部变量和传递非 `Send` 数据。其余 69 项包括 v2 超容量不可构造、缺少 `eth` 时禁止访问 `snapshot` 和 `EthNetif`，以及单开 `eth` 时禁止整机控制和受控蜂窝恢复。默认、仅 `net` 或仅 `cellular-control` 时，整机复位和关机均不可用。仅 `net` 或 `net + power-control` 均不能调用四种蜂窝控制方法。另验证未开 `net` 时的接口隔离、USB 共享控制权限、身份标识格式化拒绝、流控脚复借和错接，以及 SPI1 与 PCM 双向冲突时的全部四脚。正向测试单独验证 `cellular-control` 和 `power-control`。除原来的借用、`CryptoRng` 和 SPI `FullDuplex` 约束，还拒绝重借 PWM 引脚、将网络灯当 PWM1、传裸整数通道、调用 RTC 闹钟和重用已交给监督器的 Wdt。另用编译反例拒绝 #140 硬件版本查询和 SN 直接 Debug 输出。
+[核] 裸机没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py)基于 ARM 元数据编译[正向契约](../../tools/tests/hal_contracts.rs)，验证同步和异步入口、线程宏、控制接口及两版 Trait。45 项反例逐项核对错误，包括入口宏 9 项、线程捕获与所有权 3 项、默认模式拒绝异步套接字和串口 3 项，其余 30 项覆盖独占控制台与引脚复借、UART2 流控错接、SPI1 与 PCM 四脚互斥、监听器寿命、NV 容量、隐私标识、WDT 令牌及禁止的接口。
 
 [核] [线程测试](../../tools/tests/task_host.rs)用真实 `Task` 和模拟 FFI 验证并发争用、抢占、迟到回调、创建失败、参数校验与析构，共 4 项。另有[以太网测试](../../tools/tests/eth_host.rs) 5 项，交叉核对两份 CSV 的 13 个符号和 HAL 使用的 8 个入口，验证底座指纹、空对象拦截、MDIO 超时、网卡注册及路由选择、配置双份回读。主机用[外设模拟](../../tools/tests/hal_host.rs) 执行 48 个测试，含 [蜂窝模拟](../../tools/tests/modem_host.rs) 的身份分项错误、NITZ、短信和 USBNET 查询，以及流控脚设置与已开拒绝处理。还覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/tests/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
 
-[核] [矩阵脚本](../../tools/tests/feature_matrix.py)读取 `cargo metadata --no-deps` 的 HAL feature 图，去掉空 `default` 后有 13 个开关。8,192 个选择经依赖传递和去重后得到 **1,800 个不同闭包**。网络关闭为一档，启用 `net` 后 `tls`、`cellular-control`、`eth` 各自独立，共 9 档。外设 5 档、随机数 5 档，再乘 `power-control`、`embassy` 和 `eio06` 各 2 档，即 9 × 5 × 5 × 2³。短信、标识和 USB 共享查询复用 `net`。
+[核] [矩阵脚本](../../tools/tests/feature_matrix.py)读取 `cargo metadata --no-deps`，断言 HAL 和运行时都仅有空 `default` 与 `embassy`。去掉 `--list`，对两个模式的 HAL、运行时和入口宏依次执行 Clippy 和单路 Rustdoc `--no-deps`，均带 `--offline --locked` 和 `-D warnings`。[公开 CI](../../.github/workflows/ci.yml) 同步执行这两组检查和工作区全目标 Clippy。
 
-[核] 运行 `python -B tools/tests/feature_matrix.py` 逐组执行 ARM Clippy 及 `cargo doc --no-deps`，两者都要求 `-D warnings`，使用 `--offline --locked --no-default-features` 加闭包内的 feature。默认两路 Clippy、严格单路 Rustdoc。每路每 60 组回收临时目录，限制索引与元数据占用。公开 CI 另对全工作区、全部目标执行 Clippy，并选取最小、以太网、异步外设和全开组合检查 SDK。
+[核] Windows Rust 1.97.1 下两种模式均通过。MinGW GNU ld 2.39 在链接部分主机脚本时报告 `corrupt .drectve at end of def file`。隔离目录用 LLVM LLD 复核工作区及两组检查，无警告。下表使用常规工具链按[构建规范](../../AGENTS.md)重建，比较 LZMA 压缩后的 `app.bin`。五个应用源码和两份锁文件未变，仅两个应用清单移除了旧开关。依赖与链接布局改变，五个摘要均已更新。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每包 ZIP 检查 23 项、原包回环 22 项均通过。静态 RAM 与单帧分析见[九个目标的比较](../tooling/dev_debug_toolchain.md#diagnostics)。
 
-[核] 在 WSL Debian 上用 Rust 1.96.0-nightly（`a25435bcf`）和本地构建的 `armv7r-none-eabi` sysroot 跑完全矩阵。Clippy 与 Rustdoc **各通过 1,800/1,800 组**。构建输入与 Windows 工作树按 SHA-256 核对，另从 HAL 清单枚举全部子集，逐项核对两份结果的序号与 feature 集合，无重复或遗漏。
-
-[核] Windows Rust 1.97.1 另验全工作区 Clippy、HAL / RT / 入口宏的最小、以太网、异步外设、网络控制和全开组合。旧版 MinGW 的 GNU ld 2.39 链接主机构建脚本时会提示 `corrupt .drectve at end of def file`。在独立构建目录仅为该次检查切换主机链接器至 LLVM LLD 22.1.3 后，Clippy 和 Rustdoc 均无警告。
-
-[核] 按 [构建规范](../../AGENTS.md) 运行五个应用的 `ec200a-cli build`。下表为 LZMA 压缩后的 `app.bin` 字节数。以 `a1e67d3` 留样为基线，前三套 `app.bin` 逐字节相同。`net_demo` 改用 HAL 组合查询，原始镜像由 112,240 B 增至 112,504 B，压缩后增加 97 B。`periph_demo` 示例源码未改，原始镜像仍为 70,984 B，压缩后增加 19 B。入口宏随运行时提供。工作区 Release 仅对主机宏包关闭调试信息并剥离符号，ARM 端仍保留调试信息。Cargo 的依赖标识可能改变 ARM 函数排序，逐字节比对限于当前工具链与构建配置。两份锁文件均未改动。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每套 ZIP 通过 23 项，原厂回环通过 22 项。主机 CLI 离线运行 `--include-ignored`，单元和集成覆盖合成快照、外部项目、测流状态切换和双语模板预览，计数见[主机回归](../tooling/dev_debug_toolchain.md#主机工具-ec200a-cli)。历史 32 MiB Dump 使用同版归档 ELF，187 线程、7/7 处 OSLO CFI、线程 1/184/186/187 回放通过。该样本用于回归旧布局，未包含新增 Rust Panic。
-
-| 应用 | `a1e67d3` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 当前 `app.bin` 的 SHA-256 |
+| 应用 | `7f09aca` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 当前 `app.bin` 的 SHA-256 |
 |---|---:|---:|---:|---:|---|
-| bringup | 1,507 | 1,507 | 0 | 33 | `c1d16daf33532a3fbae4dc7f467d595a07b4f78b66c7acaf3b4c62c7aaf620e3` |
-| embassy_demo | 6,847 | 6,847 | 0 | 42 | `f005736e964354f79da9a5950139f275e93c554d42ac4ced0c099efbae9095eb` |
-| os_demo | 3,830 | 3,830 | 0 | 36 | `f6513360da5b8801fce9111ae97d091cab8cd40d9209d7976fecd59c4b31383a` |
-| net_demo | 54,537 | 54,634 | +97 | 45 | `02314fe4b641c366cd420693fadc340c85f74af31ec788ae6a5237779598d50f` |
-| periph_demo | 29,773 | 29,792 | +19 | 41 | `12121af7290fa1c1c3768a3def87035233d5f14cf11dc09b375c4d725b6bf69e` |
+| bringup | 1,507 | 1,506 | -1 | 33 | `2a41c219403850a6b3c247625071703a91ae919bef6a891218297c477db846f2` |
+| embassy_demo | 6,847 | 7,049 | +202 | 42 | `5ae092764888830f30982b3a7385477717015aac49db4b817bee68d0a18fd119` |
+| os_demo | 3,830 | 3,835 | +5 | 36 | `6ec0deee58e67b99f2a77fb43386083864a9532bc76a9843103a8fd106dbf57c` |
+| net_demo | 54,634 | 54,692 | +58 | 45 | `7b33da0920379a5fd3ed4a6e8304b0dc7cdf670f1acbf84736fb7378e3cb6ec2` |
+| periph_demo | 29,792 | 30,094 | +302 | 41 | `f8ff9f84f51a0ae2020879e00169365e7208280593dd53591d0974e9e32deb7f` |
 
 [核] Windows 复现时保留 [`demo-roots.pem`](../../apps/net_demo/src/demo-roots.pem) 的 Git 原始 LF。`net_demo` 通过 `include_str!` 嵌入它，转换成 CRLF 会在 `.rodata` 中增加 448 B。[根目录属性](../../.gitattributes) 将 `*.pem` 固定为 `text eol=lf`。在 `core.autocrlf=true` 下实测 `git archive` 中证书为 27,100 B、448 个 LF、零个 CR，与 Git 原始对象逐字节相同。切换输入时使用独立 `CARGO_TARGET_DIR`，避免旧文件时间戳让 Cargo 沿用缓存。
 
@@ -444,7 +430,7 @@ python -B tools/tests/feature_matrix.py --list
 
 [核] 同样设置下，引用 `Fs::nv_v2::<1024>` 与 `load/save` 的 ARM 探针由调用者传入工作区。合并入口保存 9 个寄存器并另留 196 B，共 232 B。`scan/read/fetch/decode` 各自栈帧为 88/64/32/40 B，不含下层调用。[未] OSLO 调用栈和任务实际峰值需在实板测量。
 
-[核] 额外链接了启用 `power-control + periph` 和运行时 `panic-record` 的外部 ARM 镜像，含 NV 转存和两个整机控制入口。28 项检查通过。X1 限定复位入口，P1 保留 BKPT，IRQ1 无违规调用，SDK1 无分配器。外部 D3 同时核对 LTO 提取出的切片子函数、33 B 原文和 UART 参数。分别篡改提示串、长度、端口、指针、减法与偏移递增，六例均被拒绝。
+[核] 收敛前额外链接的外部 ARM 镜像启用了整机控制和 Panic 记录，含 NV 转存和两个整机控制入口。28 项检查通过。X1 限定复位入口，P1 保留 BKPT，IRQ1 无违规调用，SDK1 无分配器。外部 D3 同时核对 LTO 提取出的切片子函数、33 B 原文和 UART 参数。分别篡改提示串、长度、端口、指针、减法与偏移递增，六例均被拒绝。另在同步校准镜像中覆盖省去边界位置参数的 13 指令写串路径，八处单独篡改均被拒绝。
 
 [核] [镜像检查](../../tools/build/check_image.py) 的 P8 从启动、心跳、同伴任务及命令接收路径检查直接调用和尾跳，分别跟踪显式投票、PWM、WDT 入口及取消清理，拒绝链接 RTC 写入入口。P13 核对 ADC 时钟调用顺序、日历和 #111、两次任务登记及命令标志。串口命令的实际分行和确认有效期由主机测试校验，静态调用图不能覆盖任意间接调用。
 

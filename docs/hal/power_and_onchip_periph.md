@@ -18,7 +18,7 @@
 - 用 [tools/ida](../../tools/ida/README.md) 在原厂 `oslo_p3/p4` 与 `app.dec` 数据库副本上查交叉引用和伪代码，以 Thumb/ARM 指令及 p5 原始数据复核参数、分支、字面池和间接调用。下文 `#序号` 取自 [OSLO 导出表](../abi/oslo_exports.csv) 的 `idx`，地址用偶数 `oslo_addr`，Thumb 函数指针需加 1。表有 474 个静态项和 1 个预置项。匿名项和 ROM 跳板限制了否定性结论。
 - 电气与物理脚以《Quectel EC200A 系列 QuecOpen 硬件设计手册》V1.2-1 表 6、第 3.2 节、第 4 章、第 6 章和 [CNHA 引脚映射](pinout_periph.md) 为准。不同型号 EVB 的网络名只作布线排查线索。下文的“脚”均为模组焊盘，`n` 为芯片 GPIO，`Q` 为 QuecPython 逻辑号。
 - [核] 另用本机已归档的 `real_ramdump_20261227`、`rust_ramdump_20261227` 两份 `net_demo` 异常快照作只读交叉检查。DDR 偏移为地址减 `0x06000000`，核对 `0x0676E69E/0x0676E5DE/0x067667D8/0x069F111C/0x069F40EC/0x069F75FC/0x06AB628C` 从各入口开始的 64 B 均与归档镜像相符。仅引用相关标量与函数表，Dump 不入库。异常现场能证明当时的 RAM 值，不能替代上电波形、MMIO 读回或深睡实测。
-- [核] [HAL 现状](hal_api.md) 已有 `adc`、`rtc`、`wdt`、`pm`、`gpio::ExtiInput`。另有可选的 `pwm` 模块，默认关闭。所有会调用 OSLO、访问总线、等待、分配或释放 OS 资源的路径都放在普通任务且 IRQ 开启时执行，包含析构。Rust 侧保持 `no_std`、零 `alloc`。`IRQ1` 检查 APP 调用点，无法证明底座内部无阻塞。
+- [核] [HAL 现状](hal_api.md) 已有 `adc`、`rtc`、`wdt`、`pm`、`gpio::ExtiInput`。`pwm` 也可直接调用，输出须显式启动。所有会调用 OSLO、访问总线、等待、分配或释放 OS 资源的路径都放在普通任务且 IRQ 开启时执行，包含析构。Rust 侧保持 `no_std`、零 `alloc`。`IRQ1` 检查 APP 调用点，无法证明底座内部无阻塞。
 
 ## 2. ADC 与电池电压
 

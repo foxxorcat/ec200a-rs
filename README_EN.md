@@ -6,7 +6,7 @@ ec200a-rs is a `no_std` Rust SDK for the **EC200A-CNHA** module (ASR1803S, ARMv7
 
 > This independent, unofficial project has no affiliation with Quectel or ASR. It does not distribute vendor firmware or flashing tools. Flashing can erase data or brick the module, and wiring errors can damage hardware. Check that you have permission to use the vendor materials and proceed at your own risk.
 
-[Quick start](#quick-start) · [Code preview](#code-preview) · [Examples](#examples) · [Documentation](#documentation)
+[Quick start](#quick-start) · [Code preview](#code-preview) · [Examples](#examples) · [Documentation](#documentation) · [Changelog](CHANGELOG.md)
 
 ## Features
 
@@ -18,10 +18,10 @@ ec200a-rs is a `no_std` Rust SDK for the **EC200A-CNHA** module (ASR1803S, ARMv7
 | Pin ownership | UART2 hardware flow control reserves TX, RX, RTS and CTS. [Pin tokens](docs/hal/hal_api.md#pin-ownership) prevent SPI1 and PCM from using the same four pads at once. Hardware handshaking and PCM timing still need board tests. |
 | Measurement and power | Board tests cover both ADC channels, RTC timing, watchdog resets and power management sleep votes. Deep sleep current remains unmeasured. |
 | 4G networking | Tested network registration, data calls, TCP, UDP (including recovery after an oversized datagram) and a TLS 1.2 client with certificate and hostname verification. |
-| Cellular services | Use [`net`](docs/hal/hal_api.md#modem-services) for device and SIM identifiers, network time, SMS notifications, single-message reads and sends, and USB network status. Changing USB sharing settings requires `cellular-control`. |
+| Cellular services | Use [`net`](docs/hal/hal_api.md#modem-services) for device and SIM identifiers, network time, SMS notifications, single-message reads and sends, and USB network status. Changing USB sharing settings requires an explicit call. |
 | Storage and diagnostics | Dual-slot nonvolatile storage supports 128 B, 512 B and 1 KiB records. The [two-stage panic recorder](docs/hal/hal_api.md#nv-v2-和显式-panic-转存) writes to RAM on panic. After a warm reset the application can explicitly save the record to storage. Both stages have been tested on hardware. |
-| RMII Ethernet | The optional [`eth` module](docs/hal/hal_api.md#rmii) provides YT8512H diagnostics and explicit network interface control. Tests are offline only. A live link still needs verification on the target board. |
-| Host CLI | Create, build and check a project in one command. Monitor serial output across resets, replay a dump in GDB or flash a full image on Windows. |
+| RMII Ethernet | The [`eth` module](docs/hal/hal_api.md#rmii) provides YT8512H diagnostics and explicit network interface control. Tests are offline only. A live link still needs verification on the target board. |
+| Host CLI | Create, build and check a project in one command. Check the toolchain and memory use, monitor serial output across resets, replay a dump in GDB or flash a full image on Windows. |
 
 ## Quick start
 
@@ -39,13 +39,19 @@ Once you see `BUILD PASS` and `DRY RUN PASS`, open `../my-board/src/main.rs` and
 
 Both `init` and `new` accept [`--template`](docs/tooling/quickstart.md#templates). The default, `sync`, matches the preview below. Choose `embassy` for an async console with a ThreadX worker or `bringup-eth` for YT8512H diagnostics and a D2 current measurement window. The two new templates have only been tested offline.
 
+The HAL and runtime provide blocking APIs by default. For async projects, enable `embassy` on both crates. See the [migration notes](CHANGELOG.md) before updating an existing project.
+
 ### 2. Rebuild and check your changes
 
 ```text
+cargo --offline ec200a doctor
 cargo --offline ec200a flash --project ../my-board --build --dry-run
+cargo --offline ec200a size --project ../my-board --top 5
 ```
 
 `--build` recompiles the project. **`--dry-run` stops before any device access.** Find the image and [check reports](docs/tooling/quickstart.md#3-修改后重建) under `../my-board/dist/my-board/`.
+
+[`doctor` and `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) check local prerequisites and report the remaining APP RAM and largest static stack frames. These are lower bounds for individual functions. Allow extra stack space for nested calls.
 
 ### 3. Flash and open the serial monitor
 

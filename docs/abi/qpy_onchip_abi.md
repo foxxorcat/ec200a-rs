@@ -105,13 +105,13 @@
 | 已片 | `usocket` | `0x073D5C24` | — | `__init__ getaddrinfo inet_pton inet_ntop`<br>子项 `socket` | IPv4、TCP 监听、UDP、DNS 已有，扩展选项另验 |
 | 已片 | `usocket.socket` | `0x073D5DAC` | `0x07365B38` | `__del__ close bind listen accept connect send sendall sendto recv recvfrom setsockopt getsockopt settimeout setblocking makefile fileno getsocketsta getsendacksize read readinto readline write` | IPv4、TCP 监听、UDP 已有，扩展选项另验 |
 | 片外 | `misc` | `0x073D4A78` | — | `replEnable replUpdatePassswd net_light antennaSecRXOffCtrl fast_extint`<br>子项 `Power ADC PowerKey PWM PWM_V2 USB USBNET` | 系统开关、灯及引脚功能 |
-| 已片 | `misc.Power` | `0x073D2FEC` | — | `powerRestart powerDown powerOnReason powerDownReason getVbatt` | 读 VBAT 和原因码，整机复位和关机需显式开启 `power-control` |
+| 已片 | `misc.Power` | `0x073D2FEC` | — | `powerRestart powerDown powerOnReason powerDownReason getVbatt` | 读 VBAT 和原因码，整机复位和关机要求显式传入 `ShutdownReady::Drained` |
 | 已外 | `misc.ADC` | `0x073D2F20` | `0x0735E0EC` | `open read close` | mV 已有，校准需已知输入 |
 | 片 | `misc.PowerKey` | `0x073D3078` | `0x0735E20C` | `__del__ powerKeyEventRegister` | 需板载按键 |
 | 已外 | `misc.PWM` | `0x073D335C` | `0x0735E4C0` | `__del__ open close` | HAL 的 `pwm` 仅开放 PWM0/1 |
 | 已外 | `misc.PWM_V2` | `0x073D3398` | `0x0735E548` | `__del__ open close` | 同上，未承诺 Python 参数兼容 |
 | 已片 | `misc.USB` | `0x073D3414` | `0x0735E6B8` | `__del__ getStatus setCallback` | pm 连接状态已有，事件待做 |
-| 已 | `misc.USBNET` | `0x073D34E4` | — | `set_worktype get_worktype get_status open close` | [核] 五项已接入。查询用 `net`，三项控制须开 `cellular-control` |
+| 已 | `misc.USBNET` | `0x073D34E4` | — | `set_worktype get_worktype get_status open close` | [核] 五项已接入。查询用 `net`，三项控制需独立授权调用 |
 | 片 | `osTimer` | `0x073D50A8` | `0x07363B3C` | `__del__ start stop delete_timer` | — |
 | 片 | `example` | `0x073D412C` | — | `__init__ exec` | — |
 | 已片 | `dial` | `0x073D3F84` | — | `__qpy_module_deinit__ setPDPContext getPDPContext start stop setAutoConnect getInfo setCallback setAsynMode getPdpRange getRange getApn setDnsserver useAttachApn getSpeed getAddressinfo getSiminfo` | PDP 启停、状态、自动连接已有，已接 #127 观察者 |
@@ -124,7 +124,7 @@
 | 片外 | `voiceCall` | `0x073D64F8` | — | `__qpy_module_deinit__ setAutoAnswer callStart callAnswer callEnd startDtmf setFw setCallback setAutoRecord startRecord stopRecord startRecordStream readRecordStream setWaittime setAutoCancel getAutoCancelStatus mute` | 信令可测，通话音频需硬件，五项桩 |
 | 已片 | `sim` | `0x073D535C` | — | `getImsi getIccid verifyPin changePin unblockPin enablePin disablePin getStatus getPhonebookStatus readPhonebook writePhonebook setSimDet getSimDet setCallback __qpy_module_deinit__ getPhoneNumber` | IMSI、ICCID、卡状态与插拔事件已有 |
 | 已片 | `pm` | `0x073D46F4` | — | `create_wakelock delete_wakelock wakelock_lock wakelock_unlock get_wakelock_num autosleep` | 睡眠锁和 autosleep 已有 |
-| 已片 | `net` | `0x073D4E1C` | — | `__qpy_module_deinit__ csqQueryPoll getState getConfig setConfig nitzTime operatorName getNetMode getSignal getCellInfo getCellInfos getCi getLac getMnc getMcc setModemFun getModemFun setCallback setApn getApn getServingCi getServingLac getServingMnc getServingMcc` | 注册、CSQ、信号、读 APN、运营商、小区、NITZ、注册事件已有。CFUN 需显式开启 `cellular-control` |
+| 已片 | `net` | `0x073D4E1C` | — | `__qpy_module_deinit__ csqQueryPoll getState getConfig setConfig nitzTime operatorName getNetMode getSignal getCellInfo getCellInfos getCi getLac getMnc getMcc setModemFun getModemFun setCallback setApn getApn getServingCi getServingLac getServingMnc getServingMcc` | 注册、CSQ、信号、读 APN、运营商、小区、NITZ、注册事件已有。CFUN 切换须显式调用 `set_cfun` |
 | 片 | `cellLocator_qpy` | `0x073D35B0` | — | `encodeCellLocreq getCellLocreq` | — |
 | 外 | `ethernet` | `0x073D40CC` | — | —<br>子项 `YT8512H` | YT8512H |
 | 外 | `ethernet.YT8512H` | `0x073D6F58` | `0x07368620` | `__del__ set_addr set_dns set_up set_down dhcp ipconfig set_default_network_card set_default_NIC status speed node config` | YT8512H |

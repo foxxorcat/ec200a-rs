@@ -20,7 +20,7 @@
 
 ### 主机工具 ec200a-cli
 
-[核] [独立 Cargo 包](../../tools/ec200a-cli/) 提供 `init`、`new`、`build`、`flash`、`monitor`、`ramdump` 和 `gdb` 子命令。`workspace.exclude` 将 CLI 与根工作区隔离。根工作区的三个固件库和五个示例使用 `armv7r-none-eabi`，`ec200a-macros` 由主机编译。主机包自带 `[workspace]`、锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从根目录执行 `cargo ec200a` 会自动选用 `--target host-tuple`。直接传主机包清单给 Cargo 时需显式指定该目标。仓库内测试数据和主机缓存写入已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。外部项目测试使用仓库外的临时目录。
+[核] [独立 Cargo 包](../../tools/ec200a-cli/) 提供 `init`、`new`、`doctor`、`build`、`size`、`flash`、`monitor`、`ramdump` 和 `gdb` 子命令。`workspace.exclude` 将 CLI 与根工作区隔离。根工作区的三个固件库和五个示例使用 `armv7r-none-eabi`，`ec200a-macros` 由主机编译。主机包自带 `[workspace]`、锁文件和 `.cargo/config.toml`，在该目录执行 Cargo 会选 `host-tuple`。从根目录执行 `cargo ec200a` 会自动选用 `--target host-tuple`。直接传主机包清单给 Cargo 时需显式指定该目标。仓库内测试数据和主机缓存写入已忽略的 `tools/scratch/` 与 `tools/ec200a-cli/target/`。外部项目测试使用仓库外的临时目录。
 
 [核] Windows 主机使用 Rust/Cargo 1.97.1 和 `x86_64-pc-windows-gnu`。以下版本取自[独立锁文件](../../tools/ec200a-cli/Cargo.lock)，在本机用已有的 crates.io 缓存和 `--offline --locked` 构建。`build` 和 `flash --build` 共用 [Rust 构建入口](../../tools/ec200a-cli/src/build.rs)，通过独立参数调用 Cargo、objcopy 和 Python，不依赖 PowerShell。实际下载调用本机 SWDConsole，交互回放调用 GNU ARM GDB。
 
@@ -33,6 +33,56 @@
 | `libc` 0.2.192（Unix） | 复用锁文件已有包，用 `sigaction` 安装和恢复监控的 SIGINT 处理器。仅增加 CLI 的直接依赖关系 |
 | `anstyle-parse` 1.0.1（Windows） | 跨块解析 VT 输出，过滤 CSI、OSC 等控制序列，按 CR、LF 和光标定位拆行 |
 | `tempfile` 3.27.0 | 创建独占刷机暂存目录、GDB 临时命令文件与 CFI 所在目录以及测试目录 |
+
+变更和旧工程迁移见[更新日志](../../CHANGELOG.md)。
+
+<a id="diagnostics"></a>
+
+#### 离线诊断与内存分析
+
+```text
+cargo --offline ec200a doctor
+cargo --offline ec200a doctor --json
+cargo --offline ec200a size --app net_demo --top 5
+cargo --offline ec200a size --project ../my-board --build --stack-warn 1024 --json
+cargo --offline ec200a size --elf dist/bringup/bringup.elf
+```
+
+[核] `doctor` 不安装软件、不联网、不枚举串口或启动下载引擎。检查 Rust 版本和宿主、ARM 目标的 `libcore`、objcopy、nm、实际构建用的 Python 与 Capstone / lzma，以及 BETA0002 本地参考包的 SHA-256。工具查找遵循构建命令的环境变量、PATH 和 Rust sysroot。objdump、size 和 GDB 缺失仅告警。Windows 另核下载引擎摘要，缺失或不匹配告警，Unix 跳过。只读检查临时目录与 `tools/scratch` 的访问权限，两个位置都不可用时阻断，权限检查不能保证磁盘空间。正常完成检查后，仅 `FAIL` 令退出码非零。JSON 包含 `checks` 和 `summary`，详情可能含本机路径，请先脱敏再分享。
+
+[核] Windows 本机默认临时目录访问被拒，备用目录可用，得到 13 PASS、1 WARN、0 FAIL。仅对本轮进程指定可写临时目录后得到 14 PASS。缺少工具时按输出的 `fix` 处理，离线初始化见[准备缓存](quickstart.md#离线准备)。
+
+[核] `size` 三个输入互斥。`--app` 和 `--project` 默认读取现有产物，附加 `--build` 会先完整重建并验证。外部自定义目录用 `--out-dir`。`--elf` 直接读小端 ARM ELF32，无需厂商包。按分配段地址计算从 `0x07330000` 到最高段末尾的跨度，包括间隙、BSS 和 8 字节对齐。`.keep` 若并入其他输出段只计一次。上限 `0x07470000`，共 1,310,720 B。剩余值只描述 APP 地址空间。相邻 `app.bin` 仅报文件长度，手动传 ELF 时请自行确认二者配套。
+
+[核] [栈帧解码](../../tools/ec200a-cli/src/size/prologue.rs)使用有长度的函数符号，识别入口连续的 `push`、`stmdb sp!`、`vpush`、保存单寄存器及 `sub sp` 系列立即数，遇到未知指令或分支即停止。稳定版 Rust 即可，nm 只辅助显示符号名。无符号时告警。默认列前 20 项，`--top 0` 只看汇总。`--stack-warn` 对**全部**已识别函数统计严格大于阈值的数量，默认 1,024 B。**这是单函数静态帧下界**，不含后段或动态分配、调用链、递归、间接调用和 OSLO 内部用栈。[未] 任务栈峰值须另行实测。
+
+[核] Windows Rust 1.97.1，Release LTO，外部模板包名 `board-demo`。九项的静态边界均与 `llvm-nm` 读出的 `__heap_start` 一致。每项前五帧逐条对照 `llvm-objdump -dC`，共 45 帧一致。单位为 B，符号省略 crate 路径和泛型参数，同帧按入口地址升序排列。五应用摘要见[重建基线](../hal/hal_api.md#如何验证)。
+
+| 目标 | 静态 RAM | 余量 | `app.bin` | 超阈值数 | 最大五个自身栈帧 |
+|---|---:|---:|---:|---:|---|
+| bringup | 2,952 | 1,307,768 | 1,506 | 0 | rust_main 152、port3::write_all 24、push_bytes 16、entry0 8、entry4 8 |
+| embassy_demo | 14,104 | 1,296,616 | 7,049 | 0 | heartbeat_task poll 144、dispatch 88、u64 Display 72、command_task poll 64、Formatter::pad 64 |
+| os_demo | 8,624 | 1,302,096 | 3,835 | 0 | print_stats 256、command_task poll 64、stats_task poll 56、memcpy 52、push_u32 48 |
+| net_demo | 117,936 | 1,192,784 | 54,692 | 11 | run_https 3,576、cell 3,480、net_bg_worker 3,032、https_get 2,408、dispatch_line 闭包 2,264 |
+| periph_demo | 75,008 | 1,235,712 | 30,094 | 3 | print_crash_record 1,992、crash::record 1,616、dispatch 闭包 1,152、print_pm 832、poll_active PWM 632 |
+| sync | 2,320 | 1,308,400 | 1,172 | 0 | serve 104、port3::write_all 24、Port3 Write::write_all 16、entry0 8、entry4 8 |
+| embassy | 12,736 | 1,297,984 | 6,213 | 0 | console poll 80、debug_tuple_field1_finish 72、pad_integral 64、u32 Display 64、i32 引用 Debug 64 |
+| bringup-eth | 41,096 | 1,269,624 | 20,017 | 0 | main 768、set_address 136、read_config 96、PmSnapshot Debug 88、DeviceText::read 88 |
+| industrial-node | 86,408 | 1,224,312 | 39,848 | 0 | recover 584、journal 568、https 456、主任务 poll 456、net_reactor_entry 408 |
+
+[核] 另用[校准样本](../hal/hal_api.md#如何验证)的寄存器数和立即数复算 NV v2 入口 232 B 与 UDP `discard` 168 B。单独链接的同步校准 ELF 中，`nv_frame` 包装器保存 9 个寄存器并减去 276 B，实测 312 B。`scan/read/fetch/decode` 为 88/64/32/40 B，`discard` 为 168 B。优化和包装器不同，勿将单个帧值当作固定 API 成本。
+
+<a id="industrial"></a>
+
+#### 工业节点集成探针
+
+[核] 用 Python 3.11+ 在 SDK 根目录运行 `python -B tools/tests/test_industrial.py`。脚本在仓库外用 `embassy` 模板建项，复制[参考程序](../../tools/tests/industrial_node.rs)、[命令解析器](../../tools/tests/industrial_input.rs)和演示根证书，检查独立锁文件第三方包均来自 SDK。默认退出清理，也可用 `--project ../node-test` 保留新目录，供 `cargo --offline ec200a size --project ../node-test` 检查。`--host-only` 只测命令解析。CLI 仍有三种模板。
+
+[核] 启动开启本次 Panic 捕获并只读检查待处理状态，创建独占控制台和工作线程。后台独占 5,248 B 静态工作区，含 NV v2 1 KiB、Panic 512 B 两档工作区和 TLS 会话空间。阻塞操作被 LTO 合并后，早期 `worker` 单帧为 1,304 B。分离各处理函数后降至 152 B，最终 186 个可分析函数中最大 584 B。自动化检查 `__heap_start`、压缩长度和单帧阈值。镜像 28/28 含 IRQ1 与 SDK1，ZIP 23/23、原包回环 22/22、离线预检通过。
+
+[核] 自动化另查必要符号。OSLO 跳板可能随整组汇编保留，符号存在本身不能证明有调用者。另在本次工业 ELF 上用 Capstone 核对 `b`、`bl` 和 `blx`，确认执行器唤醒、软下载、NV 写入、喂狗、SPI 初始化、PDP 停拨与重拨、UDP 收包和 TLS 握手共九个目标均有直接分支。五个内置应用均未链接 Rust Panic 捕获函数，工业探针保留了它。`bringup`、`sync` 和 `bringup-eth` 未链接 Embassy 执行器。
+
+[核] `PANIC CHECK` 只读，`PANIC SAVE` 才用 `persist_pending` 写专用双槽并在回读成功后确认。`CONFIG GET` 和 `CONFIG SET <1..3600>` 读写独立的 `node_period`。`ETH SNAP` 只读，`SPI ID` 要求外部 1.8 V 器件、脚 1 软片选和脚 37 悬空。`UDP` 在已有 CID 上做异步 DNS 查询，`TLS` 校验证书和主机名。`RECOVER DEFAULT` 和 `WDT START` 都需要另行确认，窗口 30 秒。前者可能更改共享配置并中断蜂窝，后者监督主任务与工作线程，监督期间禁用维护和软下载。仅在可信本地控制台使用。[未] 整体联调、实际用栈、外部器件响应、断电恢复与看门狗时序均待新板验证。
 
 #### 主机平台与端口选择
 
@@ -66,6 +116,8 @@ cargo --offline ec200a gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf d
 | 子命令 | [核] 实现范围 | 验收依据 |
 |---|---|---|
 | [init](../../tools/build/vendor_inputs.py) | 下载时检查长度及 SHA-256，保留内外 ZIP 的压缩流，重建本地参考包。Windows 默认从 QPYcom 只取指定引擎，按需安装本机 Capstone wheel | [离线测试](../../tools/tests/test_vendor_inputs.py)覆盖缺失、损坏、保留已有文件、转换失败和真实缓存复用 |
+| [doctor](../../tools/ec200a-cli/src/doctor.rs) | 只读检查主机工具链、输入摘要和目录权限，输出修复建议 | [无厂商测试](../../tools/ec200a-cli/tests/diagnostics.rs)用不含固件的小型目录模拟缺失项 |
+| [size](../../tools/ec200a-cli/src/size.rs) | 分析静态 RAM、压缩体积及 ARM / Thumb-2 单帧下界 | [合成 ELF 和阈值测试](../../tools/ec200a-cli/tests/diagnostics.rs)，另见[九个目标的离线核对](#diagnostics) |
 | [new / build](../../tools/ec200a-cli/src/project.rs) | [独立项目](quickstart.md)使用本地路径依赖和独立锁文件，调用 SDK 打包工具 | [外部集成测试](../../tools/ec200a-cli/tests/project.rs)覆盖 `sync`、`embassy`、`bringup-eth` 模板、中文路径、同名工程隔离、默认和自定义输出及预检 |
 | [flash](../../tools/ec200a-cli/src/flash.rs) | [计划解析](../../tools/ec200a-cli/src/flash/plan.rs) 核对原厂文件、APP 填充、13 项校验字与擦除区。实际下载只在 Windows 隔离运行 SWDConsole | §1.3–1.4，下载与应用存活分别判定 |
 | [monitor](../../tools/ec200a-cli/src/monitor.rs) | 串口双向收发、接收时间戳和日志、重连与 Dump 提示 | [核] [实机自动选口、热复位重连、日志、Ctrl+C 和句柄释放](#accept-demo)。[未] `flash --monitor` 直接交接 |
@@ -90,7 +142,7 @@ RX 实时输出，CR、LF、CRLF 统一显示为换行，时间戳为 UTC 时分
 
 [核] [主机模拟](../../tools/ec200a-cli/tests/bringup.rs)直接编译模板的命令解析和睡眠流程，覆盖超长行、确认超时、tick 回绕、拔线条件和失败后恢复。测流只释放本任务的临时票。独立 VBAT 供电时，收到提示后 10 秒内拔除 USB，约 60 秒静默窗口结束后恢复禁睡，重新连接再查 `PM` 的 `last_sleep_d2_delta`。[未] EMAC 等其他阻塞位仍可能阻止 D2。须用仪表测量，不能只看计数。
 
-**公开回归。** [GitHub Actions](../../.github/workflows/ci.yml) 在 Ubuntu 与 Windows 上安装 Rust 和 Python、获取锁定依赖，对工作区执行 `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`，另检查主机 CLI，运行 ARM 契约、主机模拟、初始化样例和文档检查。默认 `cargo test` 使用[合成样本](../../tools/ec200a-cli/tests/common/mod.rs)，覆盖 YModem、ThreadX 解析和独立 RSP 进程。另核对中英文首页预览与模板。无需厂商 ZIP、构建产物、外部 GDB、串口或私有 Dump。该工作流不会执行 `init` 或真实下载。
+**公开回归。** [GitHub Actions](../../.github/workflows/ci.yml) 在 Ubuntu 与 Windows 上安装 Rust 和 Python、获取锁定依赖，对工作区执行 `cargo clippy --workspace --all-targets --offline --locked -- -D warnings`，另检查主机 CLI，运行 ARM 契约、主机模拟、初始化样例和文档检查。另跑工业命令解析测试及两种 SDK 配置的 Clippy 与 Rustdoc。默认 `cargo test` 使用[合成样本](../../tools/ec200a-cli/tests/common/mod.rs)，覆盖 YModem、ThreadX 解析和独立 RSP 进程。另核对中英文首页预览与模板。无需厂商 ZIP、构建产物、外部 GDB、串口或私有 Dump。该工作流不会执行 `init` 或真实下载。
 
 **扩展离线回归。** `--include-ignored` 还会启用固件、外部工程和私有样本测试。先按[独立项目指南](quickstart.md)准备环境，Windows 默认需要 SWDConsole。先完成五应用构建再运行扩展测试，避免 GDB 占用待更新的 ELF。备齐五个 `dist/<App>` 和本地参考包，PATH 需要 `arm-none-eabi-gdb` 与 `arm-none-eabi-readelf`。缺少私有 Dump 时可用 `-- --include-ignored --skip real_net_demo`。以下 `real_net_demo` 测试只在有本机样本时执行，默认查找 `tools/scratch/real_ramdump_20261227`，也可用 `EC200A_TEST_RAMDUMP` 指定配对的 `rust_ramdump_20261227` 绝对路径。历史样本测试优先取 `EC200A_TEST_ELF`，其次查找本机归档 `dist/net_demo-4721b65/net_demo.elf`，最后尝试当前 `dist/net_demo/net_demo.elf`。所有路径都要通过原有 DDR 字节比对。重建前请把配对 ELF 另存到不同的 `dist/` 子目录。示例见 §3.5.2。
 
@@ -103,17 +155,17 @@ cargo test --offline --locked
 cargo test --offline --locked -- --include-ignored
 ```
 
-[核] 本次用 `ec200a-cli build` 重建五个应用并由 `five_dry_runs` 分别离线预检。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `33 / 42 / 36 / 45 / 41`，各含 `IRQ1`。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --all-targets --offline --locked` 通过。相对 `a1e67d3`，两份锁文件均未改动。[五个镜像的体积和 SHA-256](../hal/hal_api.md#如何验证)按同一工具链实测。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。
+[核] 本次用 `ec200a-cli build` 重建五个应用并由 `five_dry_runs` 分别离线预检。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `33 / 42 / 36 / 45 / 41`，各含 `IRQ1`。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --all-targets --offline --locked` 通过。相对 `7f09aca`，两份锁文件均未改动。[五个镜像的体积和 SHA-256](../hal/hal_api.md#如何验证)按同一工具链实测。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。
 
-[核] [独立项目测试](../../tools/ec200a-cli/tests/project.rs)在仓库外以带空格和中文的路径生成 `board-demo`。逐一比对原样模板和生成源码，核对构建前后独立锁文件，另用两种语言的 README 对照默认模板的 23 行代码。三套模板分别通过 28 项镜像检查（含 IRQ1、SDK1 零分配与无 WFE/WFI）、23 项 ZIP 检查、22 项原包回环和离线预检。另用 Windows Release CLI 为每套模板各执行一次 `new` 加独立构建预检和一次 `init --offline`。同一模板从两条路径生成的 `app.bin` 逐字节一致，外部锁文件中的第三方包和版本均已在 SDK 锁文件中。模板用途不同，不能用镜像差值估算单项 API 的体积。
+[核] [独立项目测试](../../tools/ec200a-cli/tests/project.rs)在仓库外以带空格和中文的路径生成 `board-demo`。逐一比对原样模板和生成源码，核对构建前后独立锁文件，另用两种语言的 README 对照默认模板的 23 行代码。三套模板分别通过 28 项镜像检查（含 IRQ1、SDK1 零分配与无 WFE/WFI）、23 项 ZIP 检查、22 项原包回环和离线预检。另用 Windows Release CLI 的 `new` 和 `size --build` 对三套模板独立构建并预检。模板用途不同，不能用镜像差值估算单项 API 的体积。
 
 | [核] 原样模板 | Raw (B) | `app.bin` (B) | [未] 实板待验 |
 |---|---:|---:|---|
-| [sync](../../tools/ec200a-cli/template/main.rs) | 2,300 | 1,166 | 当前模板实际冷启动与重新枚举 |
-| [embassy](../../tools/ec200a-cli/template/embassy.rs) | 9,756 | 5,161 | 异步回调、定时回退和 `WORK` 计数 |
-| [bringup-eth](../../tools/ec200a-cli/template/bringup-eth/main.rs) | 41,236 | 20,078 | MDIO、注册与路由、拔线测流和 USB 恢复 |
+| [sync](../../tools/ec200a-cli/template/main.rs) | 2,304 | 1,172 | 当前模板实际冷启动与重新枚举 |
+| [embassy](../../tools/ec200a-cli/template/embassy.rs) | 11,852 | 6,213 | 异步回调、定时回退和 `WORK` 计数 |
+| [bringup-eth](../../tools/ec200a-cli/template/bringup-eth/main.rs) | 41,072 | 20,017 | MDIO、注册与路由、拔线测流和 USB 恢复 |
 
-[核] Windows 主机回归包含 43 个单元测试和 12 个集成测试（含私有样本和外部工程）。默认执行其中 41 个单元测试、3 个新板模板模拟、中英文模板预览和合成快照进程测试。测试覆盖监控分行、日志和重连、独立项目全链路、临时目录不可用时的回退与清理、超时与断线的区别、14 组设备清单和额外 ID、真实 Toolhelp 枚举、ConPTY 替身、跨片 VT 和回车、双就绪顺序、厂商超时退出 0、延迟 PONG 及断开、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
+[核] Windows 主机回归包含 47 个单元测试和 14 个集成测试（含私有样本和外部工程）。默认执行其中 45 个单元测试、2 个诊断测试、3 个新板模板模拟、中英文模板预览和合成快照进程测试。测试覆盖监控分行、日志和重连、独立项目全链路、临时目录不可用时的回退与清理、超时与断线的区别、14 组设备清单和额外 ID、真实 Toolhelp 枚举、ConPTY 替身、跨片 VT 和回车、双就绪顺序、厂商超时退出 0、延迟 PONG 及断开、探针冲突、坏摘要与 ZIP/FBF 篡改、完整 33,587,976 B 合成接收、清单逐字段核对、第 646 帧重传、两条旧 ASSERT、损坏的 EE/TCB、稀疏栈、CFI 局部失配及回退。真实 GDB 逐线程断言见 §3.5.2。
 
 [核] 在不含 `.ps1` 或厂商文件的 SDK 副本中，`init --offline --cache-dir` 从缓存准备参考包、引擎和 Python 环境，一次生成并预检通过 `sdk-check`。再次初始化复用已校验的输入。同步模板同时使用 `embedded_io::Write::write_all` 和下载路径里的原始 `port3::write_all`，检查器依照 `enter_download` 直接调用的目标进行 D2、D3、W1 核对。当 LTO 将常量移入被调函数，检查提示串原始字节、指针加偏移、`33 - offset`、端口 3 及 UART 写入桩。IRQ1 与五应用共用，SDK1 复用零分配与无 WFE/WFI 断言。[未] 未将该最小镜像直接刷入实板。下文实测使用从模板扩展的 `accept-demo`。
 
@@ -249,7 +301,7 @@ cargo --offline ec200a flash --app periph_demo --build --dry-run --timeout 180
 
 **外部工程 `accept-demo` 与独立 `monitor` 实测（2026-12-28）**
 
-[核] BETA0905 EVB，SDK `fc476f8`。仓库外用 `new` 创建独立工程，开启 HAL 的 `periph`、`net` 和运行时的 `panic-record`，未开启两项控制 feature。`build --project` 通过镜像 28 项（含 IRQ1、SDK1、P1）、ZIP 23 项、原包回环 22 项，`flash --project … --dry-run` 通过。
+[核] BETA0905 EVB，SDK `fc476f8`，以下开关名仅指该次实测版本。仓库外用 `new` 创建独立工程，开启 HAL 的 `periph`、`net` 和运行时的 `panic-record`，未开启两项控制 feature。`build --project` 通过镜像 28 项（含 IRQ1、SDK1、P1）、ZIP 23 项、原包回环 22 项，`flash --project … --dry-run` 通过。
 
 | 验收对象 | SHA-256 |
 |---|---|
@@ -993,7 +1045,7 @@ cargo --offline ec200a ramdump --wait 60 --timeout 15 --block-timeout 4 --out to
 
 [核] [外部工程的热复位验收](#accept-demo)验证了 `0x07C7F200` 内的 Rust `PAN1` 摘要及[启动任务中的显式转存](../hal/hal_api.md#nv-v2-和显式-panic-转存)。它与 `0x079A6020` 的原厂 EE 正文分开，未读取或启用 `EEhandlerV3_Log.bin`。
 
-**[推] 保留最小可选黑匣子。** 桌面开发优先复用原厂 USB Dump 与主机 GDB，避免在 `ec200a-rt` 增加整片 RAM 导出或另一个调试协议栈。需要无人值守自动复位留痕的应用继续启用 `crash`。默认文件阈值为 0，正常启动已清区，启用文件也无法保证断电原子性。更重要的是类型 350 保存的是处理器内部现场，单凭这组寄存器不能保证恢复 `0x0680958C` 的实参、原 SP/LR 和入口栈。§3.5.2 的返回地址另有完整 DDR、匹配代码与栈帧作为依据。USB 等待又与无人值守恢复存在冲突。缺少等价的入口证据与稳定的自动复位读取路径前，**不能彻底删除 `0x07C7F200` 记录**。
+**[推] 保留最小可选黑匣子。** 桌面开发优先复用原厂 USB Dump 与主机 GDB，避免在 `ec200a-rt` 增加整片 RAM 导出或另一个调试协议栈。需要无人值守自动复位留痕的应用按需安装 `crash::install_crash_hook`，Rust Panic 摘要另用 `enable_panic_record()`。默认文件阈值为 0，正常启动已清区，启用文件也无法保证断电原子性。更重要的是类型 350 保存的是处理器内部现场，单凭这组寄存器不能保证恢复 `0x0680958C` 的实参、原 SP/LR 和入口栈。§3.5.2 的返回地址另有完整 DDR、匹配代码与栈帧作为依据。USB 等待又与无人值守恢复存在冲突。缺少等价的入口证据与稳定的自动复位读取路径前，**不能彻底删除 `0x07C7F200` 记录**。
 
 ## 5. 复核索引和推荐排期
 

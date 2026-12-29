@@ -6,7 +6,7 @@ ec200a-rs 是面向 **EC200A-CNHA（ASR1803S，ARMv7-R）** 的 `no_std` Rust �
 
 > 本项目为非官方独立开源项目，与移远通信（Quectel）和 ASR 无关联，不分发原厂固件或下载工具。刷机可能导致数据丢失或设备变砖，接线错误可能损坏硬件。请自行确认授权并承担风险。
 
-[快速开始](#快速开始) · [代码预览](#代码预览) · [内置示例](#内置示例) · [文档索引](#文档索引)
+[快速开始](#快速开始) · [代码预览](#代码预览) · [内置示例](#内置示例) · [文档索引](#文档索引) · [更新日志](CHANGELOG.md)
 
 ## 特性一览
 
@@ -18,10 +18,10 @@ ec200a-rs 是面向 **EC200A-CNHA（ASR1803S，ARMv7-R）** 的 `no_std` Rust �
 | 引脚互斥 | UART2 硬件流控独占 TX、RX、RTS 和 CTS。SPI1 与 PCM 共用四脚，由[引脚令牌](docs/hal/hal_api.md#pin-ownership)约束。已通过编译测试，实板握手与 PCM 时序待验。 |
 | 采样与电源 | 已测双通道 ADC、RTC 走时、软件看门狗（WDT）停喂复位及电源管理（PM）睡眠投票。深睡电流待测。 |
 | 4G 网络 | 已验证驻网、拨号、TCP、UDP 数据报收发与超长包清理，以及带证书和主机名校验的 TLS 1.2 客户端。 |
-| 蜂窝与短信 | [`net`](docs/hal/hal_api.md#modem-services) 提供设备与 SIM 标识、网络时间、短信到达通知、单条读发和 USB 网络状态。修改 USB 共享配置另需 `cellular-control`。 |
+| 蜂窝与短信 | [`net`](docs/hal/hal_api.md#modem-services) 提供设备与 SIM 标识、网络时间、短信到达通知、单条读发和 USB 网络状态。修改 USB 共享配置须显式调用。 |
 | 存储与故障记录 | 双槽 NV 支持 128 B、512 B、1 KiB。已验证[两阶段 Panic 记录](docs/hal/hal_api.md#nv-v2-和显式-panic-转存)，故障时写 RAM，热复位后由应用显式转存到 NV。 |
-| RMII 以太网 | 可选的 [`eth` 模块](docs/hal/hal_api.md#rmii)提供 YT8512H 诊断和显式网卡控制。已通过离线测试，目标板链路待验。 |
-| 主机 CLI | 一条命令新建、编译并预检独立工程。提供串口监控、复位重连和 GDB 回放。全包烧录仅支持 Windows。 |
+| RMII 以太网 | [`eth` 模块](docs/hal/hal_api.md#rmii)提供 YT8512H 诊断和显式网卡控制。已通过离线测试，目标板链路待验。 |
+| 主机 CLI | 一条命令新建、编译并预检独立工程。可检查工具链和镜像内存，支持串口监控、复位重连和 GDB 回放。全包烧录仅支持 Windows。 |
 
 ## 快速开始
 
@@ -39,13 +39,19 @@ cargo ec200a init ../my-board --name my-board
 
 `init` 和 `new` 都支持 [`--template`](docs/tooling/quickstart.md#templates)。默认 `sync` 是下方的同步示例。选 `embassy` 可直接使用异步串口与 ThreadX 工作线程，选 `bringup-eth` 可检查新板的 YT8512H 并准备 D2 测流。后两种模板目前只完成了离线验证。
 
+HAL 和运行时默认提供同步接口，异步项目只需给两者启用 `embassy`。迁移已有项目时请先看[配置变化](docs/hal/hal_api.md#选择功能和-trait)。
+
 ### 2. 修改后重新编译并预检
 
 ```text
+cargo --offline ec200a doctor
 cargo --offline ec200a flash --project ../my-board --build --dry-run
+cargo --offline ec200a size --project ../my-board --top 5
 ```
 
 `--build` 重新编译，**`--dry-run` 让流程在访问设备前结束**。镜像和[检查报告](docs/tooling/quickstart.md#3-修改后重建)位于 `../my-board/dist/my-board/`。
+
+[`doctor` 和 `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) 分别检查本地依赖和构建产物。`size` 给出静态 RAM 余量及最大的单函数栈帧下界，任务栈还要计入调用链。
 
 ### 3. 烧录并进入串口监控
 

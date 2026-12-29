@@ -1,8 +1,8 @@
 # 以太网 RMII/YT8512H、低功耗 pm/autosleep 与 Flash 安全区 ABI 调研（BETA0002 / BETA0905）
 
 > **状态**：低功耗 pm 与 Flash 文件 API（FS_U/FS_B）已落盘为 FFI（`crates/ec200a-sys/src/addr.rs` +
-> `ffi.rs`）与 HAL（`ec200a_hal` 的 `periph` feature：`pm`/`fs`），并由 `apps/periph_demo` 验证；
-> [核] HAL 的 `eth = ["net"]` 默认关闭。`ec200a_hal::net::eth` 已完成主机模拟与独立 ARM 镜像检查，见[操作边界](#eth-hal)。[未] 实板验证。
+> `ffi.rs`）与 HAL（`ec200a_hal` 的 `pm`/`fs`），并由 `apps/periph_demo` 验证；
+> [核] `ec200a_hal::net::eth` 已完成主机模拟与独立 ARM 镜像检查，见[操作边界](#eth-hal)。[未] 实板验证。
 >
 > * 底座：**BETA0002 / BETA0905**（FBF `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_fbf.bin` = 9,534,100 B）；
 >   平台 ASR1803S / ARMv7-R。
@@ -280,7 +280,7 @@
 
 ### 4.4 Rust HAL 操作边界
 
-- [核] `eth = ["net"]` 默认关闭。按 [HAL 指南](../hal/hal_api.md#rmii)，先在普通任务调用 [`net::eth::snapshot()`](../../crates/ec200a-hal/src/net/eth.rs)，核对解析槽和驱动指纹，双读固定 RAM，返回 enable、MDIO、PHY、EMAC 基址、初始化状态和注册字。它不解引用动态指针、不读 MMIO、不打开文件、无 AT 或注册副作用。所有主动调用须在已交接、开 IRQ 的任务中使用，禁止从中断、TCP/IP 回调中调用。
+- [核] 同步和异步均可用，不自动配置或注册。按 [HAL 指南](../hal/hal_api.md#rmii)，先在普通任务调用 [`net::eth::snapshot()`](../../crates/ec200a-hal/src/net/eth.rs)，核对解析槽和驱动指纹，双读固定 RAM，返回 enable、MDIO、PHY、EMAC 基址、初始化状态和注册字。它不解引用动态指针、不读 MMIO、不打开文件、无 AT 或注册副作用。所有主动调用须在已交接、开 IRQ 的任务中使用，禁止从中断、TCP/IP 回调中调用。
 - [核] `EthNetif::take()` 取得单一 HAL 令牌，Drop 只归还令牌。`0x06856FE8` 分配 0xB4 B 总线对象，其 +0x20/+0x24/+0x28 指向 host、读回调、写回调。`0x06858684` 分配 0x44 B PHY 对象，+0 指回总线，+0x18 为 6，+0x2C 为 0，+0x38 缓存低 12 位 ID，`bus+0x30` 指回 PHY。`0x06856BD2` 置 `host+0x28` 为 1，完成 IRQ 170 等配置后才在 `0x06856C2A` 置 2。
 - [核] HAL 仅在 enable=1、状态 2、对象位于[已知 DDR 窗口](memory_map.md)、对象关联和回调一致、EMAC 基址匹配、时钟字读回 `0x30003` 时发 MDIO 读。`probe()` 按 2、3、0、1 读取，返回完整 ID、BMCR、BMSR。单笔命令只在本核保存并屏蔽 IRQ 的区间内检查空闲、写 `0x8400 | (reg << 5)`、最多轮询 2048 次并取数据低 16 位，恢复 CPSR。不调用 OSLO，不写 PHY 寄存器。`read_interrupt_status()` 单独显式读 `0x13`，IRQ 171 的 `0x06858B74` 也依次测试该字 bit10、11、15、14、5。[推] BMSR 与中断状态读取可能消费锁存事件，不能当作完全被动采样。[未] 实板时钟读回、轮询余量、其他执行上下文对控制器的竞争和中断清除语义。
 - [核] 先 `net::init()`，再显式 `register(mac, StaticIpv4)`。控制操作检查 TCP/IP 队列、`et` 签名、注册态、实读 ID `0x00000128` 及缓存值。#430 调用前复读就绪态，已有注册、空 PHY 和其他 ID 均拒绝。`ip_config()` 只读 RAM。`set_static`、`set_dns`、`set_up(bool)`、`dhcp`、`status`、`set_default` 分别封装静态地址、DNS、管理状态、DHCP、端口诊断和全局出口。`status` 走 #439，含 `0x13` 和原厂无超时轮询。路由只选唯一匹配且管理和链路位均置位的 ETH 或已知 WAN 槽，最多遍历 64 节点，切换后核对默认指针。
