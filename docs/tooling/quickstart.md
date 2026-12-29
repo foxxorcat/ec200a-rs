@@ -75,7 +75,7 @@ cargo --offline ec200a doctor
 cargo --offline ec200a size --project ../my-board --top 5 --stack-warn 1024
 ```
 
-`size` 默认不重建。源代码有改动时可加 `--build`。结果中的剩余空间是 APP 地址窗口扣除静态占用后的值。单函数栈帧只统计能识别的入口指令，分配任务栈时还须考虑下层调用和底座用栈。
+`size` 默认不重建。源代码有改动时可加 `--build`。结果中的剩余空间是 APP 地址窗口扣除静态占用后的值。单帧只统计能识别的入口指令。加 `--call-graph` 查看最深直接调用链，或加 `--call-graph --entry rust_main` 聚焦主线程。分配任务栈时还须考虑间接调用、底座和中断用栈。
 
 检查项目下 `dist/my-board/` 中的三份报告。
 

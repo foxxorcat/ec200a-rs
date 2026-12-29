@@ -6,9 +6,15 @@
 
 ### 新增
 
-- [核] [`cargo ec200a doctor`](docs/tooling/dev_debug_toolchain.md#diagnostics) 离线检查工具链和本地构建材料。`cargo ec200a size` 查看 ELF 静态内存、APP 余量及单函数栈帧下界。两者均支持 `--json`。栈帧统计不包含完整调用链和 OSLO 内部开销。
+- [核] [`cargo ec200a doctor`](docs/tooling/dev_debug_toolchain.md#diagnostics) 离线检查工具链和本地构建材料。`cargo ec200a size` 查看 ELF 静态内存、APP 余量及单函数栈帧下界。两者均支持 `--json`。
+- [核] `size --call-graph` 列出线程入口和最深静态调用链。`--entry` 可指定符号或地址。区分普通调用与尾跳，标出间接调用、OSLO、递归环及未解析目标。结果不含底座内部与中断用栈。[未] 实际高水位待测。
+- [核] 新增 `Modem::cell_info_into` 和 `netmgr::netstat_into`，小栈任务可复用大快照，保留按值返回的接口。
 - [核] `new` 与 `init` 的 [`--template`](docs/tooling/quickstart.md#templates) 支持 `sync`、`embassy` 和 `bringup-eth`。新增 [工业节点集成探针](tools/tests/industrial_node.rs)，通过[独立工程测试](tools/tests/test_industrial.py)组合故障记录、双槽配置、双任务监督、SPI 软件片选、蜂窝恢复、UDP、TLS 和以太网快照。[未] 尚未在目标板联调。
 - [核] HAL 提供设备与 SIM 标识的分项结果、短信到达索引、网络时间和 USB 共享查询。`Port3::open` 返回独占控制台，显式请求软下载时消耗该句柄。
+
+### 栈占用
+
+- [核] `net_demo` 和 `periph_demo` 复用输出缓冲，分离大对象与格式化。相比 `4d002f8`，最大单帧分别由 3,576 降至 976 B、由 1,992 降至 888 B。五应用、三套模板与工业探针均通过离线镜像检查，见[九个目标的静态分析](docs/tooling/dev_debug_toolchain.md#diagnostics)和[镜像摘要](docs/hal/hal_api.md#如何验证)。
 
 ### 迁移
 

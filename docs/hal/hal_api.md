@@ -248,6 +248,15 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 
 [核] `net` 下的 `Modem::read_default_apn` 使用 100 B 清零暂存。调用方可用 `[0; APN_CAPACITY]` 接收最多 99 B 内容，成功返回长度并清零余部。短缓冲返回 `BufferTooSmall`，错误不修改目标。#200 会请求持久写 NVRAM，HAL 不提供普通写入口。`CellInfo::serving_cells_lte()` 和 `neighbors_lte()` 借用 1024 B 快照，按六字段身份去重并优先保留服务项。`lte()` 保留全部原始记录和未知 flag。见[蜂窝诊断](../net/cellular_abi.md)。
 
+[核] 小栈任务可复用调用者独占的存储。原有 `Modem::cell_info()` 和 `netmgr::netstat()` 按值返回的接口保留。
+
+| 初始存储 | 原地更新 | 结果与错误 |
+|---|---|---|
+| `net::cellular::CellInfo::empty()` | `modem.cell_info_into(&mut cells)` | 预清零，阻塞查询。调用失败或任一制式条数超过 10 时清空，不暴露非法长度 |
+| `net::netmgr::NetStats::empty()` | `net::netmgr::netstat_into(&mut stats)` | 先核底座指纹，失败时不更新，不要把旧快照当作新数据。成功后仍须逐项检查槽位与统计结果 |
+
+[推] 避免在紧张的同步栈上临时构造大对象。可在静态工作区或长寿命的静态任务 Future 中持有存储。跨任务使用时必须保证访问互斥。NETSTAT 的多接口采样不保证同一时刻一致。
+
 [核] `UdpSocket` 与 `AsyncUdpSocket` 共用[整包收发](../net/net_abi.md#43-udp-收发)。发送上限 65,507 B，建议先按 1,200 B 做应用预算。只在接收成功后使用 `buf[..n]`，`n=0` 是一份真实空包。`DatagramTooLarge(n)` 在接收时表示已分块丢弃整个 n 字节包，可以继续接收。出现 `DatagramDesync` 应关闭并重新绑定，避免把残包当新包。接收使用独占句柄，不要混用裸 fd。异步就绪等待可取消，实际消费和清理之间没有挂起点。超长包仅在清理函数中使用 128 B 暂存，正常路径直接写用户切片。
 
 [核] 2026-12-28 的 [BETA0905 外部工程实测](../net/net_abi.md#qiact-cid1) 中，`accept-demo` 在 CID 1 激活前后两次读取默认 APN 均为 5 B，100 B 目标区余部全零。两次 `CellInfo` 均为 1 条 flag 0 服务项，去重后服务 1、邻区 0。激活后，同一个同步 UDP socket 连续得到 61 B、`DatagramTooLarge(61)`（容量 16 B）、61 B，第三个响应的 ID、来源与问题均匹配。[未] 实网异步清理、真实非零 flag 邻区以及同一快照内重复服务项的板上去重效果。
@@ -414,15 +423,19 @@ python -B tools/tests/feature_matrix.py --list
 
 [核] [矩阵脚本](../../tools/tests/feature_matrix.py)读取 `cargo metadata --no-deps`，断言 HAL 和运行时都仅有空 `default` 与 `embassy`。去掉 `--list`，对两个模式的 HAL、运行时和入口宏依次执行 Clippy 和单路 Rustdoc `--no-deps`，均带 `--offline --locked` 和 `-D warnings`。[公开 CI](../../.github/workflows/ci.yml) 同步执行这两组检查和工作区全目标 Clippy。
 
-[核] Windows Rust 1.97.1 下两种模式均通过。MinGW GNU ld 2.39 在链接部分主机脚本时报告 `corrupt .drectve at end of def file`。隔离目录用 LLVM LLD 复核工作区及两组检查，无警告。下表使用常规工具链按[构建规范](../../AGENTS.md)重建，比较 LZMA 压缩后的 `app.bin`。五个应用源码和两份锁文件未变，仅两个应用清单移除了旧开关。依赖与链接布局改变，五个摘要均已更新。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每包 ZIP 检查 23 项、原包回环 22 项均通过。静态 RAM 与单帧分析见[九个目标的比较](../tooling/dev_debug_toolchain.md#diagnostics)。
+[核] Windows Rust 1.97.1 下两种模式均通过。MinGW GNU ld 2.39 曾在部分主机脚本链接时报告 `corrupt .drectve at end of def file`，本次在隔离目录用 LLVM LLD 检查根工作区及两种模式。下表使用常规工具链按[构建规范](../../AGENTS.md)重建，比较 LZMA 压缩后的 `app.bin`。两份锁文件未变，前三个应用逐字节相同。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每包 ZIP 检查 23 项、原包回环 22 项均通过。
 
-| 应用 | `7f09aca` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 当前 `app.bin` 的 SHA-256 |
+| 应用 | `4d002f8` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 当前 `app.bin` 的 SHA-256 |
 |---|---:|---:|---:|---:|---|
-| bringup | 1,507 | 1,506 | -1 | 33 | `2a41c219403850a6b3c247625071703a91ae919bef6a891218297c477db846f2` |
-| embassy_demo | 6,847 | 7,049 | +202 | 42 | `5ae092764888830f30982b3a7385477717015aac49db4b817bee68d0a18fd119` |
-| os_demo | 3,830 | 3,835 | +5 | 36 | `6ec0deee58e67b99f2a77fb43386083864a9532bc76a9843103a8fd106dbf57c` |
-| net_demo | 54,634 | 54,692 | +58 | 45 | `7b33da0920379a5fd3ed4a6e8304b0dc7cdf670f1acbf84736fb7378e3cb6ec2` |
-| periph_demo | 29,792 | 30,094 | +302 | 41 | `f8ff9f84f51a0ae2020879e00169365e7208280593dd53591d0974e9e32deb7f` |
+| bringup | 1,506 | 1,506 | 0 | 33 | `2a41c219403850a6b3c247625071703a91ae919bef6a891218297c477db846f2` |
+| embassy_demo | 7,049 | 7,049 | 0 | 42 | `5ae092764888830f30982b3a7385477717015aac49db4b817bee68d0a18fd119` |
+| os_demo | 3,835 | 3,835 | 0 | 36 | `6ec0deee58e67b99f2a77fb43386083864a9532bc76a9843103a8fd106dbf57c` |
+| net_demo | 54,692 | 52,933 | -1,759 | 45 | `b1f07388d9e465e6c5b6ab315318f9d6a30236868b1750637f23fcc6a76180c2` |
+| periph_demo | 30,094 | 28,241 | -1,853 | 41 | `3ec7047ccf7edba6852dc7514633c13658aeeb0f83aac8f5acb6e305242c8531` |
+
+[核] 两个示例的串口行构造器均改为在同一 256 B 缓冲上追加。`net_demo` 的 `net_bg_worker` 独占 3,560 B 静态工作区，复用 TLS、蜂窝快照和短信文本空间。结果直接写入 `JOB_BUSY` 独占的槽，清空短信暂存后再发布。NETSTAT 和 PROXY 复用 shell 任务快照。短信十六进制读取、PDU 解码与 NV 二次校验分帧，N15 逐边检查后台命令归属，N16 核对原地采样的指纹、地址和遍历边界。
+
+[核] 对照 `4d002f8` 的 Release ELF，`run_https` 从 3,576 降至 944 B，`cell` 从 3,480 降至 296 B，`net_bg_worker` 从 3,032 降至 528 B。`periph_demo` 的 `print_crash_record` 从 1,992 降至 864 B。`crash::record` 在原临界区和访问保护下逐字复制 105 个 `u32`，随后校验私有快照，单帧从 1,616 降至 448 B，保留区仍为 420 B。两个示例的最大单帧分别为 976 和 888 B。[未] 这些变化只做了离线验证。任务栈配置保持原值，不能由[静态调用链](../tooling/dev_debug_toolchain.md#diagnostics)直接推算可缩减的栈空间。
 
 [核] Windows 复现时保留 [`demo-roots.pem`](../../apps/net_demo/src/demo-roots.pem) 的 Git 原始 LF。`net_demo` 通过 `include_str!` 嵌入它，转换成 CRLF 会在 `.rodata` 中增加 448 B。[根目录属性](../../.gitattributes) 将 `*.pem` 固定为 `text eol=lf`。在 `core.autocrlf=true` 下实测 `git archive` 中证书为 27,100 B、448 个 LF、零个 CR，与 Git 原始对象逐字节相同。切换输入时使用独立 `CARGO_TARGET_DIR`，避免旧文件时间戳让 Cargo 沿用缓存。
 

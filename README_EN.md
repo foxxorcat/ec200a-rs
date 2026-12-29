@@ -51,7 +51,7 @@ cargo --offline ec200a size --project ../my-board --top 5
 
 `--build` recompiles the project. **`--dry-run` stops before any device access.** Find the image and [check reports](docs/tooling/quickstart.md#3-修改后重建) under `../my-board/dist/my-board/`.
 
-[`doctor` and `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) check local prerequisites and report the remaining APP RAM and largest static stack frames. These are lower bounds for individual functions. Allow extra stack space for nested calls.
+[`doctor` and `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) check local prerequisites and report the remaining APP RAM and largest static stack frames. Add `--call-graph` to trace direct calls and estimate stack use along each path. The estimates are lower bounds. Measure peak usage on the board.
 
 ### 3. Flash and open the serial monitor
 

@@ -51,7 +51,7 @@ cargo --offline ec200a size --project ../my-board --top 5
 
 `--build` 重新编译，**`--dry-run` 让流程在访问设备前结束**。镜像和[检查报告](docs/tooling/quickstart.md#3-修改后重建)位于 `../my-board/dist/my-board/`。
 
-[`doctor` 和 `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) 分别检查本地依赖和构建产物。`size` 给出静态 RAM 余量及最大的单函数栈帧下界，任务栈还要计入调用链。
+[`doctor` 和 `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) 分别检查本地依赖和构建产物。`size` 给出静态 RAM 余量和单函数栈帧。加 `--call-graph` 可查看直接调用链的静态下界，实际任务栈峰值仍需测量。
 
 ### 3. 烧录并进入串口监控
 

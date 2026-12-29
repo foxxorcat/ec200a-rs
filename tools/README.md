@@ -9,7 +9,7 @@ cargo --offline ec200a size --app bringup --top 5
 cargo --offline ec200a flash --app bringup --dry-run
 ```
 
-[`doctor`](ec200a-cli/src/doctor.rs) 只读检查工具链和本地输入。[`size`](ec200a-cli/src/size.rs) 分析 ARM ELF 静态 RAM 和单帧下界。两者可加 `--json`，详见[诊断说明](../docs/tooling/dev_debug_toolchain.md#diagnostics)。
+[`doctor`](ec200a-cli/src/doctor.rs) 只读检查工具链和本地输入。[`size`](ec200a-cli/src/size.rs) 分析 ARM ELF 静态 RAM 和单帧下界，搭配 `--call-graph` 跟踪直接调用链。两者可加 `--json`，详见[诊断说明](../docs/tooling/dev_debug_toolchain.md#diagnostics)。
 
 | 目录 | 职责 |
 |---|---|
