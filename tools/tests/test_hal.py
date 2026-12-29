@@ -1,4 +1,6 @@
-"""Check real ARM API contracts, then run native peripheral and network mocks. No devices."""
+"""Check the OSLO inventory and ARM contracts, then run native mocks. No devices."""
+from collections import Counter
+import csv
 import json
 import os
 from pathlib import Path
@@ -11,6 +13,32 @@ import test_proxy
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 ARM = 'armv7r-none-eabi'
+
+
+def inventory():
+    # The checked-in CSV is sufficient on public runners without a vendor image.
+    abi = ROOT / 'docs/abi'
+    with (abi / 'oslo_exports.csv').open(encoding='utf-8-sig', newline='') as src:
+        exports = list(csv.DictReader(line for line in src if not line.startswith('#')))
+    lines = (abi / 'oslo_inventory.md').read_text(encoding='utf-8').splitlines()
+    rows = [[cell.strip() for cell in line.strip('|').split('|')]
+            for line in lines if line.startswith('|')]
+    entries = [row for row in rows if row[0].isdigit()]
+    if len(exports) != 475 or len(entries) != len(exports):
+        raise ValueError(f'expected 475 OSLO entries, got CSV={len(exports)}, inventory={len(entries)}')
+    totals = Counter()
+    for i, (exp, row) in enumerate(zip(exports, entries)):
+        idx, name, addr, group, evidence = row
+        symbol = f"`{exp['name']}`" if exp['name'] else '—'
+        if (idx != str(i) or idx != exp['idx'] or name != symbol or addr != f"`{exp['fn']}`"
+                or not evidence.startswith(('[核]', '[推]', '[未]'))
+                or (not exp['name'] and exp['hash'] not in evidence)):
+            raise ValueError(f'OSLO inventory mismatch at #{i}: {row}')
+        totals[group] += 1
+    summary = {k: int(n) for k, n, *_ in rows if n.isdigit()}
+    if len(summary) != 4 or totals != summary:
+        raise ValueError(f'OSLO inventory categories: {totals} != {summary}')
+    print('PASS: 475 OSLO entries and four category totals', flush=True)
 
 
 def arm_compiler(target, *features, all_features=False):
@@ -184,6 +212,7 @@ def contracts(target):
 
 
 def main():
+    inventory()
     out = workspace_target() / 'hal_host'
     out.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=out, prefix='arm-') as tmp:

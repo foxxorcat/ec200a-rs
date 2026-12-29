@@ -64,7 +64,7 @@
 ## 3. 可用接口（按域，名称取自 CSV 的已恢复项）
 
 > `ql_*` 签名以 `docs/abi/ql_symbols.csv` / 归档 `QL_SYMBOLS.md` 为准；**未在真机或反汇编核对过的签名不要直接用**。
-> 本仓库已核对并封装的 58 个 FFI stub 见 `crates/ec200a-sys/src/ffi.rs`（RTOS/UART/时钟/复位等见 `docs/abi/boot_abi.md` §6，SIM/驻网/拨号/lwIP 见 `docs/net/net_abi.md`）。
+> [475 项逐项清单](oslo_inventory.md)区分 HAL/RT 调用、仅有 [sys 声明](../../crates/ec200a-sys/src/ffi.rs)和未接入的导出，含匿名项、预置项及各项依据。
 
 ### 3.1 网络 / 4G（`network` 164 + `cellular` 96）
 

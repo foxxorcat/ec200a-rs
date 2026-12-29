@@ -1,6 +1,6 @@
 # EC200A BETA0905 的 OSLO 能力与封装路线
 
-适用范围为 EC200A-CNHA、BETA0002 包内 BETA0905 OSLO。本文用于评估立项，导出覆盖统计和路线表以 `5637228` 为基线。除下列实机反馈外，结论来自只读离线分析。现有封装的接口、约束与验证进度见 [蜂窝诊断](../net/cellular_abi.md)、[TCP 监听](../net/net_abi.md)、[TLS 客户端](../net/tls_abi.md) 和 [ADC、RTC、软件看门狗及 UART](../hal/pinout_periph.md)。
+适用范围为 EC200A-CNHA、BETA0002 包内 BETA0905 OSLO。[475 项导出清单](oslo_inventory.md)逐项列出当前调用点、明确拒绝的原因、候选及低优先级能力。除下列实机反馈外，结论来自只读离线分析。现有封装的接口、约束与验证进度见 [蜂窝诊断](../net/cellular_abi.md)、[TCP 监听](../net/net_abi.md)、[TLS 客户端](../net/tls_abi.md) 和 [ADC、RTC、软件看门狗及 UART](../hal/pinout_periph.md)。
 
 | 立项问题 | 结论 | 第一项验收 |
 |---|---|---|
@@ -10,14 +10,14 @@
 | 能否扩大 APP 堆 | [核] `0x07480000` 起已由 OSLO 占用。[推] 最多有 65,528 B 可单独论证，尚无验收依据 | 保留 `__heap_end=0x07470000`，先测现有高水位 |
 | 能否自升级 | [核] 有[厂商 FOTA 与 NOR 接口](fota_abi.md)。[未] 裸 APP 的原子切换和回滚 | 优先做认证下载、暂存、离线校验与厂商恢复流程评估 |
 
-**阅读顺序**　[覆盖范围](#coverage) · [网络管理](#netmgr) · [PHY](#phy) · [TLS](#tls) · [蜂窝](#cell) · [外设](#io) · [内存与升级](#memory) · [匿名项](#unknown) · [具名导出索引](#index) · [路线表](#plan)
+**阅读顺序**　[覆盖范围](#coverage) · [网络管理](#netmgr) · [PHY](#phy) · [TLS](#tls) · [蜂窝](#cell) · [外设](#io) · [内存与升级](#memory) · [匿名项](#unknown) · [导出索引](#index) · [路线表](#plan)
 
 <a id="coverage"></a>
 ## 1. 证据范围及导出覆盖
 
 - **[核]** 本版本表项、原始字节、反汇编、调用点、源码或明确标注的用户实测可直接支持。**[推]** 行为归类、工程选项或依据相邻数据作出的解释。**[未]** 仍缺 ABI、完整调用链、运行态或硬件证据。风险等级为工程判断，低风险也要求版本匹配。
 - **实机基线 [核]**　按用户反馈，`5637228` 的 SPI0 16 B 环回通过，I²C 干净返回 `rc=-308`，心跳持续且无复位。该结果验证了传输及错误返回路径。I²C 从设备成功应答、RMII、TLS 和 OTA 仍需各自验收。
-- **地址约定**　正文默认给代码偶地址，函数指针、槽值明确标示。索引同时列 [CSV](oslo_exports.csv) 的 `fn`（带 Thumb 位）和 `oslo_addr`（反汇编入口）。RAM/Flash 区间均为左闭右开。内部名称如 `ip4_forward` 表示按行为辨认的角色，不承诺链接符号或标准 lwIP ABI。所有地址只适用于本版。
+- **地址约定**　正文默认给代码偶地址，函数指针、槽值明确标示。[CSV](oslo_exports.csv) 同时列 `fn`（带 Thumb 位）和 `oslo_addr`（反汇编入口）。RAM/Flash 区间均为左闭右开。内部名称如 `ip4_forward` 表示按行为辨认的角色，不承诺链接符号或标准 lwIP ABI。所有地址只适用于本版。
 - **复核方法 [核]**　调用 [export_oslo_exports.py](../../tools/ida/export_oslo_exports.py) 的 `read_table` 和 `namehash`，将 p5 的 `0x06BF4898` 起 474 对及 `0x06BF5768` 预置对与 CSV 逐行比对。475 个指针均为奇数，439 个名称全部通过名称哈希复算。序号是原表索引，启动后 resolver 会排序。名称匹配不能证明签名，旧 [ql_symbols.csv](ql_symbols.csv) 的包装层信息也不能独立证明参数布局。
 - 使用 [ida_eval.py](../../tools/ida/ida_eval.py) 离线查询 p2、p3、p4 已有副本的交叉引用、字节和反编译，结合 p0 至 p5 原始段、原版 APP/FBF、既有 IDA 记录交叉核查。短跳板按偶入口重新解码，避免 IDA 从下一条已识别函数开始显示。p0 复核 ROM 跳板，p1 参与范围和字符串筛查，未由 p1 新增可直调入口。未对所有 475 项逐一证明完整 C 原型。
 
@@ -32,27 +32,27 @@
 
 ### 1.1 从 475 项到待接入清单
 
-[核] 扫描 `crates/ec200a-hal/src/**/*.rs` 的实际函数调用名，剔除注释和字符串，并对照 [ffi.rs](../../crates/ec200a-sys/src/ffi.rs)。统计所有 feature 的源码并集，不以某一个应用的链接结果代替 HAL。H 表示 HAL 有调用点，可能仅为内部使用。S 表示只有 sys 声明。E 表示具名导出、尚无这两个层次的接入。U 表示名称未恢复。
+[核] 对照 [sys 声明](../../crates/ec200a-sys/src/ffi.rs)、[私有地址](../../crates/ec200a-sys/src/addr.rs) 和 HAL、RT 实际调用，统计默认及 Embassy 的并集。H 为已有调用或回调传入，S 为仅 sys 声明，E 为其余具名项，U 为未恢复名称。CSV 分类沿用原值，实际用途和接入判断见[完整清单](oslo_inventory.md#entries)。
 
 | CSV 分类 | 总数 | H | S | E | U |
 |---|---:|---:|---:|---:|---:|
-| rtos | 41 | 19 | 4 | 18 | 0 |
+| rtos | 41 | 20 | 4 | 17 | 0 |
 | unknown | 36 | 0 | 0 | 0 | 36 |
 | libc_mem | 6 | 0 | 0 | 6 | 0 |
 | uart | 14 | 7 | 1 | 6 | 0 |
-| flash_fs | 40 | 8 | 0 | 32 | 0 |
-| low_power | 17 | 5 | 0 | 12 | 0 |
-| system | 32 | 2 | 2 | 28 | 0 |
-| network | 164 | 17 | 2 | 145 | 0 |
-| cellular | 96 | 9 | 1 | 86 | 0 |
+| flash_fs | 40 | 14 | 0 | 26 | 0 |
+| low_power | 17 | 13 | 0 | 4 | 0 |
+| system | 32 | 14 | 2 | 16 | 0 |
+| network | 164 | 59 | 1 | 104 | 0 |
+| cellular | 96 | 33 | 1 | 62 | 0 |
 | gpio | 14 | 12 | 2 | 0 | 0 |
 | spi | 4 | 4 | 0 | 0 | 0 |
 | i2c | 5 | 3 | 0 | 2 | 0 |
-| pwm | 3 | 0 | 0 | 3 | 0 |
-| adc | 3 | 0 | 0 | 3 | 0 |
-| **合计** | **475** | **86** | **12** | **341** | **36** |
+| pwm | 3 | 3 | 0 | 0 | 0 |
+| adc | 3 | 3 | 0 | 0 | 0 |
+| **合计** | **475** | **185** | **11** | **243** | **36** |
 
-[核] HAL 未直接调用的 389 项中，353 项有名称，另有 35 个匿名静态项和 1 个匿名预置项。98 个导出能在 sys 找到声明。独立的 cache 例程不占这 475 项。按名称重新归组可见 13 个 `yt8512h_ethnetif_*`、25 个 `lwip_*` 和 86 个 `mbedtls_*`。前者与 mbedTLS 尚无 HAL 调用点，lwIP 还剩 10 项未调用。CSV 把部分非蜂窝函数也放在 cellular，统计保留原分类，末尾索引按用途排列。
+[核] 182 项有 sys 声明，其中 171 项已用。另有音频 6 项、RMII 8 项由 HAL 私有绑定调用。未用的 290 项中 254 项具名。按符号前缀统计，`yt8512h_ethnetif_*`、`lwip_*` 和 `mbedtls_*` 的调用覆盖分别为 8/13、20/25、29/86。独立 cache 例程和非导出内部地址不计入。
 
 **共同约束 [核]**　切出检查始于 `0x0683D51A`。当前任务 `[0x06B47A8C]` 非空、不同于 `[0x06B30588]`、`[0x06B32C64] ≥ 6` 且保存的 CPSR.I=1 时，`0x0683D54E` 调用 `0x068095EC` 进入 `utilities.c:2167` 断言。即使只释放信号量也可能抢占。下文“调度”表示在任务上下文中可能触发这条路径，前提是调用时仍屏蔽 IRQ。只读查询也可能等待内部锁。临界区只搬移小块状态，退出后再执行 FFI、等待、释放、唤醒和析构。对未知上下文按可调度处理。ISR/HISR、TCPIP 回调只投递有限工作，不反向等待执行器。详见 [boot_abi.md §6.4](boot_abi.md)。
 
@@ -67,7 +67,7 @@
 
 ### 2.1 以太网 13 项的实际边界
 
-下表对应索引 430–442，§9 的接入统计保留历史基线。[核] 现行 [`eth` 模块](../hal/hal_api.md#rmii) 调用 #430…435、#437 和 #439，地址快照直接读 RAM。详见[逐项 ABI 与持久化副作用](eth_pm_abi.md)。所有网卡变更均应交给一个有序的控制任务，先确认 OSLO 已创建 PHY、完成 TCPIP 初始化，再发起注册。
+下表对应索引 430–442。[核] 现行 [`eth` 模块](../hal/hal_api.md#rmii) 调用 #430…435、#437 和 #439，地址快照直接读 RAM。详见[逐项 ABI 与持久化副作用](eth_pm_abi.md)。所有网卡变更均应交给一个有序的控制任务，先确认 OSLO 已创建 PHY、完成 TCPIP 初始化，再发起注册。
 
 | 导出后缀与偶入口 | 本版可见行为 | 前提与风险 |
 |---|---|---|
@@ -204,7 +204,7 @@
 <a id="cell"></a>
 ## 5. 蜂窝信息、维护与时间来源
 
-[核] 已接入 #156 SIM 状态、#185/#199 注册、#201 APN、#123–126 数据呼叫及 #131 DNS 查询，可沿用 [net_abi.md](../net/net_abi.md) 的 SIM 就绪、驻网、显式拨号顺序。下表均为尚未直接接入 HAL 的补充能力。
+[核] 已接入 #156 SIM 状态、#185/#199 注册、#201 APN、#123–126 数据呼叫及 #131 DNS 查询，可沿用 [net_abi.md](../net/net_abi.md) 的 SIM 就绪、驻网、显式拨号顺序。身份、信号、运营商、小区和 NITZ 已有[蜂窝诊断接口](../net/cellular_abi.md)。下表也列出相邻的未接入项。
 
 | 能力、偶入口 | [核] 实现或数据边界 | [推] 接入前提、风险 |
 |---|---|---|
@@ -213,8 +213,8 @@
 | 版本、型号、SN、产品 #135–142 | 型号、固件、SN 可按容量复制，#142 拷贝 `Quectel`。#140 `0x06AC9F7C`、#192/#193 `0x06AB3712/0x06AB3716` 仅返回 0 | 低。空桩不能判断硬件版本、读取或设置网络参数。#141 查询 CFUN 经 AT，#143 改功能级会中断网络，单独授权 |
 | CSQ #191 `0x06AB1E36` | 非空 `u32*`。经 #119 发送 `AT+CSQ`，用 #122 提取首行首字段，数值转换写入，返回 AT 成败 | 中。共享 AT 互斥及调度。保留 99 未知态，无 BER 输出保证。首字段不能直接作 dBm |
 | 信号 #188 `0x06AB2150` | 非空输出，按 `0x06601528()==0` 选择第二份，否则第一份，从 `0x06F11250 + 36 × 选择值` 拷贝 **36 B** | 低至中。缓存时效、并发一致性和制式要单独确认。保留原始九个字及采样时刻 |
-| 小区 #189 `0x06AB217E` | 清调用方 **1024 B** 与 `0x06F11374` 处 2048 B 全局区，发 `AT+QCELL?`，轮询 `0x06BDF27C`，最多 10 次等待，参数 200。就绪后再等待一次，拷选中的 1024 B | 高。同步 AT 外加睡眠，单任务串行，使用独占常驻缓冲。服务小区和邻区的计数、PCI、TAC、CI 偏移与单位 [未]，先保留原始结构 |
-| 运营商 #184 `0x06AB1F40`、事件 #190 `0x06AB352C` | 运营商取 74 B，检查偏移 0、33、66、70 的字符串。事件登记写 `[0x06BDF27C+4]` 和 `[+0xC]` | 中。回调参数 ABI、线程与注销屏障 [未]。先低频读快照，避免覆盖单例注册 |
+| 小区 #189 `0x06AB217E` | 清调用方 **1024 B** 与 `0x06F11374` 处 2048 B 全局区，发 `AT+QCELL?`，轮询 `0x06BDF27C`，最多 10 次等待，参数 200。就绪后再等待一次，拷选中的 1024 B | 高。同步 AT 外加睡眠，单任务串行，使用独占常驻缓冲。[LTE 记录](../net/cellular_abi.md)按身份去重并保留原始项。强度单位、邻区覆盖仍待实测 |
+| 运营商 #184 `0x06AB1F40`、事件 #190 `0x06AB352C` | 运营商取 74 B，检查偏移 0、33、66、70 的字符串。事件登记写 `[0x06BDF27C+4]` 和 `[+0xC]` | 中。[四参回调](qpy_onchip_abi.md)由静态事件队列接收。注销屏障 [未]，避免覆盖单例注册 |
 | 网络时间 #183 `0x06AB1F06` | 清输出 40 B，经 #119 查询 `AT*CTZR?`，成功后拷贝 `0x06F11298` 的 40 B | 中。需要网络下发和更新。时区刻度、夏令时、缓存新鲜度 [未]。校对 UTC 与 RTC，空数据、跳变及冷启动无网都需处理 |
 | 流量 #133 `0x06AB613C`、匿名 #197/#198 | #133 经 `0x06585BEC/0x06585BB0` 先写 RX 再写 TX，未检查空指针。匿名项见 §8 的 QGDCNT 读写 | 中。过期查询会清测速缓存。[只读统计](../net/net_firewall_abi.md) 采集三块驱动计数 |
 
@@ -225,15 +225,15 @@
 <a id="io"></a>
 ## 6. 外设、异步传输、时钟与看门狗
 
-### 6.1 仍可封装的外设和存储
+### 6.1 外设和存储的调用条件
 
 | 目标、偶入口 | [核] 实现边界 | [推] 接入前提、风险 |
 |---|---|---|
 | ADC #304/#307 `0x06AD9D20/0x06AD9D3A`、#305 `0x06AD9DCA` | 共享单例标志 `0x06BF4144`，重复初始化返回 −1。读入 R0 通道 0/1，R1 为 `u16*`，分别调 `0x0683EDB0(76/78)`。输出按整数 `((raw×1300)>>12)×139/39`。**读成功为 1**，通道无效或空指针为 0 | 低至中。进程内唯一所有者，普通任务低频采样。引脚、电压上限、分压与精度先按板图、标准源校准。#306 触及 PMIC 配置，不作为普通读操作 |
-| 电池 #95 `0x06AB659C` | 同一 PMIC 读通道 104，按 `(raw×6450)>>12` 缩放 | 低。可与 ADC 分开封装，对照表计确认单位及偏差 |
+| 电池 #95 `0x06AB659C` | 同一 PMIC 读通道 104，按 `(raw×6450)>>12` 缩放 | 低。已有 Pm::get_vbatt，对照表计确认单位及偏差 |
 | PWM #301–303 `0x06ADA040/0x06ADA0B0/0x06ADA1DE` | 仅接受芯片 GPIO 号 117、118、126。p5 `0x06BF4148` 映射 0、1、2。配置 R1 指针的 `+0` 为 u32，`+4/+6` 为 u16，`+8` 为 u8。任一半字为零走 GPIO 低，两者相等且非零走高。其余检查后一个半字减 1 ≤0x400，`0x06ADA154` 中有除法 | 中。拒绝零除数、非法占空比和越界周期。脚 1/4 共用组时钟，脚 6 与网络灯冲突。见 [PWM 计数模型与选脚](../hal/power_and_onchip_periph.md)。波形、极性与跨睡眠输出 [未]，停用路径也有等待 |
 | 日历 #109 `0x06AB6774`、#108 `0x06AB6786` | 非空参数时返回 0，空指针 −1。读经 `0x06AB66FE` 写 7×32 位，依次为秒、分、时、日、月、年、星期，月加 1，年加 1900 后取模 10000。设置经 `0x06AB673E → 0x06AB6682` 涉及 `PMIC_RTC_SETTING.nvm` | 读低、写中。时区 #113/#114、掉电保持 [未]。星期日为 0。设置可能涉及文件 I/O 和调度，回读确认，避免高频写入 |
-| NV 文件 #444–447 `0x06A62078/0x06A622E2/0x06A6208A/0x06A628CE` | 存在性返回布尔值。写使用路径、数据、长度，16 B 头的第三字为 `0x0666A44C` 所算校验，第四字高字节 0x55、低 24 位长度。读取验证并按上限复制，存在整文件加头的 OSLO 堆申请 | 中至高。文件锁、分配及写回均在普通任务。限制文件大小和命名空间，读的附加参数及错误恢复 ABI [未]。校验不保证掉电原子性或来源可信 |
+| NV 文件 #444–447 `0x06A62078/0x06A622E2/0x06A6208A/0x06A628CE` | 存在性返回布尔值。写使用路径、数据、长度，16 B 头的第三字为 `0x0666A44C` 所算校验，第四字高字节 0x55、低 24 位长度。读取验证并按上限复制，存在整文件加头的 OSLO 堆申请 | 中至高。文件锁、分配及写回均在普通任务。限制文件大小和命名空间，读取和备份行为见[片内接口](qpy_onchip_abi.md)。校验不保证掉电原子性或来源可信 |
 | FAT #63–81、存储槽 #473 `0x06A573DC` | FAT 含独立的打开、同步、目录、空间、格式化与设备切换导出。#473 检查槽号 1…16、非零长度及输出指针 | 中至高。文件句柄按 API 家族配对，不与现有 #55–62 混用。槽所有权、保密性和写寿命 [未]。业务配置优先在自有文件上做版本号、校验、临时文件与替换，掉电验证后再依赖 |
 
 ### 6.2 三条传输路径能否直接异步化
@@ -310,7 +310,7 @@
 
 | 导出与私有目标 | [核] 指令证据 | [推] 判断 |
 |---|---|---|
-| #101 `0x06A3A91C`、#102 `0x06A3A26E`、#103 `0x06A38B94` | 参数整块拷贝 0x13C B 到 `0x06CE5924`，用 `+0x12A` 字节作除数。初始化可建栈 0x2000、优先级 0x61 的任务。#103 将 R0 存到 `0x06B3C2D0+0x40` | 高。依赖完整参数、单例和任务生命周期。#103 看起来登记进度通知，不能按无参进度 getter 调用 |
+| #101 `0x06A3A91C`、#102 `0x06A3A26E`、#103 `0x06A38B94` | 参数整块拷贝 0x13C B 到 `0x06CE5924`，用 `+0x12A` 字节作除数。初始化可建栈 0x2000、优先级 0x61 的任务。#103 将 R0 存到 `0x06B3C2D0+0x40` | 高。依赖完整参数、单例和任务生命周期。[#103 登记进度回调](fota_abi.md#local-fota)，报告字符串在底座栈上，不能按无参进度 getter 调用 |
 | #104 `0x06A3A1DE` | 分配并读取 `QUEC_fota_pkg.bin` 头部 0x808 B，比较 `+8` 标志 `0x464F5441`。`0x06A3A1A6` 最多查 32 项，`0x06A3A13C → 0x06A3A124` 分段读取旧 Flash 镜像并按字异或比较，诊断串 `0x06AF37A0` | 中至高。使用 OSLO 堆、文件、NOR 与调度。属于厂商包与旧镜像匹配检查，不能作为任意 `app.bin` 的签名验证器 |
 | #107 `0x06A904B2`、#105 `0x06A90BDA` | #107 释放旧缓冲并复制新公钥到全局状态。#105 可进入 `0x06A908CC` 的验签相关流程，处理 `ASROTA-F` 更新标志。`0x06A91128/14A/176` 可见擦除、写、读回，参数区 `[0xF50000,0xF53000)`。见 [FOTA 核查](fota_abi.md) | 高。存在真实持久化副作用、锁与堆分配。不能用作只读能力探测。厂商授权包、密钥管理、目标 SKU 及失败恢复需完整核对 |
 
@@ -351,8 +351,8 @@
 | 258 | `0x7A162F94` | `0x0664EF0D` | `0x0664EF0C` | PDP/DNS | [核] R1 减 1 后进 #271，按接口取 `+0xBC` 或传空，再转 `0x0664ED34`。[推] 分 PDP 域名解析，优先 #259 |
 | 268 | `0x1F4152AC` | `0x06AD9C4D` | `0x06AD9C4C` | 端口候选 | [核] 跳 `0x06A5F398`，有 `quec_soc_generate_port` 日志。非负余数模 10000 排零，≤5000 加 5000，可能得到 10000。未执行 bind |
 | 306 | `0x32EAC1C2` | `0x06AD9D51` | `0x06AD9D50` | PMIC | [核] 经 `0x0683EC2C/0x0683EC74` 访问 bank 2 寄存器 1、6。[推] ADC 相关辅助设置。高风险，具体电源影响 [未] |
-| 318 | `0x084514A6` | `0x06ADABB3` | `0x06ADABB2` | 音频 | [核] 索引 0…16 查 `0x06AFBF30`，调 `0x0677AE0E` 和启停路径。[推] 音调控制 |
-| 319 | `0xA67CE8B2` | `0x06ADAC09` | `0x06ADAC08` | 音频 | [核] R2 选分支，启用时传前两参到 `0x06783D18`。[推] 音调控制 |
+| 318 | `0x084514A6` | `0x06ADABB3` | `0x06ADABB2` | 音频 | [核] 索引 0…16 查 `0x06AFBF30`，调 `0x0677AE0E` 和[双频启停路径](audio_pcm_abi.md#tone)，共享回调及无期限等待 |
+| 319 | `0xA67CE8B2` | `0x06ADAC09` | `0x06ADAC08` | 音频 | [核] R2 选分支，启用时传前两参到 `0x06783D18`，范围 5…4000，入口忽略下层错误 |
 | 320 | `0xC773B1B4` | `0x06ADAC3B` | `0x06ADAC3A` | 状态写入 | [核] 跳 `0x06779256` 存入 `0x06B28208`。[推] 音频全局状态，语义 [未] |
 | 322 | `0x89A34594` | `0x06ADACCF` | `0x06ADACCE` | 音频 | [核] 向 `0x06782E90` 传值并存于 `0x06BF41B0`，#318 有间接调用。[推] 音频回调 |
 | 331 | `0xA1B9D792` | `0x067631F5` | `0x067631F4` | 状态读取 | [核] 仅取 `byte[0x06B212F8+7]`。[推] 诊断状态，具体含义 [未] |
@@ -368,608 +368,23 @@
 <a id="index"></a>
 ## 9. 439 项具名导出逐项索引
 
-[核] 名称、奇指针和偶入口与 CSV 对应。H 为 HAL 已调用，S 为仅 sys 声明，E 为其余具名项。筛选 S 与 E 即得到 353 项具名待接入清单。表中跳号对应 §8 的 U 项。用途列为 [推] 粗分类，正文提供已核对的实现和例外。函数存在不等于本机焊接了对应器件或已开通业务。
-
-### 9.1 任务、同步与中断（37 项，待接入 18 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 0 | H | `ql_rtos_task_create` | `0x06A53E61` | `0x06A53E60` | 建任务 |
-| 1 | H | `ql_rtos_task_delete` | `0x06A53E85` | `0x06A53E84` | 删除任务 |
-| 2 | E | `ql_rtos_task_yield` | `0x06A53E89` | `0x06A53E88` | 让出调度 |
-| 3 | H | `ql_rtos_task_get_current_ref` | `0x06A53E8D` | `0x06A53E8C` | 当前任务引用 |
-| 4 | E | `ql_rtos_task_change_priority` | `0x06A53E91` | `0x06A53E90` | 改优先级 |
-| 5 | E | `ql_rtos_task_get_priority` | `0x06A53E95` | `0x06A53E94` | 读优先级 |
-| 6 | H | `ql_rtos_task_sleep_ms` | `0x06A53EA7` | `0x06A53EA6` | 毫秒睡眠 |
-| 7 | E | `ql_rtos_task_sleep_s` | `0x06A53EB1` | `0x06A53EB0` | 秒睡眠 |
-| 8 | H | `ql_rtos_semaphore_create` | `0x06A53EB5` | `0x06A53EB4` | 建信号量 |
-| 9 | H | `ql_rtos_semaphore_wait` | `0x06A53EB9` | `0x06A53EB8` | 等待信号量 |
-| 10 | H | `ql_rtos_semaphore_release` | `0x06A53EBD` | `0x06A53EBC` | 释放信号量 |
-| 11 | E | `ql_rtos_semaphore_get_cnt` | `0x06A53EC1` | `0x06A53EC0` | 取信号量计数 |
-| 12 | H | `ql_rtos_semaphore_delete` | `0x06A53EC5` | `0x06A53EC4` | 删除信号量 |
-| 13 | H | `ql_rtos_mutex_create` | `0x06A53EC9` | `0x06A53EC8` | 建互斥量 |
-| 14 | H | `ql_rtos_mutex_lock` | `0x06A53ECD` | `0x06A53ECC` | 加锁 |
-| 15 | H | `ql_rtos_mutex_try_lock` | `0x06A53ED1` | `0x06A53ED0` | 尝试加锁 |
-| 16 | H | `ql_rtos_mutex_unlock` | `0x06A53ED5` | `0x06A53ED4` | 解锁 |
-| 17 | H | `ql_rtos_mutex_delete` | `0x06A53ED9` | `0x06A53ED8` | 删除互斥量 |
-| 18 | H | `ql_rtos_queue_create` | `0x06A53EDD` | `0x06A53EDC` | 建队列 |
-| 19 | H | `ql_rtos_queue_wait` | `0x06A53EE1` | `0x06A53EE0` | 取消息 |
-| 20 | H | `ql_rtos_queue_release` | `0x06A53EE5` | `0x06A53EE4` | 投递消息 |
-| 21 | H | `ql_rtos_queue_get_cnt` | `0x06A53EE9` | `0x06A53EE8` | 队列计数 |
-| 22 | H | `ql_rtos_queue_delete` | `0x06A53EED` | `0x06A53EEC` | 删除队列 |
-| 23 | E | `ql_rtos_get_free_heap_size` | `0x06A53F11` | `0x06A53F10` | 查询底座可用堆，覆盖范围待核 |
-| 24 | H | `ql_rtos_get_systicks` | `0x06A53F15` | `0x06A53F14` | 系统节拍 |
-| 25 | S | `ql_rtos_flag_create` | `0x06A53F1B` | `0x06A53F1A` | 建事件标志 |
-| 26 | S | `ql_rtos_flag_wait` | `0x06A53F1F` | `0x06A53F1E` | 等待事件标志 |
-| 27 | S | `ql_rtos_flag_release` | `0x06A53F2F` | `0x06A53F2E` | 发布事件标志 |
-| 28 | S | `ql_rtos_flag_delete` | `0x06A53F43` | `0x06A53F42` | 删事件标志 |
-| 29 | E | `ql_rtos_task_suspend` | `0x06A53F33` | `0x06A53F32` | 挂起任务 |
-| 30 | E | `ql_rtos_task_resume` | `0x06A53F37` | `0x06A53F36` | 恢复任务 |
-| 31 | E | `ql_rtos_task_set_name` | `0x06A53E99` | `0x06A53E98` | 设置任务名 |
-| 33 | E | `ql_rtos_task_get_stack_ptr` | `0x06A53E55` | `0x06A53E54` | 查询任务栈指针 |
-| 34 | E | `ql_rtos_disable_interrupts` | `0x06A53F3B` | `0x06A53F3A` | 屏蔽中断 |
-| 35 | E | `ql_rtos_restore_interrupts` | `0x06A53F3F` | `0x06A53F3E` | 恢复中断 |
-| 36 | E | `ql_rtos_task_set_context` | `0x06A53E59` | `0x06A53E58` | 设置任务上下文 |
-| 37 | E | `ql_rtos_task_get_context` | `0x06A53E5D` | `0x06A53E5C` | 取任务上下文 |
-
-### 9.2 OSLO 分配器（4 项，待接入 4 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 38 | E | `malloc` | `0x068092C3` | `0x068092C2` | 申请底座堆 |
-| 39 | E | `free` | `0x068092F3` | `0x068092F2` | 释放底座对象 |
-| 40 | E | `calloc` | `0x068092F7` | `0x068092F6` | 清零分配 |
-| 41 | E | `realloc` | `0x06809301` | `0x06809300` | 重新分配 |
-
-### 9.3 UART（12 项，待接入 5 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 42 | H | `ql_uart_open` | `0x06A54BE5` | `0x06A54BE4` | 打开端口 |
-| 43 | H | `ql_uart_close` | `0x06A54D85` | `0x06A54D84` | 关闭端口 |
-| 44 | H | `ql_uart_set_dcbconfig` | `0x06A54E73` | `0x06A54E72` | 设置 DCB |
-| 45 | S | `ql_uart_get_dcbconfig` | `0x06A54F1D` | `0x06A54F1C` | 读 DCB |
-| 46 | H | `ql_uart_write` | `0x06A55293` | `0x06A55292` | 提交发送，见 §6.2 |
-| 47 | H | `ql_uart_read` | `0x06A5552B` | `0x06A5552A` | 取接收数据 |
-| 48 | H | `ql_uart_register_cb` | `0x06A54E0F` | `0x06A54E0E` | 登记串口事件 |
-| 49 | E | `ql_uart_flush_fifo` | `0x06A54F95` | `0x06A54F94` | 清 FIFO |
-| 50 | E | `ql_uart_register_cb_ex` | `0x06A54E31` | `0x06A54E30` | 扩展事件登记 |
-| 52 | H | `ql_uart_get_rx_data_len` | `0x06A55639` | `0x06A55638` | 接收待取长度 |
-| 53 | E | `ql_uart_register_tx_cb` | `0x06A54E55` | `0x06A54E54` | 发送阶段通知，见 §6.2 |
-| 54 | E | `ql_uart_disable_rx` | `0x06A55769` | `0x06A55768` | 禁用接收 |
-
-### 9.4 现有文件接口与独立 FAT 接口（27 项，待接入 19 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 55 | H | `ql_fopen` | `0x06AD9BE1` | `0x06AD9BE0` | 打开文件 |
-| 56 | H | `ql_fclose` | `0x06AD9BE5` | `0x06AD9BE4` | 关闭文件 |
-| 57 | H | `ql_fread` | `0x06AD9BE9` | `0x06AD9BE8` | 读文件 |
-| 58 | H | `ql_fwrite` | `0x06AD9BED` | `0x06AD9BEC` | 写文件 |
-| 59 | H | `ql_fseek` | `0x06AD9BF1` | `0x06AD9BF0` | 移动文件位置 |
-| 60 | H | `ql_remove` | `0x06AD9BF5` | `0x06AD9BF4` | 删除文件 |
-| 61 | H | `ql_rename` | `0x06AD9BF9` | `0x06AD9BF8` | 重命名 |
-| 62 | H | `ql_stat` | `0x06AD9BFD` | `0x06AD9BFC` | 取文件状态 |
-| 63 | E | `ql_fat_fclose` | `0x06AD9C05` | `0x06AD9C04` | FAT 关闭 |
-| 64 | E | `ql_fat_fread` | `0x06AD9C09` | `0x06AD9C08` | FAT 读 |
-| 65 | E | `ql_fat_fwrite` | `0x06AD9C0D` | `0x06AD9C0C` | FAT 写 |
-| 66 | E | `ql_fat_fseek` | `0x06AD9C11` | `0x06AD9C10` | FAT 定位 |
-| 67 | E | `ql_fat_remove` | `0x06AD9C15` | `0x06AD9C14` | FAT 删除 |
-| 68 | E | `ql_fat_rename` | `0x06AD9C19` | `0x06AD9C18` | FAT 改名 |
-| 69 | E | `ql_fat_makedir` | `0x06AD9C1D` | `0x06AD9C1C` | 创建目录 |
-| 70 | E | `ql_fat_removedir` | `0x06AD9C21` | `0x06AD9C20` | 删除目录 |
-| 71 | E | `ql_fat_fsync` | `0x06AD9C25` | `0x06AD9C24` | 同步文件 |
-| 72 | E | `ql_fat_is_file_exist` | `0x06AD9C29` | `0x06AD9C28` | 文件存在性 |
-| 73 | E | `ql_fat_getstat` | `0x06AD9C2D` | `0x06AD9C2C` | 文件状态 |
-| 74 | E | `ql_fat_getfree` | `0x06AD9C31` | `0x06AD9C30` | 剩余容量 |
-| 75 | E | `ql_fat_gettotal` | `0x06AD9C35` | `0x06AD9C34` | 总容量 |
-| 76 | E | `ql_fat_diropen` | `0x06AD9C3D` | `0x06AD9C3C` | 打开目录 |
-| 77 | E | `ql_fat_dirclose` | `0x06AD9C45` | `0x06AD9C44` | 关闭目录 |
-| 78 | E | `ql_fat_format` | `0x06AD9C41` | `0x06AD9C40` | 格式化，有破坏性 |
-| 79 | E | `ql_fat_dirread` | `0x06AD9C39` | `0x06AD9C38` | 枚举目录 |
-| 80 | E | `ql_fat_fopen` | `0x06AD9C01` | `0x06AD9C00` | FAT 打开 |
-| 81 | E | `ql_fat_device_type_switch` | `0x06AD9C49` | `0x06AD9C48` | 切换存储设备 |
-
-### 9.5 定时器、低功耗与电源（18 项，待接入 13 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 82 | E | `ql_rtos_timer_create` | `0x06A53EF1` | `0x06A53EF0` | 建定时器 |
-| 83 | E | `ql_rtos_timer_start` | `0x06A53EF5` | `0x06A53EF4` | 启动定时器，见 §6.3 |
-| 84 | E | `ql_rtos_timer_stop` | `0x06A53F09` | `0x06A53F08` | 停止定时器 |
-| 85 | E | `ql_rtos_timer_delete` | `0x06A53F0D` | `0x06A53F0C` | 删定时器 |
-| 86 | H | `ql_sleep_flags_create` | `0x06AB634D` | `0x06AB634C` | 建睡眠标志 |
-| 87 | H | `ql_sleep_flags_set` | `0x06AB63A3` | `0x06AB63A2` | 设睡眠标志 |
-| 88 | H | `ql_sleep_flags_group_delete` | `0x06AB63E3` | `0x06AB63E2` | 删睡眠标志组 |
-| 90 | E | `ql_autosleep_enable` | `0x06AB625F` | `0x06AB625E` | 自动休眠开关 |
-| 91 | E | `ql_power_down` | `0x06AB6451` | `0x06AB6450` | 关机 |
-| 92 | H | `ql_power_reset` | `0x06AB64A3` | `0x06AB64A2` | 复位 |
-| 93 | E | `ql_get_powerup_reason` | `0x06AB64ED` | `0x06AB64EC` | 上电原因 |
-| 94 | E | `ql_get_powerdown_reason` | `0x06AB655F` | `0x06AB655E` | 下电原因 |
-| 95 | E | `ql_get_battery_vol` | `0x06AB659D` | `0x06AB659C` | 电池电压 |
-| 96 | H | `ql_autosleep_enable_safty` | `0x06AB6441` | `0x06AB6440` | 带保护的自动休眠入口 |
-| 97 | E | `ql_set_AXI_in_idle` | `0x06AB65C5` | `0x06AB65C4` | 空闲 AXI 策略 |
-| 98 | E | `ql_get_pwrkey_status` | `0x06AB623F` | `0x06AB623E` | 电源键状态 |
-| 99 | E | `ql_pwrkey_register_irq` | `0x06AB6231` | `0x06AB6230` | 登记电源键中断 |
-| 100 | E | `ql_pwrkey_unregister_irq` | `0x06AB6237` | `0x06AB6236` | 注销电源键中断 |
-
-### 9.6 厂商升级与 SSL 选项（7 项，待接入 7 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 101 | E | `ql_set_download_para` | `0x06AD9C5D` | `0x06AD9C5C` | 复制升级下载参数 |
-| 102 | E | `ql_fota_init` | `0x06AD9C61` | `0x06AD9C60` | 建 FOTA 任务 |
-| 103 | E | `ql_get_report_process` | `0x06AD9C65` | `0x06AD9C64` | 保存进度通知参数 |
-| 104 | E | `ql_fota_image_verify` | `0x06AD9C69` | `0x06AD9C68` | 包头与旧镜像校验 |
-| 105 | E | `ql_updater_fota_param` | `0x06AD9C6D` | `0x06AD9C6C` | 更新标志，有擦写 |
-| 106 | E | `ql_ssl_ctx_set_opt` | `0x06AD9C75` | `0x06AD9C74` | 厂商证书配置，见 §4 |
-| 107 | E | `ql_fota_set_public_key` | `0x06AD9C71` | `0x06AD9C70` | 复制升级公钥 |
-
-### 9.7 日历、时间与软件看门狗（9 项，待接入 9 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 108 | E | `ql_rtc_set_time` | `0x06AB6787` | `0x06AB6786` | 设置日历，涉及 NVM |
-| 109 | E | `ql_rtc_get_time` | `0x06AB6775` | `0x06AB6774` | 读取日历 |
-| 111 | E | `ql_rtc_get_ticks` | `0x06AB6799` | `0x06AB6798` | 原始时基 |
-| 112 | E | `ql_rtc_get_ticks_uint64` | `0x06AB679D` | `0x06AB679C` | 软件扩展 64 位时基 |
-| 113 | E | `ql_tzset` | `0x06AD9FC5` | `0x06AD9FC4` | 设时区 |
-| 114 | E | `ql_tzget` | `0x06AD9FC9` | `0x06AD9FC8` | 查时区 |
-| 115 | E | `ql_machine_wdt_init` | `0x06ADA2F7` | `0x06ADA2F6` | 初始化任务看门狗 |
-| 116 | E | `ql_machine_wdt_feed` | `0x06ADA365` | `0x06ADA364` | 互斥下重装倒计时 |
-| 117 | E | `ql_machine_wdt_stop` | `0x06ADA391` | `0x06ADA390` | 请求停止看门狗任务 |
-
-### 9.8 LwM2M、AT 与数据呼叫（13 项，待接入 8 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 118 | E | `ql_register_lwm2m_callcb` | `0x06AD93F3` | `0x06AD93F2` | 登记 LwM2M 通知 |
-| 119 | E | `ql_atcmd_send_sync` | `0x06AB14A7` | `0x06AB14A6` | 内部同步 AT，见 §2.2 |
-| 122 | E | `ql_atcmd_get_para_value_str` | `0x06AB1261` | `0x06AB1260` | 按行列提取 AT 参数 |
-| 123 | H | `ql_start_data_call` | `0x06AB59A5` | `0x06AB59A4` | 发起数据呼叫 |
-| 124 | H | `ql_stop_data_call` | `0x06AB5E5F` | `0x06AB5E5E` | 停止数据呼叫 |
-| 125 | H | `ql_set_auto_connect` | `0x06AB5FBD` | `0x06AB5FBC` | 配置自动连接 |
-| 126 | H | `ql_get_data_call_info` | `0x06AB587F` | `0x06AB587E` | 读数据呼叫信息 |
-| 127 | E | `ql_wan_start` | `0x06AB5875` | `0x06AB5874` | 登记 PDP 状态回调，不触发拨号 |
-| 129 | E | `ql_set_data_call_asyn_mode` | `0x06AB6009` | `0x06AB6008` | 数据呼叫异步模式 |
-| 130 | E | `ql_set_lwip_dns` | `0x06AB6013` | `0x06AB6012` | 设置 DNS |
-| 131 | H | `ql_get_lwip_dns` | `0x06AB603D` | `0x06AB603C` | 读取 DNS |
-| 132 | E | `ql_datacall_get_apn` | `0x06AB608D` | `0x06AB608C` | 读拨号 APN |
-| 133 | E | `ql_get_netif_data_speed` | `0x06AB613D` | `0x06AB613C` | 接口速度采样 |
-
-### 9.9 设备身份与调制解调器（9 项，待接入 9 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 134 | E | `ql_dev_get_imei` | `0x06AC9EA5` | `0x06AC9EA4` | IMEI |
-| 135 | E | `ql_dev_get_firmware_version` | `0x06AC9EEB` | `0x06AC9EEA` | 固件版本 |
-| 136 | E | `ql_dev_get_model` | `0x06AC9F0D` | `0x06AC9F0C` | 型号 |
-| 137 | E | `ql_dev_get_sn` | `0x06AC9F35` | `0x06AC9F34` | 序列号 |
-| 140 | E | `ql_dev_get_hw_version` | `0x06AC9F7D` | `0x06AC9F7C` | 硬件版本空桩 |
-| 141 | E | `ql_dev_get_modem_fun` | `0x06AC9F81` | `0x06AC9F80` | 查 CFUN |
-| 142 | E | `ql_dev_get_product_id` | `0x06AC9FC1` | `0x06AC9FC0` | 固定厂商字符串 |
-| 143 | E | `ql_dev_set_modem_fun` | `0x06AC9FE1` | `0x06AC9FE0` | 设置调制解调器功能 |
-| 147 | E | `ql_dev_get_usb_product` | `0x06ACA029` | `0x06ACA028` | USB 产品信息 |
-
-### 9.10 SIM 与 eSIM（19 项，待接入 18 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 148 | E | `ql_sim_get_imsi` | `0x06A562C7` | `0x06A562C6` | IMSI |
-| 149 | E | `ql_sim_get_iccid` | `0x06A56313` | `0x06A56312` | ICCID |
-| 150 | E | `ql_sim_get_phonenumber` | `0x06A5638B` | `0x06A5638A` | 本机号码 |
-| 151 | E | `ql_sim_verify_pin` | `0x06A563F9` | `0x06A563F8` | 验证 PIN |
-| 152 | E | `ql_sim_change_pin` | `0x06A56435` | `0x06A56434` | 更改 PIN |
-| 153 | E | `ql_sim_unblock_pin` | `0x06A56477` | `0x06A56476` | 解锁 PIN |
-| 154 | E | `ql_sim_enable_pin` | `0x06A565B1` | `0x06A565B0` | 启用 PIN |
-| 155 | E | `ql_sim_disable_pin` | `0x06A565F9` | `0x06A565F8` | 关闭 PIN |
-| 156 | H | `ql_sim_get_card_status` | `0x06A56209` | `0x06A56208` | 卡状态 |
-| 157 | E | `ql_sim_read_phonebook_record` | `0x06A56637` | `0x06A56636` | 读电话簿 |
-| 158 | E | `ql_sim_write_phonebook_record` | `0x06A5690B` | `0x06A5690A` | 写电话簿 |
-| 159 | E | `ql_sim_set_simdet` | `0x06A56101` | `0x06A56100` | 设置插拔检测 |
-| 160 | E | `ql_sim_get_simdet` | `0x06A56151` | `0x06A56150` | 读插拔检测 |
-| 161 | E | `ql_sim_add_event_handler` | `0x06A56BB9` | `0x06A56BB8` | 登记 SIM 事件 |
-| 162 | E | `ql_sim_get_pbstatus` | `0x06A560DD` | `0x06A560DC` | 电话簿状态 |
-| 163 | E | `ql_esim_lpa_get_eid` | `0x06ADA429` | `0x06ADA428` | 读取 EID |
-| 164 | E | `ql_esim_lpa_get_profiles_info` | `0x06ADA4CD` | `0x06ADA4CC` | 读取配置列表 |
-| 165 | E | `ql_esim_lpa_profile_handle` | `0x06ADA52F` | `0x06ADA52E` | 操作 eSIM 配置 |
-| 166 | E | `ql_esim_qlpa_profile_ota` | `0x06ADA60F` | `0x06ADA60E` | eSIM 配置 OTA |
-
-### 9.11 语音业务（9 项，待接入 9 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 171 | E | `ql_voice_auto_answer` | `0x06ACA0A7` | `0x06ACA0A6` | 自动接听 |
-| 172 | E | `ql_voice_call_start` | `0x06ACA0ED` | `0x06ACA0EC` | 发起呼叫 |
-| 173 | E | `ql_voice_call_answer` | `0x06ACA125` | `0x06ACA124` | 应答 |
-| 174 | E | `ql_voice_call_end` | `0x06ACA155` | `0x06ACA154` | 挂断 |
-| 176 | E | `ql_voice_call_wait` | `0x06ACA1E1` | `0x06ACA1E0` | 呼叫等待 |
-| 177 | E | `ql_voice_call_fw_set` | `0x06ACA243` | `0x06ACA242` | 呼叫转移 |
-| 178 | E | `ql_voice_call_add_event_handler` | `0x06ACAEED` | `0x06ACAEEC` | 登记通话事件 |
-| 179 | E | `ql_voice_get_autocancle_flag` | `0x06ACAEFF` | `0x06ACAEFE` | 读自动取消标志 |
-| 180 | E | `ql_voice_set_autocancle_flag` | `0x06ACAEF7` | `0x06ACAEF6` | 写自动取消标志 |
-
-### 9.12 蜂窝网络与小区信息（16 项，待接入 13 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 181 | E | `ql_nw_set_config` | `0x06AB1EC7` | `0x06AB1EC6` | 设置网络配置 |
-| 182 | E | `ql_nw_get_config` | `0x06AB1DC1` | `0x06AB1DC0` | 读网络配置 |
-| 183 | E | `ql_nw_get_nitz_time_info` | `0x06AB1F07` | `0x06AB1F06` | NITZ，40 B |
-| 184 | E | `ql_nw_get_operator_name` | `0x06AB1F41` | `0x06AB1F40` | 运营商，74 B |
-| 185 | H | `ql_nw_get_reg_status` | `0x06AB1FAB` | `0x06AB1FAA` | 注册状态 |
-| 186 | E | `ql_nw_set_selection` | `0x06AB20AD` | `0x06AB20AC` | 设置选网 |
-| 187 | E | `ql_nw_get_selection` | `0x06AB2103` | `0x06AB2102` | 读选网 |
-| 188 | E | `ql_nw_get_signal_strength` | `0x06AB2151` | `0x06AB2150` | 信号快照，36 B |
-| 189 | E | `ql_nw_get_cell_info` | `0x06AB217F` | `0x06AB217E` | 小区快照，1024 B |
-| 190 | E | `ql_nw_add_event_handler` | `0x06AB352D` | `0x06AB352C` | 登记网络事件 |
-| 191 | E | `ql_nw_get_csq` | `0x06AB1E37` | `0x06AB1E36` | CSQ 首字段 |
-| 192 | E | `ql_nw_get_info` | `0x06AB3713` | `0x06AB3712` | 读取空桩 |
-| 193 | E | `ql_nw_set_info` | `0x06AB3717` | `0x06AB3716` | 设置空桩 |
-| 199 | H | `ql_nw_wait_register` | `0x06AB3537` | `0x06AB3536` | 等待驻网 |
-| 200 | S | `ql_nw_set_apn` | `0x06AB3899` | `0x06AB3898` | 设置 APN |
-| 201 | H | `ql_nw_get_apn` | `0x06AB3961` | `0x06AB3960` | 读取 APN |
-
-### 9.13 CSD 电路交换数据（12 项，待接入 12 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 202 | E | `ql_csd_init` | `0x06ABA6A5` | `0x06ABA6A4` | 初始化 |
-| 203 | E | `ql_csd_modem_config` | `0x06ABA6BF` | `0x06ABA6BE` | 配置调制解调器 |
-| 204 | E | `ql_csd_modem_ims_config` | `0x06ABA73D` | `0x06ABA73C` | 配置 IMS |
-| 205 | E | `ql_csd_modem_is_ok` | `0x06ABA7C3` | `0x06ABA7C2` | 查询就绪 |
-| 206 | E | `ql_csd_dialer_connect` | `0x06ABA9A1` | `0x06ABA9A0` | 发起连接 |
-| 207 | E | `ql_csd_dialer_reject` | `0x06ABAA67` | `0x06ABAA66` | 拒接 |
-| 208 | E | `ql_csd_dialer_answer` | `0x06ABAD7D` | `0x06ABAD7C` | 接听 |
-| 209 | E | `ql_csd_set_recv_cb` | `0x06ABADFB` | `0x06ABADFA` | 登记接收回调 |
-| 210 | E | `ql_csd_send_data` | `0x06ABAE0D` | `0x06ABAE0C` | 发送数据 |
-| 211 | E | `ql_csd_get_dialer_status` | `0x06ABA0B7` | `0x06ABA0B6` | 拨号状态 |
-| 212 | E | `ql_csd_ring_cli_config` | `0x06ABA7F5` | `0x06ABA7F4` | 来电显示配置 |
-| 214 | E | `ql_csd_get_ring_clcc_info` | `0x06ABA899` | `0x06ABA898` | 来电 CLCC 信息 |
-
-### 9.14 短信与 PDU（21 项，待接入 21 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 215 | E | `ql_set_sms_msg_mode` | `0x06AB7AE9` | `0x06AB7AE8` | 设置消息模式 |
-| 216 | E | `ql_set_sms_code_mode` | `0x06AB7BB3` | `0x06AB7BB2` | 设置编码 |
-| 217 | E | `ql_sms_send_text_msg` | `0x06AB7C8D` | `0x06AB7C8C` | 发送文本短信 |
-| 218 | E | `ql_sms_send_pdu_msg` | `0x06AB82C3` | `0x06AB82C2` | 将文本编码成 GSM-7 或 UCS2 PDU 后发送 |
-| 219 | E | `ql_sms_delete_msg` | `0x06AB86AB` | `0x06AB86AA` | 删除短信 |
-| 220 | E | `ql_get_sms_center_address` | `0x06AB8215` | `0x06AB8214` | 查短信中心 |
-| 221 | E | `ql_set_sms_center_address` | `0x06AB8751` | `0x06AB8750` | 设短信中心 |
-| 222 | E | `ql_set_sms_save_location` | `0x06AB88B9` | `0x06AB88B8` | 设存储位置 |
-| 223 | E | `ql_set_sms_recive_dealmode` | `0x06AB8E03` | `0x06AB8E02` | 设置接收处理 |
-| 224 | E | `ql_search_sms_text_message` | `0x06AB8F0F` | `0x06AB8F0E` | 查文本短信 |
-| 225 | E | `ql_search_sms_pdu_message` | `0x06AB8E5D` | `0x06AB8E5C` | 查 PDU 短信 |
-| 226 | E | `ql_sms_add_event_handler` | `0x06AB99EF` | `0x06AB99EE` | 订阅短信事件 |
-| 227 | E | `ql_get_sms_index` | `0x06AB8F8F` | `0x06AB8F8E` | 获取索引 |
-| 228 | E | `ql_sms_send_pdu` | `0x06AB901B` | `0x06AB901A` | 发送 PDU |
-| 229 | E | `ql_set_sms_center_address_ex` | `0x06AB8871` | `0x06AB8870` | 扩展短信中心配置 |
-| 230 | E | `ql_pdu_decode` | `0x06AB6AE9` | `0x06AB6AE8` | PDU 解码 |
-| 231 | E | `ql_sms_delete_msg_ex` | `0x06AB86F1` | `0x06AB86F0` | 扩展删除 |
-| 232 | E | `ql_get_sms_msg_mode` | `0x06AB7B33` | `0x06AB7B32` | 读消息模式 |
-| 233 | E | `ql_get_sms_code_mode` | `0x06AB7C05` | `0x06AB7C04` | 读编码 |
-| 234 | E | `ql_get_sms_save_location_and_nums` | `0x06AB8907` | `0x06AB8906` | 存储位置与数量 |
-| 235 | E | `ql_sms_get_msg_status` | `0x06AB9083` | `0x06AB9082` | 读 SMS 本地初始化状态，0 就绪 |
-
-### 9.15 lwIP socket 与解析（22 项，待接入 9 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 237 | E | `lwip_accept` | `0x065FB663` | `0x065FB662` | 接收连接 |
-| 238 | H | `lwip_bind` | `0x065FBBBB` | `0x065FBBBA` | 绑定地址 |
-| 239 | E | `lwip_shutdown` | `0x065FE623` | `0x065FE622` | 关闭一个或两个方向 |
-| 240 | H | `lwip_close` | `0x065FBEEB` | `0x065FBEEA` | 关闭 fd |
-| 241 | H | `lwip_connect` | `0x065FC0C3` | `0x065FC0C2` | 连接对端 |
-| 242 | E | `lwip_getsockname` | `0x065FE985` | `0x065FE984` | 查本地地址 |
-| 243 | E | `lwip_getpeername` | `0x065FE981` | `0x065FE980` | 查对端地址 |
-| 244 | S | `lwip_setsockopt` | `0x06600345` | `0x06600344` | 设置 socket 选项 |
-| 245 | H | `lwip_getsockopt` | `0x065FF2E7` | `0x065FF2E6` | 读 socket 选项 |
-| 246 | E | `lwip_listen` | `0x065FC4C7` | `0x065FC4C6` | 监听 |
-| 247 | H | `lwip_recv` | `0x065FCF67` | `0x065FCF66` | 接收流 |
-| 248 | H | `lwip_recvfrom` | `0x065FC6B5` | `0x065FC6B4` | 接收并取源地址 |
-| 249 | H | `lwip_send` | `0x065FD6AF` | `0x065FD6AE` | 发送流 |
-| 250 | H | `lwip_sendto` | `0x065FD359` | `0x065FD358` | 发送到指定地址 |
-| 251 | H | `lwip_socket` | `0x065FD885` | `0x065FD884` | 创建 socket |
-| 252 | H | `lwip_select` | `0x065FDF5D` | `0x065FDF5C` | 多路就绪等待 |
-| 254 | S | `lwip_ioctl` | `0x065FF7E3` | `0x065FF7E2` | fd 控制与可读量 |
-| 255 | E | `lwip_read` | `0x065FCF59` | `0x065FCF58` | 读，转 recvfrom |
-| 256 | E | `lwip_write` | `0x065FDB7F` | `0x065FDB7E` | 按描述符类别写 |
-| 257 | H | `lwip_fcntl` | `0x06600893` | `0x06600892` | 控制 fd 标志 |
-| 259 | H | `lwip_getaddrinfo_with_pcid` | `0x0664F911` | `0x0664F910` | 按 PDP 解析地址 |
-| 260 | H | `lwip_freeaddrinfo` | `0x0664EF2F` | `0x0664EF2E` | 释放解析链 |
-
-### 9.16 IP 地址、网卡与 TCP 状态（13 项，待接入 9 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 261 | E | `ipaddr_addr` | `0x066485C1` | `0x066485C0` | IPv4 文本转数值 |
-| 262 | E | `ipaddr_aton` | `0x066484AD` | `0x066484AC` | 解析 IPv4 |
-| 263 | E | `ipaddr_ntoa` | `0x06648653` | `0x06648652` | IPv4 转共享文本 |
-| 264 | E | `ip6addr_aton` | `0x0664B3F1` | `0x0664B3F0` | 解析 IPv6 |
-| 265 | E | `ip6addr_ntoa` | `0x0664B5E1` | `0x0664B5E0` | IPv6 转文本 |
-| 266 | E | `inet_pton` | `0x06649803` | `0x06649802` | 文本转网络地址 |
-| 267 | E | `inet_ntop` | `0x06649659` | `0x06649658` | 网络地址转文本 |
-| 269 | H | `ql_get_soc_errno` | `0x06AD9C51` | `0x06AD9C50` | 读 socket errno |
-| 270 | E | `lwip_gethostbyname` | `0x0664EF09` | `0x0664EF08` | 传统主机名解析 |
-| 271 | E | `netif_find_by_pcid` | `0x06628201` | `0x06628200` | 按 pcid 找网卡 |
-| 272 | H | `netif_get_default_nw` | `0x06ACB0A7` | `0x06ACB0A6` | 取默认网络 |
-| 273 | H | `lwip_getaddrinfo` | `0x0664F901` | `0x0664F900` | 通用地址解析 |
-| 274 | H | `lwip_getTcpState` | `0x06600979` | `0x06600978` | 取 TCP 状态 |
-
-### 9.17 GPIO、EINT 与网络灯（17 项，待接入 4 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 275 | H | `ql_gpio_init` | `0x06A53F89` | `0x06A53F88` | 初始化 |
-| 276 | H | `ql_gpio_deinit` | `0x06A5407B` | `0x06A5407A` | 释放 GPIO |
-| 277 | H | `ql_gpio_set_level` | `0x06A5409F` | `0x06A5409E` | 写电平 |
-| 278 | H | `ql_gpio_get_level` | `0x06A540D7` | `0x06A540D6` | 读电平 |
-| 279 | H | `ql_gpio_set_direction` | `0x06A540FB` | `0x06A540FA` | 设方向 |
-| 280 | S | `ql_gpio_get_direction` | `0x06A5412D` | `0x06A5412C` | 查方向 |
-| 281 | H | `ql_gpio_set_pull` | `0x06A54151` | `0x06A54150` | 设上下拉 |
-| 282 | S | `ql_gpio_get_pull` | `0x06A54183` | `0x06A54182` | 查上下拉 |
-| 283 | H | `ql_eint_register` | `0x06A541A9` | `0x06A541A8` | 登记外中断 |
-| 284 | H | `ql_eint_unregister` | `0x06A5435D` | `0x06A5435C` | 注销外中断 |
-| 285 | H | `ql_eint_enable` | `0x06A545F5` | `0x06A545F4` | 开外中断 |
-| 286 | H | `ql_eint_disable` | `0x06A54625` | `0x06A54624` | 关外中断 |
-| 287 | H | `ql_eint_enable_wakeup` | `0x06A5465B` | `0x06A5465A` | 允许唤醒 |
-| 288 | H | `ql_eint_disable_wakeup` | `0x06A5468B` | `0x06A5468A` | 禁用唤醒 |
-| 289 | H | `ql_check_pin_net_mode` | `0x06A546B9` | `0x06A546B8` | 管脚网络模式 |
-| 290 | E | `ql_netlight_enable` | `0x06A546BF` | `0x06A546BE` | 启用网络灯 |
-| 291 | E | `ql_netlight_state_get` | `0x06A546C3` | `0x06A546C2` | 查网络灯状态 |
-
-### 9.18 SPI、I²C、PWM 与 ADC（15 项，待接入 8 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 292 | H | `ql_spi_init` | `0x06AD9E75` | `0x06AD9E74` | 初始化 SPI |
-| 293 | H | `ql_spi_write_read` | `0x06AD9F67` | `0x06AD9F66` | 同步全双工 |
-| 294 | H | `ql_spi_write` | `0x06AD9EAD` | `0x06AD9EAC` | 仅发 |
-| 295 | H | `ql_spi_read` | `0x06AD9F07` | `0x06AD9F06` | 仅读 |
-| 296 | H | `ql_i2c_init` | `0x06AD953B` | `0x06AD953A` | 初始化 I²C |
-| 297 | E | `ql_i2c_write` | `0x06AD9623` | `0x06AD9622` | 基本写 |
-| 298 | E | `ql_i2c_read` | `0x06AD96F3` | `0x06AD96F2` | 基本读 |
-| 299 | H | `ql_i2c_write_ext` | `0x06AD999D` | `0x06AD999C` | 扩展写 |
-| 300 | H | `ql_i2c_read_ext_delay` | `0x06AD9A71` | `0x06AD9A70` | 带延迟扩展读 |
-| 301 | E | `ql_pwm_enable` | `0x06ADA041` | `0x06ADA040` | 启用 PWM |
-| 302 | E | `ql_pwm_disable` | `0x06ADA0B1` | `0x06ADA0B0` | 关闭 PWM |
-| 303 | E | `ql_pwm_config_plus_ex` | `0x06ADA1DF` | `0x06ADA1DE` | 配置 PWM |
-| 304 | E | `ql_adc_init` | `0x06AD9D21` | `0x06AD9D20` | 初始化 ADC |
-| 305 | E | `ql_adc_read` | `0x06AD9DCB` | `0x06AD9DCA` | 读 ADC，成功 1 |
-| 307 | E | `ql_adc_deinit` | `0x06AD9D3B` | `0x06AD9D3A` | 释放 ADC 单例标志 |
-
-### 9.19 USB 与音频（11 项，待接入 10 项）
-
-[核] 表中接入状态沿用 §1 基线。现行 [`audio` 模块](../hal/hal_api.md#audio)使用 #311…314、#316 与 #317，未开放音量设置或通话静音。见[控制面、回调与外部 PCM](audio_pcm_abi.md)。
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 308 | H | `ql_usb_get_connect_state` | `0x06ADA971` | `0x06ADA970` | USB 连接状态 |
-| 309 | S | `ql_usbdect_register_cb` | `0x06ADA975` | `0x06ADA974` | 登记 USB 检测 |
-| 310 | S | `ql_usbdect_unregister_cb` | `0x06ADA979` | `0x06ADA978` | 注销 USB 检测 |
-| 311 | E | `ql_pcm_open` | `0x06ADA9E3` | `0x06ADA9E2` | 打开 PCM |
-| 312 | E | `ql_pcm_read` | `0x06ADAB2D` | `0x06ADAB2C` | 读 PCM |
-| 313 | E | `ql_pcm_write` | `0x06ADAAEF` | `0x06ADAAEE` | 写 PCM |
-| 314 | E | `ql_pcm_close` | `0x06ADAA93` | `0x06ADAA92` | 关闭 PCM |
-| 315 | E | `ql_set_volume` | `0x06ADA97D` | `0x06ADA97C` | 设音量 |
-| 316 | E | `ql_get_volume` | `0x06ADA9A3` | `0x06ADA9A2` | 读音量 |
-| 317 | E | `ql_pcm_play_cb` | `0x06ADAB6D` | `0x06ADAB6C` | PCM 播放回调 |
-| 321 | E | `ql_mute_voicecall` | `0x06ADAC3F` | `0x06ADAC3E` | 通话静音 |
-
-### 9.20 日志与诊断（11 项，待接入 11 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 323 | E | `_ql_os_log_print` | `0x06AC9DA9` | `0x06AC9DA8` | 系统日志 |
-| 324 | E | `_ql_fs_log_print` | `0x06AC9DBF` | `0x06AC9DBE` | 文件日志 |
-| 325 | E | `_ql_app_log_print` | `0x06AC9DD5` | `0x06AC9DD4` | 应用日志 |
-| 326 | E | `ql_log_mask_set` | `0x06AC9DEB` | `0x06AC9DEA` | 设日志掩码 |
-| 327 | E | `_ql_assert` | `0x06AC9E0B` | `0x06AC9E0A` | 断言入口 |
-| 328 | E | `seagull_uart_putc` | `0x0683DA2F` | `0x0683DA2E` | 调试 UART 发字符 |
-| 329 | E | `debug_printf_lock` | `0x06AC9CE7` | `0x06AC9CE6` | 调试打印加锁 |
-| 330 | E | `debug_printf_unlock` | `0x06AC9CF9` | `0x06AC9CF8` | 调试打印解锁 |
-| 332 | E | `ql_debug_log_enable` | `0x0683DA5B` | `0x0683DA5A` | 开调试日志 |
-| 333 | E | `ql_debug_log_disable` | `0x0683DA63` | `0x0683DA62` | 关调试日志 |
-| 334 | E | `seagull_uart_init_py` | `0x0683D9C3` | `0x0683D9C2` | 调试串口初始化 |
-
-### 9.21 NOR Flash（4 项，待接入 4 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 335 | E | `ql_norflash_do_read` | `0x06AB6639` | `0x06AB6638` | Flash 读 |
-| 336 | E | `ql_norflash_do_write` | `0x06AB663F` | `0x06AB663E` | Flash 写 |
-| 337 | E | `ql_norflash_do_erase` | `0x06AB6645` | `0x06AB6644` | 大块擦除 |
-| 338 | E | `ql_norflash_do_erase_4k` | `0x06AB664B` | `0x06AB664A` | 4 KiB 擦除 |
-
-### 9.22 mbedTLS 对象生命周期（14 项，待接入 14 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 339 | E | `mbedtls_net_free` | `0x06AD4B6D` | `0x06AD4B6C` | 释放网络上下文并处理 fd |
-| 340 | E | `mbedtls_x509_crt_free` | `0x06AC7F81` | `0x06AC7F80` | 释放证书链 |
-| 341 | E | `mbedtls_pk_free` | `0x06AC2D75` | `0x06AC2D74` | 释放 PK |
-| 342 | E | `mbedtls_ssl_free` | `0x06A7AAF1` | `0x06A7AAF0` | 释放连接对象内部资源 |
-| 343 | E | `mbedtls_ssl_config_free` | `0x06A7AC9B` | `0x06A7AC9A` | 释放配置内部资源 |
-| 344 | E | `mbedtls_ctr_drbg_free` | `0x06AC2685` | `0x06AC2684` | 释放 CTR-DRBG |
-| 345 | E | `mbedtls_entropy_free` | `0x06AC27F5` | `0x06AC27F4` | 释放熵上下文 |
-| 346 | E | `mbedtls_net_init` | `0x06AD48C9` | `0x06AD48C8` | 初始化网络对象 |
-| 347 | E | `mbedtls_ssl_init` | `0x06A79B67` | `0x06A79B66` | 初始化 SSL |
-| 348 | E | `mbedtls_ssl_config_init` | `0x06A7ABB7` | `0x06A7ABB6` | 初始化 SSL 配置 |
-| 349 | E | `mbedtls_ctr_drbg_init` | `0x06AC238D` | `0x06AC238C` | 初始化 CTR-DRBG |
-| 350 | E | `mbedtls_x509_crt_init` | `0x06AC832D` | `0x06AC832C` | 初始化证书链 |
-| 351 | E | `mbedtls_pk_init` | `0x06AC2D6D` | `0x06AC2D6C` | 初始化 PK |
-| 352 | E | `mbedtls_entropy_init` | `0x06AC27B3` | `0x06AC27B2` | 初始化熵源 |
-
-### 9.23 mbedTLS 配置、握手与收发（43 项，待接入 43 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 353 | E | `mbedtls_debug_set_threshold` | `0x06A7B1E9` | `0x06A7B1E8` | 设调试阈值 |
-| 354 | E | `mbedtls_ssl_conf_dbg` | `0x06A79D99` | `0x06A79D98` | 登记调试回调 |
-| 355 | E | `mbedtls_ctr_drbg_seed` | `0x06AC266D` | `0x06AC266C` | DRBG 播种 |
-| 356 | E | `mbedtls_x509_crt_parse` | `0x06AC83C3` | `0x06AC83C2` | 解析内存证书 |
-| 357 | E | `mbedtls_x509_crt_parse_file` | `0x06AC84A7` | `0x06AC84A6` | 解析文件证书 |
-| 358 | E | `mbedtls_pk_parse_keyfile` | `0x06AC3C93` | `0x06AC3C92` | 解析私钥文件 |
-| 359 | E | `mbedtls_ssl_conf_psk` | `0x06A79E47` | `0x06A79E46` | 设预共享密钥 |
-| 360 | E | `mbedtls_net_connect` | `0x06AD48D5` | `0x06AD48D4` | 网络连接 |
-| 361 | E | `mbedtls_net_set_block` | `0x06AD4A0F` | `0x06AD4A0E` | 设阻塞 |
-| 362 | E | `mbedtls_ssl_config_defaults` | `0x06A7ABBD` | `0x06A7ABBC` | 默认配置及端点类型 |
-| 363 | E | `mbedtls_ssl_conf_verify` | `0x06A79D81` | `0x06A79D80` | 设验证回调 |
-| 364 | E | `mbedtls_ssl_conf_authmode` | `0x06A79D75` | `0x06A79D74` | 设认证要求 |
-| 365 | E | `mbedtls_ssl_conf_rng` | `0x06A79D87` | `0x06A79D86` | 绑定 RNG |
-| 366 | E | `mbedtls_ssl_conf_ca_chain` | `0x06A79E39` | `0x06A79E38` | 设 CA 链 |
-| 367 | E | `mbedtls_ssl_conf_own_cert` | `0x06A79E35` | `0x06A79E34` | 设自身证书和密钥 |
-| 368 | E | `mbedtls_ssl_conf_read_timeout` | `0x06A79DB7` | `0x06A79DB6` | 设读超时 |
-| 369 | E | `mbedtls_ssl_setup` | `0x06A79BA9` | `0x06A79BA8` | 绑定配置并分配缓冲 |
-| 370 | E | `mbedtls_ssl_conf_ciphersuites` | `0x06A79DF7` | `0x06A79DF6` | 配置套件列表 |
-| 371 | E | `mbedtls_ssl_set_hostname` | `0x06A79F45` | `0x06A79F44` | 设置目标主机名 |
-| 372 | E | `mbedtls_ssl_set_bio` | `0x06A79D9F` | `0x06A79D9E` | 绑定 BIO 与回调 |
-| 373 | E | `mbedtls_ssl_handshake` | `0x06A7A125` | `0x06A7A124` | 驱动握手，仅客户端 |
-| 374 | E | `mbedtls_ssl_get_verify_result` | `0x06A7A047` | `0x06A7A046` | 读验证结果 |
-| 375 | E | `mbedtls_ssl_close_notify` | `0x06A7A8DF` | `0x06A7A8DE` | 关闭通知 |
-| 376 | E | `mbedtls_ssl_write` | `0x06A7A847` | `0x06A7A846` | TLS 写 |
-| 377 | E | `mbedtls_ssl_read` | `0x06A7A2EF` | `0x06A7A2EE` | TLS 读 |
-| 378 | E | `mbedtls_entropy_func` | `0x06AC290F` | `0x06AC290E` | 熵回调 |
-| 379 | E | `mbedtls_ctr_drbg_random` | `0x06AC2773` | `0x06AC2772` | DRBG 取随机数 |
-| 380 | E | `mbedtls_net_recv_timeout` | `0x06AD4A91` | `0x06AD4A90` | 超时接收 |
-| 381 | E | `mbedtls_net_send` | `0x06AD4B25` | `0x06AD4B24` | 底层网络发送 |
-| 382 | E | `mbedtls_net_recv` | `0x06AD4A4B` | `0x06AD4A4A` | 底层网络接收 |
-| 383 | E | `mbedtls_ssl_conf_max_version` | `0x06A79FEB` | `0x06A79FEA` | 设最高版本 |
-| 384 | E | `mbedtls_ssl_conf_min_version` | `0x06A79FF3` | `0x06A79FF2` | 设最低版本 |
-| 385 | E | `mbedtls_pk_parse_key` | `0x06AC3A27` | `0x06AC3A26` | 解析内存私钥 |
-| 386 | E | `mbedtls_ssl_list_ciphersuites` | `0x06AC96B5` | `0x06AC96B4` | 列出可用套件 |
-| 387 | E | `mbedtls_ssl_get_ciphersuite_name` | `0x06AC96EB` | `0x06AC96EA` | 读套件名 |
-| 388 | E | `mbedtls_net_set_nonblock` | `0x06AD4A2D` | `0x06AD4A2C` | 设非阻塞 |
-| 389 | E | `mbedtls_x509_crt_verify_info` | `0x06AC8D07` | `0x06AC8D06` | 格式化验链信息 |
-| 390 | E | `mbedtls_ssl_get_alpn_protocol` | `0x06A79FE5` | `0x06A79FE4` | 取 ALPN 结果 |
-| 391 | E | `mbedtls_ssl_conf_alpn_protocols` | `0x06A79FAF` | `0x06A79FAE` | 设 ALPN 候选 |
-| 392 | E | `mbedtls_x509_crt_parse_der` | `0x06AC8335` | `0x06AC8334` | 解析 DER 证书 |
-| 393 | E | `mbedtls_x509_crt_info` | `0x06AC8953` | `0x06AC8952` | 格式化证书信息 |
-| 394 | E | `mbedtls_ssl_handshake_step` | `0x06A7A103` | `0x06A7A102` | 单步握手，见 §4 |
-| 395 | E | `mbedtls_ssl_get_peer_cert` | `0x06A7A0B5` | `0x06A7A0B4` | 借用对端证书 |
-
-### 9.24 mbedTLS 摘要、密钥与会话扩展（29 项，待接入 29 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 396 | E | `mbedtls_mpi_write_string` | `0x06A7CCCB` | `0x06A7CCCA` | 大整数转文本 |
-| 397 | E | `mbedtls_pk_get_type` | `0x06AC2F9F` | `0x06AC2F9E` | 密钥类型 |
-| 398 | E | `mbedtls_ssl_get_bytes_avail` | `0x06A7A03B` | `0x06A7A03A` | 可读明文字节数 |
-| 399 | E | `mbedtls_base64_decode` | `0x06ACB50D` | `0x06ACB50C` | Base64 解码 |
-| 400 | E | `mbedtls_pk_parse_public_key` | `0x06AC3FC7` | `0x06AC3FC6` | 解析公钥 |
-| 401 | E | `mbedtls_pk_can_do` | `0x06AC2DDB` | `0x06AC2DDA` | 查询 PK 能力 |
-| 402 | E | `mbedtls_md_info_from_type` | `0x06AC2A59` | `0x06AC2A58` | 摘要类型转描述符 |
-| 403 | E | `mbedtls_md` | `0x06AC2B41` | `0x06AC2B40` | 一次性摘要 |
-| 404 | E | `mbedtls_pk_verify` | `0x06AC2E2D` | `0x06AC2E2C` | 公钥验签 |
-| 405 | E | `mbedtls_md5` | `0x06AD0B51` | `0x06AD0B50` | MD5 遗留摘要 |
-| 406 | E | `mbedtls_aes_setkey_dec` | `0x06AC1621` | `0x06AC1620` | AES 设解密密钥 |
-| 407 | E | `mbedtls_aes_free` | `0x06AC1439` | `0x06AC1438` | 释放 AES |
-| 408 | E | `mbedtls_aes_init` | `0x06AC1431` | `0x06AC1430` | 初始化 AES |
-| 409 | E | `mbedtls_aes_crypt_cbc` | `0x06AC1F63` | `0x06AC1F62` | AES CBC |
-| 410 | E | `mbedtls_mpi_read_string` | `0x06A7C553` | `0x06A7C552` | 文本转大整数 |
-| 411 | E | `mbedtls_mpi_init` | `0x06A7B8F3` | `0x06A7B8F2` | 初始化大整数 |
-| 412 | E | `mbedtls_mpi_free` | `0x06A7B8FF` | `0x06A7B8FE` | 释放大整数 |
-| 413 | E | `mbedtls_rsa_init` | `0x06AC44B5` | `0x06AC44B4` | 初始化 RSA |
-| 414 | E | `mbedtls_rsa_free` | `0x06AC44D5` | `0x06AC44D4` | 释放 RSA |
-| 415 | E | `mbedtls_rsa_import` | `0x06AC418D` | `0x06AC418C` | 导入 RSA 参数 |
-| 416 | E | `mbedtls_rsa_complete` | `0x06AC4357` | `0x06AC4356` | 补全 RSA 上下文 |
-| 417 | E | `mbedtls_rsa_pkcs1_sign` | `0x06AC5485` | `0x06AC5484` | PKCS#1 签名 |
-| 418 | E | `mbedtls_rsa_get_len` | `0x06AC44D1` | `0x06AC44D0` | RSA 长度 |
-| 419 | E | `mbedtls_rsa_pkcs1_encrypt` | `0x06AC4C83` | `0x06AC4C82` | PKCS#1 加密 |
-| 420 | E | `mbedtls_rsa_pkcs1_decrypt` | `0x06AC50B5` | `0x06AC50B4` | PKCS#1 解密 |
-| 421 | E | `mbedtls_ssl_conf_max_frag_len` | `0x06A7A007` | `0x06A7A006` | 最大分片协商 |
-| 422 | E | `mbedtls_ssl_session_reset` | `0x06A79D45` | `0x06A79D44` | 重置连接状态 |
-| 423 | E | `mbedtls_ssl_set_session` | `0x06A79DC9` | `0x06A79DC8` | 装载会话 |
-| 424 | E | `mbedtls_ssl_get_session` | `0x06A7A0C3` | `0x06A7A0C2` | 取会话 |
-
-### 9.25 厂商验签和 TLV（5 项，待接入 5 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 425 | E | `quec_ecdsa_pub_verifysign` | `0x06AC99E5` | `0x06AC99E4` | 厂商 ECDSA 验签 |
-| 426 | E | `tlv_set_token` | `0x06AA68FD` | `0x06AA68FC` | 设置 TLV 令牌 |
-| 427 | E | `tlv_encode_info` | `0x06AA6CBD` | `0x06AA6CBC` | 编码 TLV 信息 |
-| 428 | E | `tlv_make_md5_value` | `0x06AA6A7B` | `0x06AA6A7A` | 生成遗留 MD5 字段 |
-| 429 | E | `parse_response_info` | `0x06AA6F15` | `0x06AA6F14` | 解析响应 |
-
-### 9.26 YT8512H 以太网，详见 §2–3（13 项，待接入 13 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 430 | E | `yt8512h_ethnetif_register` | `0x06ADB0DF` | `0x06ADB0DE` | 注册网卡 |
-| 431 | E | `yt8512h_ethnetif_set_addr` | `0x06ADAE81` | `0x06ADAE80` | 配置静态地址 |
-| 432 | E | `yt8512h_ethnetif_set_dns` | `0x06ADAF35` | `0x06ADAF34` | 配置 DNS |
-| 433 | E | `yt8512h_ethnetif_set_up` | `0x06ADAF9D` | `0x06ADAF9C` | 管理启用 |
-| 434 | E | `yt8512h_ethnetif_set_down` | `0x06ADAFA7` | `0x06ADAFA6` | 管理停用 |
-| 435 | E | `yt8512h_ethnetif_dhcp` | `0x06ADAFB1` | `0x06ADAFB0` | 启动 DHCP 客户端 |
-| 436 | E | `yt8512h_ethnetif_ipconfig` | `0x06ADB065` | `0x06ADB064` | 读八字快照 |
-| 437 | E | `yt8512h_ethnetif_set_defult_network_card` | `0x06ADB201` | `0x06ADB200` | 按 IP 选默认卡 |
-| 438 | E | `yt8512h_ethnetif_destroy` | `0x06ADB3C5` | `0x06ADB3C4` | 注销及请求停链 |
-| 439 | E | `yt8512h_ethnetif_status` | `0x06ADB3DF` | `0x06ADB3DE` | 读三个状态字 |
-| 440 | E | `yt8512h_ethnetif_tx_rx_speed` | `0x06ADB407` | `0x06ADB406` | TX、RX 趋势 |
-| 441 | E | `yt8512h_ethnetif_node_list` | `0x06ADB429` | `0x06ADB428` | 读节点列表 |
-| 442 | E | `yt8512h_ethnetif_autosleep` | `0x06ADB42D` | `0x06ADB42C` | PHY 自动睡眠 |
-
-### 9.27 厂商 NV 文件（4 项，待接入 4 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 444 | E | `quectel_nv_fat_file_is_exist` | `0x06A62079` | `0x06A62078` | 检查存在性 |
-| 445 | E | `quectel_nv_fat_read_file` | `0x06A622E3` | `0x06A622E2` | 读并校验 |
-| 446 | E | `quectel_nv_fat_write_file` | `0x06A6208B` | `0x06A6208A` | 带头写入 |
-| 447 | E | `quectel_nv_fat_delete_file` | `0x06A628CF` | `0x06A628CE` | 删除文件 |
-
-### 9.28 5803W WLAN 与 AP（24 项，待接入 24 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 448 | E | `quec_wlan_5803w_enable` | `0x06A5346F` | `0x06A5346E` | 模块使能 |
-| 449 | E | `quec_wlan_get_5803w_status` | `0x06A5352B` | `0x06A5352A` | 模块状态 |
-| 450 | E | `quec_wlan_set_5803w_ap_ssid` | `0x06A5354F` | `0x06A5354E` | 设 SSID |
-| 451 | E | `quec_wlan_get_5803w_ap_ssid` | `0x06A53673` | `0x06A53672` | 查 SSID |
-| 452 | E | `quec_wlan_get_5803w_ap_auth` | `0x06A5371B` | `0x06A5371A` | 查认证模式 |
-| 453 | E | `quec_wlan_get_5803w_ap_security` | `0x06A53759` | `0x06A53758` | 查安全模式 |
-| 454 | E | `quec_wlan_get_5803w_ap_password` | `0x06A53795` | `0x06A53794` | 查 AP 凭据，敏感 |
-| 455 | E | `quec_wlan_get_5803w_ap_channel_mode` | `0x06A537F5` | `0x06A537F4` | 查信道模式 |
-| 456 | E | `quec_wlan_get_5803w_ap_channel` | `0x06A53831` | `0x06A53830` | 查信道 |
-| 457 | E | `quec_wlan_get_5803w_ap_b40acs_enable` | `0x06A53869` | `0x06A53868` | 查 B40 ACS 标志 |
-| 458 | E | `quec_wlan_get_5803w_ap_mac` | `0x06A538A3` | `0x06A538A2` | 查 AP MAC |
-| 459 | E | `quec_wlan_set_5803w_ap_auth_config` | `0x06A536B1` | `0x06A536B0` | 设认证参数 |
-| 460 | E | `quec_wlan_set_5803w_ap_channel_config` | `0x06A536E5` | `0x06A536E4` | 设信道参数 |
-| 461 | E | `quec_wlan_5803w_isconnected` | `0x06A53A57` | `0x06A53A56` | 检查连接 |
-| 462 | E | `quec_wlan_set_5803w_ldo_en_pin` | `0x06A538B3` | `0x06A538B2` | 设 LDO 引脚 |
-| 463 | E | `quec_wlan_set_5803w_reset_pin` | `0x06A538BF` | `0x06A538BE` | 设复位脚 |
-| 464 | E | `quec_wlan_set_5803w_host_wake_wlan_pin` | `0x06A538CD` | `0x06A538CC` | 设主机唤醒 WLAN 脚 |
-| 465 | E | `quec_wlan_set_5803w_wlan_wake_host_pin` | `0x06A538DB` | `0x06A538DA` | 设 WLAN 唤醒主机脚 |
-| 466 | E | `quec_wlan_init_5803w_driver` | `0x06A538E9` | `0x06A538E8` | 初始化驱动 |
-| 467 | E | `quec_wlan_get_5803w_data_speed` | `0x06A53907` | `0x06A53906` | 接口速度 |
-| 468 | E | `quec_wlan_get_5803w_connection_list` | `0x06A539FB` | `0x06A539FA` | 连接列表 |
-| 469 | E | `quec_wlan_set_5803w_mac` | `0x06A53A5F` | `0x06A53A5E` | 设 MAC |
-| 470 | E | `quec_wifi_set_5803w_ap_all_cfg` | `0x06A53C97` | `0x06A53C96` | 综合配置 AP |
-| 471 | E | `quec_wifi_set_defult_network_card` | `0x06A53D55` | `0x06A53D54` | 选择默认网卡 |
-
-### 9.29 专用存储（1 项，待接入 1 项）
-
-| idx | 接入 | 名称 | fn | 偶入口 | 用途 |
-|---:|:---:|---|---|---|---|
-| 473 | E | `ql_securedata_read` | `0x06A573DD` | `0x06A573DC` | 读专用槽，配合 §8 的 #472 评估 |
+[核] [按编号和类别查阅全部 475 项](oslo_inventory.md#entries)，包括 439 项具名导出、35 项匿名静态记录及 1 项预置记录。每行给出 Thumb 指针和接入理由。反汇编用的偶入口、哈希和原始类别另见[导出 CSV](oslo_exports.csv)。
 
 <a id="plan"></a>
 ## 10. 封装路线建议表
 
-[推] 表内顺序即建议立项顺序。第二档也纳入虽有导出但依赖私有布局或全局状态的能力。路线按可交付的最小功能划分，同一模块的只读查询与有副作用的控制可分别推进。
+[推] 按已完成的接口和仍需验证的条件安排后续工作。同一模块的只读查询与有副作用的控制分别验收。
 
-| 档位 | 模块与优先项 | 首个交付和验收门槛 |
+| 档位 | 模块 | 验收门槛 |
 |---|---|---|
-| **立刻可做（导出 ABI 清晰）** | ① 蜂窝维护与运行状态 | #134–137、#148–149、#191、#109、#95。检验空卡、换卡、无网、边界长度、无效值与脱敏。#188 先取 36 B 快照 |
-| **立刻可做（导出 ABI 清晰）** | ② 网络只读观测和 TCP 服务 | 已有有效网卡时取 #436/#439/#440、#133，验证 link、地址与双向流量。按现有非阻塞规则接入 #246/#237/#239/#242/#243，覆盖断链、半关闭和 fd 回收 |
-| **立刻可做（导出 ABI 清晰）** | ③ ADC、计时采样与业务存储 | #304/#305/#307 对照已知电压，#111/#112 与外部时基比对。沿用既有 OSLO 文件接口做配置、校验及掉电恢复测试。保留 SPI/I²C 静态工作线程 |
-| **需谨慎封装（未导出内部函数）** | ④ RMII 摄像头上行、路由和 DHCP | 经支持的网卡及 AT 控制面验证，先静态 LAN、4G 默认路由和回包，再测 MAC 绑定与 NAT 能否并用。强制过滤另设策略执行点并验证双向阻断、重拨、分片、IPv6 和绕行 |
-| **需谨慎封装（未导出内部函数）** | ⑤ TLS 客户端 | 先补全上下文尺寸对齐、熵源、时间、BIO 与 OSLO 堆预算。单连接双向收发、证书拒绝测试、超时和多轮回收都通过后再评估并发 |
-| **需谨慎封装（未导出内部函数）** | ⑥ 驱动与维护扩展 | #53 验晚到通知。PWM 验引脚复用与波形，RTC 写入验保持，NITZ、RSRP/RSRQ、小区字段对照实测。软件 WDT 验卡死和停止收尾。PHY 10M 经受支持配置路径验证，断电必须测漏流 |
-| **需谨慎封装（未导出内部函数）** | ⑦ 有恢复保证的 OTA | 先只做认证下载、版本校验与暂存。正式升级包、厂商安装路径、断电恢复、回退与重新上线通过后才启用安装 |
+| **已有封装** | 蜂窝维护与运行状态 | 验证空卡、换卡、无网、边界长度与脱敏。#188 和 NITZ 与实网读数比对，检查缓存过期和异常值。#189 验证真实邻区与重复服务项。#161 仅在具备 DET 的卡座核对事件，不自动设置 #159 |
+| **已有封装** | 有线网络与 TCP 服务 | 先核对 PHY 和已启用配置，再验 #430…435、#437、#439。对照 [RMII 条件](eth_pm_abi.md)检查持久化影响和超时。监听与连接覆盖断链、半关闭和描述符回收 |
+| **已有封装** | ADC、时间和电源键 | #305 对照已知电压，#111 对照外部时基，#98 仅读状态，不改变长按默认动作。断电测试另行验证应用双槽文件恢复 |
+| **已有封装** | 驱动与维护 | SPI/I²C 保留静态工作线程。PWM 验引脚复用与波形，RTC 写入验保持，软件 WDT 验卡死与停止收尾。#53 无逐次标识，迟到回调不能证明本次发送完成 |
+| **已有封装** | TLS 客户端 | 复核可信时间、CA、握手失败、超时、OSLO 堆峰值和多轮回收，见 [TLS ABI](../net/tls_abi.md) |
+| **待核候选** | RMII 摄像头上行、路由和 DHCP | 经受支持配置验证 PHY 10M 和断电漏流。先验静态 LAN、4G 默认 WAN 和回包，再核 MAC 绑定与 NAT 能否并用。过滤另设策略执行点，验证双向阻断、重拨、分片、IPv6 和绕行 |
+| **待核候选** | 诊断和可移除存储 | #45 先核运行表副作用，#160 先核 AT 总等待界和部分写入。FAT 须先明确卷与介质映射、挂载所有权及热拔清理，不通过 #81 探测 |
+| **受控操作** | 厂商 FOTA | 仅在来源可信、正式包、安装路径、掉电恢复和重新上线均有保证时评估提交。#104 不能代替来源认证 |
 | **不建议碰（高风险或收益低）** | 直接替换 netif 槽、重入转发、私改 NAT/固定租约表、独占 MDIO 或强停 EMAC | 缺 TCPIP 串行化、pbuf/DMA 所有权、完整停机与引脚高阻保证。优先支持的控制接口、受控代理或独立网关 |
 | **不建议碰（高风险或收益低）** | 私有 DMA 直连 Future、接管硬件 WDT、直接扩堆或原地覆盖 APP | 缺可靠取消、时钟与复位域契约，OSLO 静态区占用确定，候选尾段未验，单槽写入没有已证实的断电回退 |
-| **不建议碰（高风险或收益低）** | 本版 mbedTLS 服务端、未定所有权的存储槽、匿名写接口与冷门音频功能 | 服务端握手明确返回错误。其余功能缺少目标硬件需求、持久化授权或可验证 ABI，暂不纳入首期计划 |
+| **不建议碰（高风险或收益低）** | 本版 mbedTLS 服务端、未定所有权的存储槽、匿名写接口与共享音调控制 | 服务端握手明确返回错误。其余功能缺少持久化授权、排空屏障或可验证的所有权契约 |

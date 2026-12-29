@@ -444,6 +444,8 @@ OSLO 0x06596302   event 0x33
 
 [核] 按下先置 1，并把 `0x0683C6F4(0)` 记入 `0x06B33FAC`。松开时比较无符号差值，**大于 84 tick** 才进入长按分支，短按和长按均先置 0 再通知。#24 `0x06A53F14 ql_rtos_get_systicks` 正是同一入口和参数。按 [HAL 的 5 ms 系统节拍](../../crates/ec200a-hal/src/os/mod.rs)，最小命中差值为 85 tick，名义 425 ms，边沿采样和任务延迟会影响实测。[核] 无回调时长按走 `0x069F7D32` 的 `NORMAL POWER DOWN`，注册后改为回调。官网可选 `pwk_mode` 限其他平台，本版未见长短阈值或模式配置参数。不要把官网的 500 ms 示例套到此版。需要业务阈值时记录两次状态及 tick，在消费任务判定。按键释放后再撤销订阅，避免跨一次按压改变默认动作。
 
+[核] [Pm::power_key_pressed](../../crates/ec200a-hal/src/pm.rs) 只调用 #98，要求电源管理令牌。先核对入口、读取函数、地址字面量和 resolver，异常返回 `SnapshotError::Unsupported`。返回 true 表示最近一次处理事件为按下，false 表示松开或尚未报告按下。轮询可能漏掉短按，不改变默认长按关机动作。详见[指令和接入范围](oslo_inventory.md)。
+
 ### 5.3 machine.Timer 和 osTimer
 
 [核] `osTimer.start 0x07363AA4 → 0x07391B5C` 同样调 `0x07394B5C`。`machine.Timer` 在 `0x0735DAAC` 将 mode==1 转为循环，#83 在 `0x06A53EF4` 保留第五参并把非零重复标志归一，再进 `0x06A8711C`。调用形状为 `int ql_rtos_timer_start(handle,u32 ms,u32 repeat,cb,void *arg)`，小于 5 被拒，其他值按无符号整数除 5，循环时重载同一 tick 数。创建、停止、删除转到 `0x06A86FCC/0x06A871EE/0x06A87356`。[未] 具体回调运行线程与 stop/delete 对已到期回调的排空保证。优先比较已有 Embassy 延时与原生定时器抖动，不能把这个 API 用作微秒硬件采样时钟。
