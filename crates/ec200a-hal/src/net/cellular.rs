@@ -141,6 +141,18 @@ impl SignalStrength {
         let v = self.0[8];
         (-23..=40).contains(&v).then_some(v)
     }
+
+    /// LTE RSSI in dBm from the same cached sample as RSRP and RSRQ.
+    /// BETA0905 subtracts 111 for CESQ levels 0..=96 and may replace the
+    /// result with 99 for a different radio technology. Require both LTE
+    /// fields to be valid. This does not imply a fresh or atomic snapshot.
+    #[inline]
+    pub fn lte_rssi_dbm(&self) -> Option<i32> {
+        self.rsrp_dbm()?;
+        self.rsrq_db()?;
+        let v = self.0[4];
+        (-111..=-15).contains(&v).then_some(v)
+    }
 }
 
 // ---------------------------------------------------------------------------

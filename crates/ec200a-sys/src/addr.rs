@@ -739,6 +739,17 @@ pub const QL_NW_GET_SIGNAL_STRENGTH: usize = 0x06AB_2151;
 pub const QL_GET_POWERUP_REASON: usize = 0x06AB_64ED;
 pub const QL_GET_POWERDOWN_REASON: usize = 0x06AB_655F;
 pub const QL_GET_BATTERY_VOL: usize = 0x06AB_659D;
+/// #98. A Thumb branch to a cached, zero-extended byte read.
+pub const QL_GET_PWRKEY_STATUS: usize = 0x06AB_623F;
+/// Both halves of the branch, the complete getter and its literal, then the resolver.
+pub const PWRKEY_PROBES: [(usize, u32); 6] = [
+    (QL_GET_PWRKEY_STATUS & !3, 0xF52B_4770),
+    ((QL_GET_PWRKEY_STATUS & !3) + 4, 0x48E2_BAFF),
+    (0x067E_1840, 0x7800_4807),
+    (0x067E_1844, 0x0000_4770),
+    (0x067E_1860, 0x06B3_3FA8),
+    (RESOLVER_SLOT_ADDR, RESOLVER_EXPECT),
+];
 pub const QL_ATCMD_SEND_SYNC: usize = 0x06AB_14A7;
 pub const QL_ATCMD_GET_PARA_VALUE_STR: usize = 0x06AB_1261;
 pub const QL_NW_GET_NITZ_TIME_INFO: usize = 0x06AB_1F07;

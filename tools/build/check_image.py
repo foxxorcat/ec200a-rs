@@ -195,6 +195,7 @@ FFI = {
     'ql_get_powerup_reason': 0x06AB64ED,
     'ql_get_powerdown_reason': 0x06AB655F,
     'ql_get_battery_vol': 0x06AB659D,
+    'ql_get_pwrkey_status': 0x06AB623F,
     'ql_atcmd_send_sync': 0x06AB14A7,
     'ql_atcmd_get_para_value_str': 0x06AB1261,
     'ql_nw_get_nitz_time_info': 0x06AB1F07,

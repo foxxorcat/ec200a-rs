@@ -212,4 +212,27 @@ impl<'d> Pm<'d> {
     pub fn power_down_reason(&self) -> i32 {
         crate::sys::power_down_reason().raw()
     }
+
+    /// Read the cached PowerKey state once. Short presses may be missed.
+    /// Keeps OSLO's default long-press action and callback slot untouched.
+    /// A firmware mismatch or unknown state returns [`SnapshotError::Unsupported`].
+    pub fn power_key_pressed(&self) -> Result<bool, SnapshotError> {
+        // SAFETY: the boot handoff establishes the BETA0905 code mapping.
+        // The probe list contains only aligned, readable instruction/literal words.
+        read_power_key(|addr| unsafe { (addr as *const u32).read_volatile() })
+    }
+}
+
+pub(crate) fn read_power_key(read: impl Fn(usize) -> u32) -> Result<bool, SnapshotError> {
+    for (address, expected) in ec200a_sys::addr::PWRKEY_PROBES {
+        if read(address) != expected {
+            return Err(SnapshotError::Unsupported);
+        }
+    }
+    // SAFETY: the verified #98 takes no arguments and returns a byte in r0.
+    match unsafe { ffi::ql_get_pwrkey_status() } {
+        0 => Ok(false),
+        1 => Ok(true),
+        _ => Err(SnapshotError::Unsupported),
+    }
 }

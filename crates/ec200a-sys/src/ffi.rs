@@ -51,6 +51,7 @@ oslo_binding!(ql_nw_get_signal_strength, QL_NW_GET_SIGNAL_STRENGTH);
 oslo_binding!(ql_get_powerup_reason, QL_GET_POWERUP_REASON);
 oslo_binding!(ql_get_powerdown_reason, QL_GET_POWERDOWN_REASON);
 oslo_binding!(ql_get_battery_vol, QL_GET_BATTERY_VOL);
+oslo_binding!(ql_get_pwrkey_status, QL_GET_PWRKEY_STATUS);
 oslo_binding!(ql_atcmd_send_sync, QL_ATCMD_SEND_SYNC);
 oslo_binding!(ql_atcmd_get_para_value_str, QL_ATCMD_GET_PARA_VALUE_STR);
 oslo_binding!(ql_nw_get_nitz_time_info, QL_NW_GET_NITZ_TIME_INFO);
@@ -175,6 +176,8 @@ unsafe extern "C" {
     pub fn ql_nw_get_cell_info(out: *mut [u32; 256]) -> i32;
     pub fn ql_nw_get_nitz_time_info(out: *mut [u32; 10]) -> i32;
     pub fn ql_get_battery_vol() -> u32;
+    /// #98. Cached PowerKey level, 0 released or 1 pressed. No IRQ registration.
+    pub fn ql_get_pwrkey_status() -> u32;
     pub fn ql_get_powerup_reason() -> i32;
     pub fn ql_get_powerdown_reason() -> i32;
     /// NUL-terminated command with CRLF. NULL/zero output for setters.

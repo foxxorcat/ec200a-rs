@@ -202,6 +202,9 @@ pub fn onchip(mut p: Peripherals, wdt: ec200a_hal::wdt::Wdt<'_>) {
     use ec200a_hal::{adc, pm, pwm, rtc, wdt::Progress};
     let pm = pm::Pm::new(p.pm);
     let _: Result<pm::PmSnapshot, pm::SnapshotError> = pm.snapshot();
+    let _: Result<bool, pm::SnapshotError> = pm.power_key_pressed();
+    #[cfg(power_key_callback)]
+    pm.register_power_key_irq(|| {});
     let vote: pm::SleepLockGuard = pm.sleep_lock(1).unwrap();
     vote.release().unwrap();
     let cfg = pwm::Config::new(pwm::Clock::Fast, 16, 800, 400).unwrap();
@@ -433,6 +436,12 @@ pub fn modem_services(
 ) -> Result<(), ec200a_hal::net::Error> {
     use ec200a_hal::net::{cellular::Identifier, sms, usbnet::UsbNet};
     let ids = modem.identifiers();
+    let sample = modem.signal_strength()?;
+    let _: Option<i32> = sample.lte_rssi_dbm();
+    #[cfg(mutate_signal)]
+    {
+        sample.raw()[4] = -75;
+    }
     #[cfg(debug_ids)]
     let _ = &ids as &dyn core::fmt::Debug;
     #[cfg(display_ids)]

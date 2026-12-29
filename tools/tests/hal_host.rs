@@ -68,7 +68,10 @@ fn static_cell_has_one_winner_across_threads() {
                 })
             })
             .collect();
-        let winners = threads.into_iter().filter_map(|t| t.join().unwrap()).count();
+        let winners = threads
+            .into_iter()
+            .filter_map(|t| t.join().unwrap())
+            .count();
         assert_eq!(winners, 1);
     });
 }
@@ -687,10 +690,15 @@ mod ffi {
         PDP.store(3, SeqCst);
         0
     }
+    pub static SIGNAL: std::sync::Mutex<[i32; 9]> = std::sync::Mutex::new([0; 9]);
+    pub unsafe fn ql_nw_get_signal_strength(out: *mut i32) -> i32 {
+        assert!(out.is_aligned());
+        unsafe { out.cast::<[i32; 9]>().write(*SIGNAL.lock().unwrap()) };
+        0
+    }
     // Unused cellular ABI, discarded by the host linker.
     unsafe extern "C" {
         pub fn ql_nw_get_csq(out: *mut u32) -> i32;
-        pub fn ql_nw_get_signal_strength(out: *mut i32) -> i32;
         pub fn ql_sim_get_card_status(out: *mut i32) -> i32;
         pub fn ql_nw_get_reg_status(out: *mut u8) -> i32;
         pub fn ql_nw_wait_register(t: u32, d: u32) -> i32;
@@ -740,6 +748,12 @@ mod ffi {
     }
     pub unsafe fn ql_get_battery_vol() -> u32 {
         unreachable!()
+    }
+    pub static KEY_READS: AtomicU32 = AtomicU32::new(0);
+    pub static KEY: AtomicU32 = AtomicU32::new(0);
+    pub unsafe fn ql_get_pwrkey_status() -> u32 {
+        KEY_READS.fetch_add(1, SeqCst);
+        KEY.load(SeqCst)
     }
     pub unsafe fn ql_power_reset() {
         panic!("unexpected reset");
@@ -1681,6 +1695,56 @@ fn rng_explicit_seed_and_clock_are_reproducible() {
     os::TICKS.store(43, SeqCst);
     assert_eq!(timed.next_u32(), 0xa15c_02b7);
     assert_ne!(timed.next_u32(), Rng::from_ticks(54).next_u32());
+}
+
+#[test]
+fn power_key_checks_each_word_before_one_cached_read() {
+    use addr::PWRKEY_PROBES;
+    use pm::{SnapshotError::Unsupported, read_power_key};
+    let rows = include_str!("../../docs/abi/oslo_exports.csv");
+    let row = rows.lines().find(|line| line.starts_with("98,")).unwrap();
+    let mut fields = row.split(',');
+    let entry = format!("0x{:08X}", addr::QL_GET_PWRKEY_STATUS);
+    assert_eq!(fields.nth(2), Some(entry.as_str()));
+    assert_eq!(fields.nth(2), Some("ql_get_pwrkey_status"));
+    assert_eq!(PWRKEY_PROBES[0].0, addr::QL_GET_PWRKEY_STATUS & !3);
+    assert_eq!(PWRKEY_PROBES.last().unwrap().0, addr::RESOLVER_SLOT_ADDR);
+    let image = |a| PWRKEY_PROBES.iter().find(|p| p.0 == a).unwrap().1;
+    ffi::KEY_READS.store(0, SeqCst);
+    for (bad, _) in PWRKEY_PROBES {
+        assert_eq!(
+            read_power_key(|a| image(a) ^ u32::from(a == bad)),
+            Err(Unsupported)
+        );
+    }
+    assert_eq!(ffi::KEY_READS.load(SeqCst), 0);
+    for (value, expected) in [(0, Ok(false)), (1, Ok(true)), (2, Err(Unsupported))] {
+        ffi::KEY.store(value, SeqCst);
+        assert_eq!(read_power_key(image), expected);
+        assert_eq!(ffi::KEY_READS.swap(0, SeqCst), 1);
+    }
+}
+
+#[test]
+fn lte_rssi_uses_word_four_and_requires_valid_lte_measurements() {
+    let modem = net::cellular::Modem::new(1).unwrap();
+    let sample = |words| {
+        *ffi::SIGNAL.lock().unwrap() = words;
+        let signal = modem.signal_strength().unwrap();
+        assert_eq!(signal.raw(), &words);
+        signal.lte_rssi_dbm()
+    };
+    assert_eq!(sample([0; 9]), None);
+    let lte = |rssi, rsrp, rsrq| sample([99, 99, 255, 255, rssi, rsrp, rsrq, 255, 0]);
+    for v in [-111, -80, -15] {
+        assert_eq!(lte(v, -141, -20), Some(v));
+        assert_eq!(lte(v, -44, -3), Some(v));
+    }
+    for v in [-112, -14, 0, 97, 99, 255] {
+        assert_eq!(lte(v, -94, -9), None);
+    }
+    assert_eq!(lte(-80, 255, -9), None);
+    assert_eq!(lte(-80, -94, 255), None);
 }
 
 #[test]
