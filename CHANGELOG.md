@@ -6,6 +6,7 @@
 
 ### 新增
 
+- [核] [`os_diag` 和 `pm::boot_reason()`](docs/hal/hal_api.md#runtime-health) 支持当前 ThreadX 任务摘要、系统任务计数、当前线程栈水位、OSLO 共享堆占用及峰值、整机开机或复位原因。未知栈水位保留 `None`。通过主机模拟、既有转储回放与独立 ARM 镜像检查。[未] 新接口的实板延迟和负载下的测量结果。
 - [核] [`Pm::power_key_pressed`](docs/hal/hal_api.md#低功耗观测和投票) 在检查底座指纹后读取按键缓存，保留默认长按行为。[`SignalStrength::lte_rssi_dbm`](docs/hal/hal_api.md#modem-services) 从同一份 LTE 样本提取 RSSI，测量字段无效时返回 `None`。
 - [核] [FOTA A/B 验收探针](tools/tests/fota_ab_probe/README.md)离线生成两份完整 QFlash 包，比较包成员和 FBF。固件支持版本查询、NV 哨兵、分块暂存和独立确认的提交与复位。另附纯主机 PCM 提示音与 IMA-ADPCM 参考。[核] [旧板实测](docs/abi/fota_abi.md#ab-board)从 A 升级到 B，再次软复位后仍为 B，BETA0905 底座版本、NV 槽 A、代次 1 及测试哨兵均保持一致。
 - [核] 实验性 [`ec200a_hal::fota`](docs/hal/hal_api.md#fota) 支持官方包分块暂存、可信摘要回读、旧镜像检查和显式持久化提交。提交与复位独立，每次启动最多调用一次 #104 和一次 #105。未开放厂商 HTTP 下载或裸 NOR 擦写。[核] 本次 5,216 B 差分包满足 8 B 对齐，传输、校验、提交分别用时 16.328、0.515、0.484 s。120 s 验收超时，复位后 208.576 s 才重见 Port3，229.610 s 首次观测到 PONG。[未] UPTE 独立耗时、断电恢复与回滚。
@@ -14,6 +15,7 @@
 
 ### 文档
 
+- [核] 补充[全任务遍历的并发限制](docs/abi/oslo_capabilities.md#runtime-diagnostics)、[FDI 余量查询](docs/abi/eth_pm_abi.md#fdi-space)及 [DRX、频段、SIMDET 的共享 AT 路径](docs/abi/oslo_inventory.md#radio-queries)。这些路径未开放为在线诊断 API。
 - [核] [475 项 OSLO 导出清单](docs/abi/oslo_inventory.md)区分实际调用、明确拒绝、候选和低优先级项。补充匿名双频音接口的共享状态与无期限等待证据。
 - [核] [厂商 FOTA 核查](docs/abi/fota_abi.md) 区分 TRFU 描述项与升级参数区，补充 FDI 本地提交、下载任务生命周期和同底座示例的差分输入对照。[未] 是否只擦写 APP、能否保留其余用户文件。
 

@@ -49,7 +49,7 @@
 |---|---|---|
 | 1 | #335…338 使用绝对 Flash 偏移。对外读写各取三个参数，擦除各取两个。跳板补零后进入 p3。下层可能阻塞，返回 0 也可能是拒绝。 | [核] |
 | 2 | #336、#337 的 `0x067E757E` 检查请求端点，涉及 TIMH、LOGO、OSLO、GRBI、RFBN。见 §7.1。不得据此推断其他写入安全。 | [核] 检查 / [推] 限制 |
-| 3 | **FS_U/FS_B 是 littlefs v2**（`block_size=0x1000`；FS_U `block_count=176`=0xB0000；FS_B `112`=0x70000；magic `"littlefs"` @+0x28）；**OSLO 文件 API 另见 `ql_fopen` 家族**（`ql_fopen/ql_fclose/ql_fread/ql_fwrite/ql_fseek/ql_remove/ql_rename/ql_stat`），模式必须带 `b`；句柄 `u16`（0=失败，同时最多 8 个）；**`ql_fwrite` 返回元素数不是字节数**；`ql_stat` 的 `st[1]`=size。 | [核] |
+| 3 | **原包 FS_U/FS_B 的 littlefs 盘面版本为 1.1**（`block_size=0x1000`；FS_U `block_count=176`=0xB0000；FS_B `112`=0x70000；magic `"littlefs"` @+0x28）；**OSLO 文件 API 另见 `ql_fopen` 家族**（`ql_fopen/ql_fclose/ql_fread/ql_fwrite/ql_fseek/ql_remove/ql_rename/ql_stat`），模式必须带 `b`；句柄 `u16`（0=失败，同时最多 8 个）；**`ql_fwrite` 返回元素数不是字节数**；`ql_stat` 的 `st[1]`=size。 | [核] |
 | 4 | `ql_fat_*` 是 **SDIO/SD 上的 FatFs**（`FAT_MountSD`/`f_mount`），`ql_fat_device_type_switch` 是 SD 卡插拔重初始化，**与 FS_U/FS_B 无关**。 | [核] |
 | 5 | **`0x8F0000..0xE70000` 不是空闲区**：p4 `0x06AFA002` 起的 27 行描述表（步长 0x20；`+0x00`=flash 起始、`+0x04` 高 16 位=size）中有 **9 项**落在该空隙：`0x8F0000/0x20BE`、`0x920000/0x1C2C`、`0x930000/0x209C`、`0x940000/0x1F48`、`0x950000/0x1DB2`、`0xAC0000/0x19FF`、`0xAD0000/0x1267`、**`0xB60000/0x1720`（TRFU）**、`0xB70000/0x0F88`；4 个子段 `0x8F0000..0xA8FFFF`、`0xA90000..0xA9FFFF`、`0xAA0000..0xACFFFF`、`0xAD0000..0xE6FFFF` 均在 OSLO 分区结构体（`0x06C95A40`）登记。**不能当空白区用。** | [核]（表项）/ [推]（NVM 命名） |
 | 6 | TRFU 描述项位于 `0xB60000`，大小 `0x1720`。另有 [FOTA 参数区](fota_abi.md)位于 `0xF50000`，#105 可擦写 `0x3000` B。两处均禁用作业务存储。 | [核] 地址 / [推] 限制 |
@@ -319,8 +319,8 @@
 | `0x06AB63E2` | `ql_sleep_flags_group_delete` | `int f(void *hdr)` | `hdr==NULL`→0（空操作）；`hdr+4 != magic`→**2**；否则摘环、`count--`、free 并返回求值结果（0 正常 / 1 失败） | [核] |
 | `0x06AB6450` | `ql_power_down` | `void f(u32 mode)`（noreturn） | mode==0 直接掉电；mode!=0 先 AT CFUN0 + 1 s 再掉电（`0x683FE14`）；不可返回 | [核] |
 | `0x06AB64A2` | `ql_power_reset` | `void f(void)`（noreturn） | 停外设/延时 ~1 s 后复位；不可返回 | [核] |
-| `0x06AB64EC` | `ql_get_powerup_reason` | `u32 f(void)` | 读 `0x6B215C8/C9/CA` 拼位 | [核] |
-| `0x06AB655E` | `ql_get_powerdown_reason` | `u32 f(void)` | 读掉电原因寄存器/变量 | [核] |
+| `0x06AB64EC` | `ql_get_powerup_reason` | `int f(void)` | #93 读 `0x06B215C8…CB` 的启动缓存，见[判因顺序](#boot-reason) | [核] |
+| `0x06AB655E` | `ql_get_powerdown_reason` | `int f(void)` | #94 读 `0x06B215C9/CA`，表示上次关机原因 | [核] |
 | `0x06AB65C4` | `ql_set_AXI_in_idle` | `void f(u32 v)` | `*(u8*)0x6B32CC7=v`（唯一写者） | [核] |
 | `0x06AB6340` | 内部 `sub_6AB6340` | `int f(void)` | 启动时清 wakelock 表 + 建 mutex（`quecMain` 调用） | [核] |
 | `0x06ADA970` | `ql_usb_get_connect_state` | `int f(void)` | thunk→`0x69F5A0E`：懒建 mutex `0x6B37E7C`（失败打 `"[USB Detect2]create mutex failed."` 返回 **-1**），读 `0x6B37E78`；**0=未连接 / 1=已连接**（setter `sub_69F64D0` 的 p3 调用点 `0x067CF72A`/`0x067CF778` 分别传 1/0） | [核] |
@@ -366,6 +366,26 @@
 唤醒输入处于非唤醒态且 USB 主机挂起或单独断 VBUS。USB 自身有唤醒路径。
 完整调用链、串口窗口、队列载荷、时钟补偿及验收方法见[低功耗报告](../hal/power_and_onchip_periph.md)。
 
+<a id="boot-reason"></a>
+
+### 6.4 整机开机和复位原因
+
+[核] [`pm::boot_reason()`](../../crates/ec200a-hal/src/pm.rs) 先核对 [11 个对齐字](../../crates/ec200a-sys/src/addr.rs)（六个指令采样、四个字面量和 resolver 槽）。任一不符立即返回 `SnapshotError::Unsupported`。匹配时只调用一次 `sys::power_on_reason()`，再将已有分类转换为 `pm::BootReason`，保留未知值的全部 32 位。**仅表示整机开机或复位原因，不代表 D2 唤醒源。**
+
+[核] #93 的 Thumb 代码区间为 `[0x06AB64EC,0x06AB655E)`。逐条跟踪前向分支，最长路径 26 条指令，保存 r4 和 LR 占 8 B。除自身栈外，仅读取指令、字面量和最多四个状态字节，无调用、循环、锁、关中断、清标志或 NV 操作。令 A、B、C、D 依次表示 `0x06B215C8…CB`，按下表由上至下取首次命中项。各位从 0 起算，含义与[原厂 Power 表](qpy_onchip_abi.md#51-电源状态和动作)对照。
+
+| [核] 条件 | OSLO 返回值与 HAL 分类 |
+|---|---|
+| A.bit1 | B=C=0 且 D.bit7 时为 2 `Reset`，其他为 1 `PowerKey` |
+| A.bit6 | B=4、C=0 且 A.bit5 时为 2 `Reset`，其他为 6 `Vbus` |
+| A.bit5 且 C=0 且 B 为 0 或 4 | 2 `Reset` |
+| A.bit3 | 3 `Vbat` |
+| A.bit4 | 4 `Rtc` |
+| A.bit5 | 5 `WatchdogOrException`，不能细分 |
+| 均未命中 | 0 `Unknown(0)`。本版没有返回 7…9 的分支，未知码保留为 `Unknown(u32)` |
+
+[核] 两份既有 DDR 样本的 11 个指纹字均匹配，A…D 依次为 `20 00 00 00`（十六进制），代入上述顺序均为 2。相邻 #94 是独立叶函数，按 B 和 C 归一上次关机原因，#92 则主动复位。查询不触发这两条路径。[未] 尚未在实板逐项触发并核对，单个归一值不能还原多种供电事件的先后次序。DRX、频段和 SIMDET 走共享 AT 通道，限制见[导出清单](oslo_inventory.md#radio-queries)。
+
 ---
 
 ## 7. Flash：FS_U/FS_B、ql_norflash 与 0x8F0000..0xE70000 占用
@@ -388,7 +408,7 @@ int ql_norflash_do_erase_4k(u32 addr, u32 len);
   5 个窗口的擦除（记账回读校验窗口：`[0xAA0000,0xACFFFF]`、`[0xAD0000,0xE6FFFF]`、`[0xF80000,0xFBFFFF]`、
   `[0xA90000,0xA9FFFF]`、`[0xF60000,0xF70000]`）；**这些是记账校验窗口，不是保护闸门**。
 
-### 7.2 FS_U / FS_B = littlefs v2；文件 API
+### 7.2 FS_U / FS_B 的 littlefs 1.1 盘面与 FDI 文件 API
 
 | | FS_U（`customer_fs.bin`） | FS_B（`customer_backup_fs.bin`） |
 |---|---|---|
@@ -435,13 +455,28 @@ int ql_norflash_do_erase_4k(u32 addr, u32 len);
   offset 重置）——或读内部 FD 表（`0x6CA1A30+44*(fp-1)+0x20` 绝对位置含 4 B 前缀、`+0x24` 大小，[推] 非导出）。
 * app 侧现状：app 的 `ql_*` 懒绑定表 FS 家族只有 `ql_fopen`/`ql_fclose`/`ql_fwrite`（无 `ql_fread/ql_fseek/ql_stat/ql_remove/ql_rename`）；
   app 自带 littlefs（`littlefs/lfs1.c`）与 `seek`/`tell` qstr → MicroPython 文件对象不走 OSLO `ql_fopen` 家族 [推]。
-* FDI 层用 FAT 风格元数据（dirent attrib/StartCluster/sector），OSLO p0..p5 无 `littlefs` 字符串（app 段才有）；
-  `ql_fopen` 与 FS_U littlefs 卷是否同一卷 **未证实 [未]**，不要默认它必然落到 FS_U。
-* `ql_fat_*` 22 个 = **FatFs over SDIO/SD**（`FAT_MountSD`）；`ql_fat_device_type_switch` = SD 卡拔插重初始化；
-  与 FS_U/FS_B 无关。
+* [核] 原包两卷头的版本字段是 `0x00010001`。FDI 用 FAT 风格元数据（dirent、attrib、StartCluster、sector），扇区基址是 `0xAD0000`，与上述两卷不同。见[存储路径](fota_abi.md#ota-storage)。
+* [核] `ql_fat_*` 共 19 项（#63…81），是单独的 FAT 路径，可到 SDIO 控制器。`ql_fat_device_type_switch` 能触发控制器重初始化，不用于识别 FDI 卷。
 * `quectel_nv_fat_*` = NVM 文件 API（`file_is_exist` `0x06A62078`、`write_file` `0x06A6208A`、`read_file` `0x06A622E2`、
   `delete_file` `0x06A628CE`）：
-  [核] 文件经 FDI 访问，格式 `[16 B 头][data]`，头 `{1, ?, crc32(data), len|0x55000000}`。读取校验 CRC32 和长度，写前比对相同则跳过。[未] 文件对应的物理卷及升级前后的保留策略。
+  [核] 文件经 FDI 访问，格式 `[16 B 头][data]`，头 `{1, ?, crc32(data), len|0x55000000}`。读取校验 CRC32 和长度，写前比对相同则跳过。[实板差分升级](fota_abi.md#ab-board)保留了一条哨兵。[未] 物理块映射及其他记录的保留策略。
+
+<a id="fdi-space"></a>
+
+#### FDI 剩余空间查询边界
+
+[核] #55…62 覆盖文件操作，#62 查单文件时以 `0x0680AC54 → 0x067E2EA8` 读取目录项。#444…447 管 NV 文件。核对 [475 项导出](oslo_exports.csv) 和容量相关的内部调用后，未找到能安全返回 FDI 卷剩余量与总量的导出。
+
+| 路径 | [核] 对照结果 |
+|---|---|
+| #74、#75 | 均转向另一套 FAT 的 `0x0680ED96`，扫描可能修改卷状态并触发脏扇区写回，见[底层路径](oslo_inventory.md#fat-space)。不调用这组接口或 #81 探测空间 |
+| FDI 内部剩余量 | `0x0680AD74` 在 `0x0680AD7E` 向 `0x0680AE54` 传 `([0x06B21848], −1, 0)`。正常等待路径经 `0x0675F088` 保留 −1，进入 `0x068483D0 → 0x06838720`，与 #62 共用信号量。获得后 `0x0680AD94 → 0x067E2BB4 → 0x0685A998`，最后在 `0x0680AD9E` 释放。无硬时限 |
+| 逐簇扫描 | `0x0685A998` 从簇号 2 起扫描到当前卷的排他上限。逐项调 `0x0685A36A`，遇 −2 计一个空闲簇，结果乘每簇扇区数再左移 9 位。分支可至 `0x0685C9AA → 0x0685C91E`，在 `0x0685C95C…66` 写全局扇区缓冲指针及当前卷、扇区号。内部 `quec_ufs_storage_freespace_get`（`0x06A93674`）直接走 `0x067E2BB4`，未见同一锁保护 |
+| 分区总量 | `0x0680ADB8` 对分区表 `P=0x06C95A40` 的 `+0x58/+0x5C` 两端点算末减首加 1。`0x06A93D5A` 的内部信息查询则直接相减，少算 1 字节。两者均未扣除卷开销，后者另调上述簇扫描 |
+
+[核] 两份 DDR 样本中，FDI 均已挂载，端点为 `0xAD0000…0xE6FFFF`，物理窗口长 3,801,088 B。卷索引 `[0x06B51BD9]=0`，`[0x06B51C18]=8` 扇区/簇，`[0x06B51C28]=920`。即使扫描的 918 个簇全部空闲，也只得到 3,760,128 B。**这个算术上限不能当成设备当前可用空间。**
+
+[推] 不开放 `Fs::space_info()`。绕开锁会与 OSLO 争用全局扇区缓冲，关中断遍历会干扰实时任务。业务需限制暂存量、处理短写及关闭错误，完整回读确认后再进入提交阶段。[未] 剩余可用字节、卷元数据开销及其他任务新增占用。
 
 ### 7.3 分区表与 0x8F0000..0xE70000 占用
 
@@ -535,7 +570,7 @@ int ql_norflash_do_erase_4k(u32 addr, u32 len);
 3. [未] 允许自动休眠后至真正进入 D2 的时延、PHY 转发对 D2 驻留和蜂窝 DRX 的实际影响。
 4. [未] 不同主机挂起策略下 USB remote wakeup、RNDIS 首包与复枚举行为。
 5. [未] 9 个保留项的实际内容、FS 文件 `name_max`、`Quec_FlashEraseRecord` 的 `X` 与块号换算关系、描述表 `+0x08/+0x0C` 字段语义。
-6. [未] `ql_fopen` 的 FDI 层与 FS_U littlefs 卷的对应关系及 `*.nvm` 实际归属，见 §7.2。
+6. [未] FDI 实际剩余容量、文件到物理块的映射及 `*.nvm` 实际归属，见[容量查询边界](#fdi-space)。
 
 ---
 

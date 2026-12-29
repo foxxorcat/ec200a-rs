@@ -26,8 +26,8 @@ FBF 结构：13 条描述符表 @ `0x1a814`（stride `0x34`）；数据区基址
 | RBLR | 0x8c3 | `0x040000` | 0x10000 | RAW | — | 引导 |
 | LOGO | 0x8ba | `0x050000` | 0x8920 | RAW | flash `0x50000` → RAM `0x06E401A0`（entry `0x06E402A4`） | 第二阶段 loader（含 LZMA 解压器 `0x06E453CC`） |
 | **OSLO** | **0x2e6** | **`0x060000`** | 0x5d4000 | LZMA | RAM `0x06000000..` | `FALCON_CP_MIFI_TX_lzma.bin`，解压后 6 段（§3.1） |
-| FS_U | 0xa4 | `0x670000` | 0xb0000 | RAW | — | 用户文件系统（**littlefs v2**，`block_size=0x1000`/`block_count=176`） |
-| FS_B | 0x34 | `0x720000` | 0x70000 | RAW | — | 备份文件系统（littlefs v2，`block_count=112`） |
+| FS_U | 0xa4 | `0x670000` | 0xb0000 | RAW | — | 用户文件系统（[原包 littlefs 盘面 1.1](fota_abi.md#ota-storage)，`block_size=0x1000`/`block_count=176`） |
+| FS_B | 0x34 | `0x720000` | 0x70000 | RAW | — | 备份文件系统（原包 littlefs 盘面 1.1，`block_count=112`） |
 | WIFI | 0x11 | `0x790000` | 0x22af0 | RAW | — | Wi-Fi 固件 |
 | CALW | 0x1 | `0x7c0000` | 0xffec | RAW | — | 校准 |
 | GRBI | 0x1dd | `0x7d0000` | 0x108018 | LZMA | — | 基带 |

@@ -335,6 +335,36 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 
 [核] `accept-demo` 刷后首次 `SYS` 和一次 Rust Panic 热复位后的 `SYS` 均读到型号 `EC200A`、固件 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905`，SN 只报告成功及 17 B。两次上电原码均为 `2 Reset`，关机原码均为 `0 Unknown(0)`。`heap_free()` 分别为 1,795,040 B 和 1,919,648 B。两次启动采样时点不同，原因码本身无法区分这两次复位，也不能从堆差值推算单项开销。
 
+<a id="runtime-health"></a>
+
+### 在线线程栈、共享堆与开机原因
+
+[核] ARM 两种模式都可直接调用 [`os_diag`](../../crates/ec200a-hal/src/os_diag.rs) 和 [`pm::boot_reason`](../../crates/ec200a-hal/src/pm.rs)。在 BETA0905 完成交接后，从开启 IRQ 的普通 SVC 任务采样。四个入口均检查底座指纹，无堆分配、等锁或关中断。返回值是各自采样时的副本，跨字段、跨调用都没有一致性保证。
+
+| 接口 | [核] 如何解读 |
+|---|---|
+| `os_diag::current_task_info()` | `TaskInfo` 含内核优先级 `priority`、原始状态 `state`、可回绕的调度次数 `run_count`、入口整数 `entry`、可用栈长 `stack_size` 和按实时 SP 得到的 `current_used`。另读系统创建环计数 `created_count`，不解引用环或名称。不扫描栈，适合常规采样 |
+| `os_diag::current_task_stack_stats()` | `StackStats` 的大小均以字节计。除 `stack_size`、`current_used` 外，`free_bytes` 为栈底连续 `0xEF` 前缀长，`peak_used` 为栈长减前缀长。两项均为 `Option<u32>`，仅在 `measured()` 为真时有值 |
+| `os_diag::heap_stats()` | `HeapStats` 提供 OSLO 共享池的 `total_bytes`、`used_bytes`、`free_bytes`、`peak_used` 和按固定池容量减峰值得到的 `min_free_bytes`。包括分配器开销。不能据此推断最大连续块、Rust APP 堆或文件系统余量 |
+| `pm::boot_reason()` | [#93](../abi/eth_pm_abi.md#boot-reason) 读取整机开机或复位原因，返回 `Result<pm::BootReason, pm::SnapshotError>`。保留 `Unknown(u32)`。`WatchdogOrException` 不能细分原因，`Reset` 也不能判定发起者。**不代表 D2 唤醒源**。原有 `sys` 和 `Pm` 方法保持兼容 |
+
+[核] `os_diag` 以 `FirmwareMismatch`、`WrongContext`、`InvalidTask`、`InvalidHeap` 区分指纹、调用上下文、线程或栈界、池或计数异常。堆采样中两次已用计数不符也会失败，不自动重试。`pm::boot_reason()` 的指纹不匹配返回 `SnapshotError::Unsupported`，不会调用 #93。
+
+[推] 下面的示例把“余量未知”和“采样失败”分开上报。业务按各线程的最坏负载设置阈值，不能将未知余量当作安全。
+
+```rust
+use ec200a_hal::os_diag;
+
+fn stack_margin() -> Result<Option<u32>, os_diag::Error> {
+    let stats = os_diag::current_task_stack_stats()?;
+    Ok(stats.free_bytes)
+}
+```
+
+[核] 扫描只覆盖本线程实时 SP 以下的完整对齐字，最多 16,384 次。栈超过 64 KiB、首字节已改变或直到 SP 都没有找到变化时，保留当前占用，水位和余量均为 `None`。栈底已改变可能表示余量耗尽。采样自身和抢占保存帧也会用栈，仅移动 SP 未写入的区域、恰好写成 `0xEF` 的数据可能使峰值偏低。详见[指令与并发边界](../abi/oslo_capabilities.md#runtime-diagnostics)。
+
+[推] 让每个 ThreadX 工作线程在低频检查点自行取样，再汇总副本。Embassy 任务共享执行器线程的栈。需要全系统名称与水位时，对已有转储使用 [`ec200a-cli stacks`](../tooling/dev_debug_toolchain.md#stacks)。[未] 新接口的板上耗时、调度抖动、峰值覆盖度及各复位源触发结果。
+
 ### 受控复位、关机和蜂窝恢复
 
 [核] 两种模式都提供 `sys::reboot(ShutdownReady::Drained) -> !` 与 `sys::power_down(ShutdownReady::Drained) -> !`。**#92 是无参复位，#91 是关机，HAL 固定 mode 1**。两者没有可依赖的成功返回值。只请求一次，异常返回则按秒休眠等待。没有写下载标记的路径。`Drained` 由应用主动声明，不能代替排空。仅限 IRQ 开启的控制任务，先停新请求、确认 NV 读回、关闭文件与共享网络、排空通信。关机前必须具备物理重新上电条件。[未] 受控复位和模式 1 关机的实板时间线。
@@ -419,7 +449,7 @@ fn check_local<'a, 'd>(fs: &'a mut Fs<'d>, len: u32, trusted_sha256: [u8; 32])
 
 ### NV v2 和显式 Panic 转存
 
-[核] [v2](../../crates/ec200a-hal/src/fs/nv/v2.rs) 仅接受 512 和 1,024 B。用 `NvWorkspace::new()` 在静态区常量初始化，分别占 1,074 / 2,098 B。由一个普通任务独占，避免在小栈上构造或搬动工作区。写前重扫 A/B，未知 I/O 或同序异文时拒写。独立文件保存 v1 和两档 v2，升级由应用显式读旧、写新、核对并保留旧槽。#445 仍会按原厂头分配 OSLO 堆。[核] 与 FOTA 暂存共用 FDI。[未] 物理块映射、容量余量与断电可靠性。详见[记录格式](roadmap_and_gaps.md#nv-扩容与跨复位记录)。
+[核] [v2](../../crates/ec200a-hal/src/fs/nv/v2.rs) 仅接受 512 和 1,024 B。用 `NvWorkspace::new()` 在静态区常量初始化，分别占 1,074 / 2,098 B。由一个普通任务独占，避免在小栈上构造或搬动工作区。写前重扫 A/B，未知 I/O 或同序异文时拒写。独立文件保存 v1 和两档 v2，升级由应用显式读旧、写新、核对并保留旧槽。#445 仍会按原厂头分配 OSLO 堆。[核] 与 FOTA 暂存共用 FDI。内部余量查询需无期限等锁，未提供 [`Fs::space_info()`](../abi/eth_pm_abi.md#fdi-space)。[未] 物理块映射、容量余量与断电可靠性。详见[记录格式](roadmap_and_gaps.md#nv-扩容与跨复位记录)。
 
 [核] 同一 EVB 上，`NV2` 以独立键 `accp23` 在两档空槽上各写两份不同的满载数据。下表从 `rtc::Instant` 取 #111 差值，按标称 32,768 Hz 换算。计时覆盖单次 `save` 及其内部回读，另做的逐字节 `load` 比较和同值保存不计入。
 

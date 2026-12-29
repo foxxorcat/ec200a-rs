@@ -97,8 +97,9 @@
 
 `ql_rtos_task_create`, `ql_rtos_task_delete`, `ql_rtos_task_yield`, `ql_rtos_task_get_current_ref`, `ql_rtos_task_change_priority`, `ql_rtos_task_get_priority`, `ql_rtos_task_sleep_ms`, `ql_rtos_task_sleep_s`, `ql_rtos_semaphore_create`, `ql_rtos_semaphore_wait`, `ql_rtos_semaphore_release`, `ql_rtos_semaphore_get_cnt`, `ql_rtos_semaphore_delete`, `ql_rtos_mutex_create`, `ql_rtos_mutex_lock`, `ql_rtos_mutex_try_lock`, `ql_rtos_mutex_unlock`, `ql_rtos_mutex_delete`, `ql_rtos_queue_create`, `ql_rtos_queue_wait`, `ql_rtos_queue_release`, `ql_rtos_queue_get_cnt`, `ql_rtos_queue_delete`, `ql_rtos_get_free_heap_size`, `ql_rtos_get_systicks`, `ql_rtos_flag_create`, `ql_rtos_flag_wait`, `ql_rtos_flag_release`, `ql_rtos_flag_delete`, `ql_rtos_task_suspend`, `ql_rtos_task_resume`, `ql_rtos_task_set_name`, `ql_rtos_task_get_stack_ptr`, `ql_rtos_disable_interrupts`, `ql_rtos_restore_interrupts`, `ql_rtos_task_set_context`, `ql_rtos_task_get_context`, `ql_rtos_timer_create`, `ql_rtos_timer_start`, `ql_rtos_timer_stop`, `ql_rtos_timer_delete`
 本仓库已验证并封装的：`task_create/sleep_ms`、`semaphore_create/wait/release/delete`、`get_systicks`
-（`crates/ec200a-sys/src/ffi.rs`；语义/返回码见 `docs/abi/boot_abi.md` §6.1）；`get_free_heap_size` 经低地址
-veneer（`MOV R12,#0x1211; BX R12`）目标不可静态解析，**未证实，不建议用**。
+（`crates/ec200a-sys/src/ffi.rs`；语义/返回码见 `docs/abi/boot_abi.md` §6.1）。
+
+[核] #23 `ql_rtos_get_free_heap_size` 通过低地址跳板 `0x1211` 读取 OSLO 共享池的计数差，池不可用时也可返回 0。当前线程栈与主池峰值可用 [`os_diag`](oslo_capabilities.md#runtime-diagnostics) 采样。
 
 ### 3.5 低功耗 / 电源（17）
 
