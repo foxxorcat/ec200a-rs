@@ -106,6 +106,8 @@ def control_contracts(target):
     # Runtime side effects are explicit calls in both modes. Only the async
     # API should depend on feature selection. Check each symbol independently.
     common = [
+        'audio::Audio::external', 'audio::Audio::internal', 'audio::Recorder::read_block',
+        'audio::Playback::write_block', 'audio::Playback::try_event',
         'console::write_all', 'console::Console::available', 'console::Console::try_read',
         'StaticCell::<u32>::new', 'StaticCell::<u32>::init', 'StaticCell::<u32>::try_init',
         'sys::reboot', 'sys::power_down', 'port3::Port3::open', 'console::Console::enter_download',
@@ -120,6 +122,7 @@ def control_contracts(target):
         cmd = arm_compiler(target / ('embassy' if features else 'sync'), *features)
         checks = [(path, None) for path in common]
         checks.extend((path, None if features else code) for path, code in [
+            ('audio::Playback::next_event', 'E0599'),
             ('net::async_io::AsyncUdpSocket::bind', 'E0433'),
             ('uart::Uart::new_async::<ec200a_hal::peripherals::Uart1>', 'E0599'),
             ('port3::Port3::enable_async', 'E0599'),
@@ -146,6 +149,8 @@ def contracts(target):
                            ('reuse_rts', 'E0499'), ('reuse_cts', 'E0499'),
                            ('wrong_cts', 'E0308'), ('pinless_flow', 'E0599'),
                            ('reuse_pcm_spi', 'E0499'), ('reuse_spi_pcm', 'E0499'),
+                           ('audio_spi_conflict', 'E0382'), ('audio_i2c_conflict', 'E0382'),
+                           ('send_record', 'E0277'), ('send_playback', 'E0277'),
                            ('debug_id', 'E0277'), ('display_id', 'E0277'),
                            ('debug_ids', 'E0277'), ('display_ids', 'E0277'),
                            ('oversized_nv', 'E0277'), ('reuse_fs', 'E0499'), ('reuse_pin', 'E0499'),
@@ -159,7 +164,9 @@ def contracts(target):
         codes = [d['code']['code'] for d in map(json.loads, proc.stderr.splitlines())
                  if d.get('code') and d['level'] == 'error']
         # Competing SPI1 and PCM reservations must collide on *all four* pads.
-        expected_codes = [expected] * (4 if case in ('reuse_pcm_spi', 'reuse_spi_pcm') else 1)
+        conflicts = {'reuse_pcm_spi': 4, 'reuse_spi_pcm': 4, 'audio_spi_conflict': 4,
+                     'audio_i2c_conflict': 2}
+        expected_codes = [expected] * conflicts.get(case, 1)
         if proc.returncode == 0 or codes != expected_codes:
             raise RuntimeError(f'{case} expected {expected_codes}, got {proc.stderr!r}')
         print(f'PASS: {case} rejected ({expected})', flush=True)
@@ -190,6 +197,10 @@ def main():
     subprocess.run(['rustc', '--edition=2024', '--test', HERE / 'eth_host.rs', '-o', eth],
                    cwd=ROOT, check=True)
     subprocess.run([eth, '--test-threads=1'], cwd=ROOT, check=True, timeout=30)
+    audio = out / ('audio_host.exe' if sys.platform == 'win32' else 'audio_host')
+    subprocess.run(['rustc', '--edition=2024', '--test', '--cfg', 'feature="embassy"',
+                    HERE / 'audio_host.rs', '-o', audio], cwd=ROOT, check=True)
+    subprocess.run([audio, '--test-threads=1'], cwd=ROOT, check=True, timeout=30)
     test_proxy.main()
 
 

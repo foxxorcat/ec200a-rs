@@ -383,6 +383,39 @@ pub fn shared_pcm_pads(mut p: Peripherals) -> Result<(), ec200a_hal::periph::Err
     Ok(())
 }
 
+pub async fn audio_contract(
+    p: Peripherals,
+    block: &mut [u8],
+) -> Result<u32, ec200a_hal::audio::Error> {
+    use ec200a_hal::{
+        audio::{self, Audio, Rate},
+        peripherals::PcmPins,
+    };
+    let _ = (audio::volume()?, audio::route()?, Audio::internal);
+    let pcm = PcmPins::reserve(p.gpio3, p.gpio4, p.gpio2, p.gpio1);
+    let mut device = Audio::external(pcm, p.i2c0, p.gpio35)?;
+    #[cfg(audio_spi_conflict)]
+    let _ = Spi::new_blocking(p.spi1, p.gpio1, p.gpio4, p.gpio3, p.gpio2, 0, 0);
+    #[cfg(audio_i2c_conflict)]
+    let _ = (p.i2c0, p.gpio35);
+    let n = device.recorder(Rate::Hz8000)?.read_block(block)?;
+    let mut play = device.playback(Rate::Hz8000)?;
+    play.write_block(&block[..n])?;
+    Ok(match play.try_event() {
+        Some(event) => event,
+        None => play.next_event().await,
+    })
+}
+
+#[cfg(any(send_record, send_playback))]
+pub fn audio_task_local() {
+    fn send<T: Send>() {}
+    #[cfg(send_record)]
+    send::<ec200a_hal::audio::Recorder<'static>>();
+    #[cfg(send_playback)]
+    send::<ec200a_hal::audio::Playback<'static>>();
+}
+
 pub fn modem_services(
     modem: &ec200a_hal::net::cellular::Modem,
     event: ec200a_hal::net::events::Event,

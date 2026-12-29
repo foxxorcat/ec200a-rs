@@ -55,6 +55,7 @@ mod compat02;
 mod io06;
 
 pub mod adc;
+pub mod audio;
 pub mod delay;
 pub mod download;
 pub mod fs;

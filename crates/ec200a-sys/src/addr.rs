@@ -73,6 +73,47 @@ pub const HANDOFF_R0_EXPECT: u32 = 0x06B5_1BBC;
 pub const RESOLVER_SLOT_ADDR: usize = 0x06BF_2F84;
 pub const RESOLVER_EXPECT: u32 = 0x06AC_B071;
 
+/// BETA0905 PCM Thumb entries, control bytes and instruction fingerprints.
+/// See docs/abi/audio_pcm_abi.md. Never use these on another firmware.
+pub mod audio {
+    pub const OPEN: usize = 0x06AD_A9E3;
+    pub const READ: usize = 0x06AD_AB2D;
+    pub const WRITE: usize = 0x06AD_AAEF;
+    pub const CLOSE: usize = 0x06AD_AA93;
+    pub const VOLUME: usize = 0x06AD_A9A3;
+    pub const PLAY_CB: usize = 0x06AD_AB6D;
+    pub const ROUTE: usize = 0x06B2_8678;
+    pub const CODEC: usize = 0x06B5_472C;
+    pub const MODE: usize = 0x06B3_8110;
+    pub const DEVICE: usize = 0x06B2_8234;
+    pub const PROFILE: usize = 0x06B2_823C;
+    pub const PLAYBACKS: usize = 0x06C0_DBDC;
+    pub const RECORDERS: usize = 0x06C0_DB74;
+    pub const PROBES: &[(usize, u32)] = &[
+        (0x06AD_A9E0, 0xE92D_BD10),
+        (0x06AD_AB2C, 0x2300_B538),
+        (0x06AD_AAEC, 0xB570_BD70),
+        (0x06AD_AA90, 0xB570_E7B3),
+        (0x06AD_A9A0, 0xB508_BF3A),
+        (0x06AD_AB6C, 0x4604_B5F8),
+        (0x06AD_AA64, 0x8040_F8CD), // #311 selects copying write mode
+        (0x0678_2B88, 0xF104_4641),
+        (0x0678_2E84, 0x2800_E642), // #317 installs track+0xD0
+        (0x0678_2FA4, 0x4628_4790), // callback ABI
+        (0x0678_1E44, 0x4FF7_E92D),
+        (0x0678_09A8, 0x6821_B16C),
+        (0x0677_CA18, 0x06B2_822C),
+        (0x0677_B17C, ROUTE as u32),
+        (0x06A6_1258, CODEC as u32),
+        (0x06A0_7E88, MODE as u32),
+        (0x0677_A0D4, DEVICE as u32),
+        (0x0677_B9D8, PROFILE as u32),
+        (0x0678_3378, PLAYBACKS as u32),
+        (0x0678_0018, RECORDERS as u32),
+        (super::RESOLVER_SLOT_ADDR, super::RESOLVER_EXPECT),
+    ];
+}
+
 /// Fixed BETA0905 PM instruction words and their PC-relative literals.
 /// Compare ALL code first, then the resolver, before any diagnostic load.
 pub mod pm {
