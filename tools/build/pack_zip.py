@@ -14,7 +14,7 @@ Policy: borrow the LAYOUT, never the IMAGES.
     (single-layer layout has no inner .bin); `platform_config.json` and
     `FLCN/hotfix.bin` are kept.  Per-entry zip metadata is copied from the source.
   * `--roundtrip`: nothing changed (pure BETA0002 content).
-    `--app app.bin` / `--raw raw.bin`: replace ONLY `app.bin` and the FBF APP
+    `--image app.bin` / `--raw raw.bin`: replace ONLY `app.bin` and the FBF APP
     window (BETA0905: data @0x1966a0, window 0x60000, descriptor @0x1a918,
     size@0x1a930, check32@0x1a948; everything else byte-identical to BETA0002).
   * HARD assertions: source FBF must be `*_BETA0905_fbf.bin` with 9,534,100 bytes
@@ -23,7 +23,7 @@ Policy: borrow the LAYOUT, never the IMAGES.
 
 Usage:
     python -B tools/build/pack_zip.py --roundtrip --out dist/bringup/..._orig_roundtrip.zip
-    python -B tools/build/pack_zip.py --app dist/bringup/app.bin --out dist/bringup/..._bringup.zip
+    python -B tools/build/pack_zip.py --image dist/bringup/app.bin --out dist/bringup/..._bringup.zip
 """
 
 import argparse
@@ -251,7 +251,7 @@ def main():
                     help='BETA0002 content source ZIP (default: %s)' % os.path.basename(SRC_DEFAULT))
     ap.add_argument('--layout-ref', help='also cross-check a local BETA0001 ZIP against the pinned layout')
     g = ap.add_mutually_exclusive_group(required=True)
-    g.add_argument('--app', help='NEW compressed APP image (LZMA-alone, real out-size in header)')
+    g.add_argument('--image', help='NEW compressed APP image (LZMA-alone, real out-size in header)')
     g.add_argument('--raw', help='NEW uncompressed APP image; compressed here and verified')
     g.add_argument('--roundtrip', action='store_true', help='no content change: pure BETA0002 pack (all files original)')
     ap.add_argument('--out', required=True, help='output ZIP path')
@@ -296,8 +296,8 @@ def main():
         app_info = {'mode': 'roundtrip', 'comp': len(app_src), 'raw': None, 'size': None, 'check32': None}
         emit('mode            : roundtrip (no content change; all files == BETA0002 originals)')
     else:
-        if args.app:
-            app_out = open(args.app, 'rb').read()
+        if args.image:
+            app_out = open(args.image, 'rb').read()
         else:
             raw = open(args.raw, 'rb').read()
             app_out = lzma_alone_compress(raw)

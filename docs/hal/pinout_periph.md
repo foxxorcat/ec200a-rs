@@ -2,7 +2,7 @@
 
 > **状态**　GPIO/ExtInt、UART、SPI、I2C、ADC、RTC、软件 WDT 已接入 FFI（`crates/ec200a-sys/src/addr.rs` + `ffi.rs`）
 > 与 HAL（`ec200a_hal` 片上驱动）。工程采用
-> `Peripherals`/`Peri` 强类型所有权与 `Blocking`/`Async` 双模式驱动，并由 `apps/periph_demo` 验证。
+> `Peripherals`/`Peri` 强类型所有权与 `Blocking`/`Async` 双模式驱动，并由 `examples/periph_demo` 验证。
 > 固件底座 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905`；
 > 物理脚以 Quectel QuecPython 官方 Pin 页 `EC200A/UC200A` 表为准，并用手册 Table 6 的专用外设脚、
 > 本机 `app.dec` 的 GPIO 映射表与 OSLO 反汇编交叉核对。分级：**[核]** = 反编译、字节 dump、官方文档原文或注明条件的实板记录直接确认；
@@ -620,7 +620,7 @@ Pin 42 (I2C_SDA) ──[4.7 kΩ]── VDD_EXT (Pin 7, 1.8 V)
 
 **复测顺序**　保持 USB 连接并逐行发送，每行用 CR 或 LF 结束，等当前命令完成。先 `PING`、`STATUS`、`PM`、`RTC`，按接线情况测 `ADC`、`ADC 0`、`ADC 1`。依表执行四条 `LOOP`，每条末尾必须有自己的 `PASS`。距上次 `RTC` 至少 10 秒再查 `RTC`。另行授权投票时执行 `PM VOTE`、`PM`、`PING`，核对已恢复禁睡。仅在明确允许复位时，最后才单独发 `WDT STALL`，看见提示后，在 30 秒内以 `WDT STALL CONFIRM` 作下一条命令。不要先发裸 `WDT`。复位后再查 `PING`、`STATUS`、`PM`。任一步出现拒绝、错误或超时，保存串口时间戳和心跳，停止后续有源测试。详见[时基、投票和复位判据](power_and_onchip_periph.md#73-单独安排的有副作用试验)。
 
-**[核] [环回代码](../../apps/periph_demo/src/loops.rs)与 EVB 实测**　`16c8915` 验证 UART、SPI 和初始 GPIO。修复版 `b8a3e58` 沿用原接线，COM19 自动探测通过后再次收到 PONG，`STATUS` 为 `ticks_5ms=1698 power_on_reason=2 power_down_reason=0`。GPIO 和 PWM 各执行一次。以下耗时用主机发送到收到完整 PASS 的单调钟差。
+**[核] [环回代码](../../examples/periph_demo/src/loops.rs)与 EVB 实测**　`16c8915` 验证 UART、SPI 和初始 GPIO。修复版 `b8a3e58` 沿用原接线，COM19 自动探测通过后再次收到 PONG，`STATUS` 为 `ticks_5ms=1698 power_on_reason=2 power_down_reason=0`。GPIO 和 PWM 各执行一次。以下耗时用主机发送到收到完整 PASS 的单调钟差。
 
 | 项目 | 实测 | 覆盖范围 |
 |---|---|---|

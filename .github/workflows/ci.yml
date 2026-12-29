@@ -64,7 +64,15 @@ jobs:
           cargo test --workspace --locked
       # These scripts use the locked SDK crates fetched above, including the host macros.
       - name: HAL, runtime and macros in sync and Embassy modes (serial rustdoc)
-        run: python -B tools/tests/feature_matrix.py
+        run: |
+          packages=(-p ec200a-hal -p ec200a-rt -p ec200a-macros)
+          for mode in sync embassy; do
+            echo "SDK mode: $mode"
+            features=()
+            if [[ "$mode" == embassy ]]; then features=(--all-features); fi
+            cargo clippy --locked "${packages[@]}" "${features[@]}" -- -D warnings
+            cargo doc --locked --no-deps -j1 "${packages[@]}" "${features[@]}"
+          done
       - name: ARM contracts and native HAL mocks
         run: python -B tools/tests/test_hal.py
       - name: Industrial parser, synthetic vendor inputs and documentation

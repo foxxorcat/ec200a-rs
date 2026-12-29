@@ -1,6 +1,6 @@
 //! ThreadX-backed `embassy` runtime (crate feature `embassy`).
 //!
-//! Enabled only when a consumer turns on `ec200a-rt/embassy`; `apps/bringup`
+//! Enabled only when a consumer turns on `ec200a-rt/embassy`; `examples/bringup`
 //! does not use it and stays completely embassy-free.
 //!
 //! # Design

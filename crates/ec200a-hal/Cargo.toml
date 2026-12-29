@@ -13,7 +13,7 @@ embedded-io = { version = "0.7" }
 embedded-io-async = { version = "0.7", optional = true }
 embedded-hal-async = { version = "1.0", optional = true }
 embassy-sync = { version = "0.8" }
-# The final binary selects the embassy-time tick rate (apps/net_demo enables
+# The final binary selects the embassy-time tick rate (examples/net_demo enables
 # tick-hz-1_000, matching ec200a-rt's time driver).
 embassy-time = { version = "0.5", optional = true }
 

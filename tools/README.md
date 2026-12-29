@@ -4,9 +4,9 @@
 
 ```text
 cargo --offline ec200a doctor
-cargo --offline ec200a build --app bringup
-cargo --offline ec200a size --app bringup --top 5
-cargo --offline ec200a flash --app bringup --dry-run
+cargo --offline ec200a build --example bringup
+cargo --offline ec200a size --example bringup --top 5
+cargo --offline ec200a flash --example bringup --dry-run
 ```
 
 [`doctor`](ec200a-cli/src/doctor.rs) 只读检查工具链和本地输入。[`size`](ec200a-cli/src/size.rs) 分析 ARM ELF 静态 RAM 和单帧下界，搭配 `--call-graph` 跟踪直接调用链。两者可加 `--json`，详见[诊断说明](../docs/tooling/dev_debug_toolchain.md#diagnostics)。
@@ -32,7 +32,7 @@ python -B tools/tests/check_docs.py
 
 - [test_hal.py](tests/test_hal.py) 编译 [ARM 契约](tests/hal_contracts.rs)、[线程宏模拟](tests/task_host.rs)、[主机外设测试](tests/hal_host.rs)和[以太网模拟](tests/eth_host.rs)，并调用可独立运行的 [test_proxy.py](tests/test_proxy.py)。[UDP 替身](tests/udp_mock.rs)由两套主机测试共用。
 - [CLI 集成测试](ec200a-cli/tests/project.rs)在仓库外构建[三种原样模板](../docs/tooling/quickstart.md#templates)，另验 [Embassy 与 ThreadX 探针](tests/embassy_entry.rs)和 [RMII 探针](tests/eth_entry.rs)。均做完整镜像检查、打包和离线预检。
-- [feature_matrix.py](tests/feature_matrix.py) 对默认同步、`embassy` 两组配置执行 Clippy 与单路 Rustdoc。在 SDK 根目录运行 `python -B tools/tests/feature_matrix.py`。
+- [双模式检查](../docs/hal/hal_api.md#如何验证)直接用 Cargo 对 HAL、运行时和入口宏执行 Clippy 与单路 Rustdoc。`test_hal.py` 同时核对 HAL 与运行时只暴露空的 `default` 和 `embassy`。
 - [test_industrial.py](tests/test_industrial.py) 在仓库外用 Embassy 模板构建[工业节点](tests/industrial_node.rs)，检查符号、静态工作区、独立锁文件、镜像和预检。加 `--host-only` 仅运行命令解析测试，不需要厂商材料。完整步骤见[集成探针](../docs/tooling/dev_debug_toolchain.md#industrial)。
 - [test_vendor_inputs.py](tests/test_vendor_inputs.py) 默认使用临时样本。将 `EC200A_VENDOR_CACHE` 指向含[原厂下载包](../vendor/README.md)的目录可额外验证真实缓存及复用，全程禁止网络回退。
 - [check_docs.py](tests/check_docs.py) 检查仓库内的 Markdown 相对链接和锚点。CLI 集成测试的工具与产物要求见[开发与测试](../README.md#开发与测试)。

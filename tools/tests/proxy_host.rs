@@ -26,7 +26,7 @@ mod error;
 mod io06;
 #[path = "../../crates/ec200a-hal/src/net/lwip.rs"]
 mod lwip;
-#[path = "../../apps/net_demo/src/proxy.rs"]
+#[path = "../../examples/net_demo/src/proxy.rs"]
 mod proxy;
 #[path = "../../crates/ec200a-hal/src/net/sync.rs"]
 mod sync;

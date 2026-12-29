@@ -135,7 +135,7 @@ fn probe_is_separate_from_download_and_dry_run() {
     let args = [
         "ec200a-cli",
         "flash",
-        "--app",
+        "--example",
         "net_demo",
         "--probe-console",
         "--timeout",

@@ -192,7 +192,7 @@ cargo --offline ec200a build --project ../my-board
 cargo --offline ec200a flash --manifest-path ../my-board/Cargo.toml --dry-run
 ```
 
-安装版可直接在应用目录操作。要选择其他输出目录，构建与预检应传入相同的 `--out-dir`。内置示例 `--app` 仅限仓内模式。
+安装版可直接在应用目录操作。要选择其他输出目录，构建与预检应传入相同的 `--out-dir`。内置示例 `--example` 仅限仓内模式。
 
 ```text
 ec200a-cli build --out-dir dist/custom

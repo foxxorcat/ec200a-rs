@@ -64,7 +64,7 @@ BETA0905 p4 偶地址。`ql_uart_register_tx_cb`（导出 #53，Thumb `0x06A54E5
 
 ## 3. 应用层行为
 
-### 3.1 `apps/bringup`
+### 3.1 `examples/bringup`
 
 1. `enable_tx()`（读旧值 → 写 1 → `dsb`）。
 2. `open()`：`ql_uart_open(3, 115200, 0)`；rc 记诊断块 `+0x14`。
@@ -75,7 +75,7 @@ BETA0905 p4 偶地址。`ql_uart_register_tx_cb`（导出 #53，Thumb `0x06A54E5
 5. 失败处理：`open` 返回负值（如 `-5`）时循环继续（`write_all` 返回 `-9`，每秒仍重试），**不复位**；
    `ql_rtos_task_create` 失败时 `[app+8]` 只记录错误码并返回，**不复位**。
 
-### 3.2 `apps/periph_demo` 的 RX 与黑匣子命令
+### 3.2 `examples/periph_demo` 的 RX 与黑匣子命令
 
 [核] 可用 `Port3::new(p.port3)` 包装已打开的 REPL。需要在任务入口打开端口时，用 `Port3::open(p.port3)` 获取[独占控制台](../../crates/ec200a-hal/src/console.rs)，它校验底座和任务上下文，打开 TX 门控和 REPL。仅后者提供消耗控制台并复位整机的 `enter_download()`。`read` / `write` 和 `embedded_io` 同步接口在任务上下文等待进展，写成功返回实际入环量，可能短写。发送整帧使用 Trait 的 `write_all`。`flush` 只确认 HAL 侧无积压，不能保证 USB 主机已收到。`release` 归还令牌，释放令牌不关闭全局 REPL。禁止与裸接口并发抢读。
 

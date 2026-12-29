@@ -87,7 +87,7 @@ mod worker;
 use periph::Error;
 use peripherals::{Gpio35, Peri};
 
-#[path = "../../apps/periph_demo/src/commands.rs"]
+#[path = "../../examples/periph_demo/src/commands.rs"]
 mod commands;
 
 #[test]
@@ -165,7 +165,7 @@ mod vote_test {
     use std::cell::{Cell, RefCell};
 
     mod command {
-        include!("../../apps/periph_demo/src/vote.rs");
+        include!("../../examples/periph_demo/src/vote.rs");
     }
     fn put_line(_: &[u8], _: &[u8]) {}
     fn put_err(_: &[u8], _: i32) {}

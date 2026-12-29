@@ -20,7 +20,7 @@ cargo --offline ec200a monitor --timestamps --reconnect
 
 ## net_demo
 
-[网络示例](../../apps/net_demo/src/main.rs)启动后等待驻网，尝试一次 IPv4 PDP 激活。弱网或无 SIM 卡时，启动时间可能超过 CLI 的 30 秒 `PING` 探测窗口。拨号失败后不会自动重拨。先看 `STATUS` 中的 `reg` 和 `online`，二者分别表示网络注册和数据连接状态。
+[网络示例](../../examples/net_demo/src/main.rs)启动后等待驻网，尝试一次 IPv4 PDP 激活。弱网或无 SIM 卡时，启动时间可能超过 CLI 的 30 秒 `PING` 探测窗口。拨号失败后不会自动重拨。先看 `STATUS` 中的 `reg` 和 `online`，二者分别表示网络注册和数据连接状态。
 
 ### 查询和联网
 
@@ -47,7 +47,7 @@ cargo --offline ec200a monitor --timestamps --reconnect
 
 ## periph_demo
 
-[外设示例](../../apps/periph_demo/src/main.rs)启动时回放崩溃记录，不主动驱动外部引脚。先做只读检查，再按实际接线选择测试。`LOOP`、`PM VOTE` 和 `WDT` 系列必须按[完整命令行](../../apps/periph_demo/src/commands.rs)发送。
+[外设示例](../../examples/periph_demo/src/main.rs)启动时回放崩溃记录，不主动驱动外部引脚。先做只读检查，再按实际接线选择测试。`LOOP`、`PM VOTE` 和 `WDT` 系列必须按[完整命令行](../../examples/periph_demo/src/commands.rs)发送。
 
 ### 只读观测
 

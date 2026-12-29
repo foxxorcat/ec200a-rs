@@ -21,7 +21,8 @@ EC200A-CNHA（ASR1803S，ARMv7-R）的首个公开源码版本，适配 BETA0905
 
 ### 示例与诊断
 
-- [核] 五个内置应用和三套模板统一使用入口宏与安全控制台。四个零分配应用整包禁止 `unsafe`。`embassy_demo` 仅在 [堆初始化](apps/embassy_demo/src/alloc_setup.rs) 中保留一处，两个后台线程示例改用 `spawn_task!`。异常钩子写入前核对三处完整指令与重放字面量。
+- [核] 五个内置示例位于 [examples/](examples/)，各自保留独立的 Cargo 包。仓内 `build`、`flash` 和 `size` 统一使用 `--example <name>`。独立工程仍可在项目目录直接运行命令或指定 `--project`。
+- [核] 五个内置应用和三套模板统一使用入口宏与安全控制台。四个零分配应用整包禁止 `unsafe`。`embassy_demo` 仅在 [堆初始化](examples/embassy_demo/src/alloc_setup.rs) 中保留一处，两个后台线程示例改用 `spawn_task!`。异常钩子写入前核对三处完整指令与重放字面量。
 - [核] 镜像检查新增 S4，跟踪宏生成的启动路径。`size --call-graph` 单列异步主任务的 `poll`，保留间接调用标记。[未] 新镜像尚未在板上复测串口、堆、线程和异常捕获。
 
 ### 栈占用

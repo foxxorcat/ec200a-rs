@@ -296,7 +296,7 @@ mV     = floor(scaled × 139 / 39)
 
 ## 7. 现有 EVB 验收
 
-[核] 2026-12-27（UTC+8），[periph_demo](../../apps/periph_demo/src/main.rs) `f77ecf0` 经[一次全包下载和周期 PING](../tooling/dev_debug_toolchain.md)启动。COM19 于 21:12:59.242 打开，在 21:13:12.389 关闭。第 7.1 节的 13 条命令逐条等待应答，全部符合预期。诊断期间未发出 WDT、校时、睡眠策略变更或持久配置写入命令。ADC 采样仍包含第 2 节所述的 PMIC 总线操作。
+[核] 2026-12-27（UTC+8），[periph_demo](../../examples/periph_demo/src/main.rs) `f77ecf0` 经[一次全包下载和周期 PING](../tooling/dev_debug_toolchain.md)启动。COM19 于 21:12:59.242 打开，在 21:13:12.389 关闭。第 7.1 节的 13 条命令逐条等待应答，全部符合预期。诊断期间未发出 WDT、校时、睡眠策略变更或持久配置写入命令。ADC 采样仍包含第 2 节所述的 PMIC 总线操作。
 
 ### 7.1 无须接线的观测顺序
 
@@ -397,7 +397,7 @@ RNG PCG32 non-crypto seed=42 0xcaa87230 0xc7a95d44 0x1eb4d0ae 0xfbcfed44
 
 [核] [三线环回](pinout_periph.md#55-汇总接线表)中，GPIO28 → GPIO29 的电平、等待取消、重新武装及独立上升和下降沿两版均通过。首版 PWM 连续窗口为 32,643 tick、1 次回调。保持同一接线和原厂 PWM 参数，修复后先在 EXTI 关闭时采样，再单独计数，分别实测 **33 次电平跃迁、32 次回调、32 次重武装**。两项均满足 28…36 的判据。UART1 同步、异步两代 Trait 及 SPI0 取消后复用通过。上电无新增引脚接管或 PM 写入。
 
-**[核] [PM VOTE](../../apps/periph_demo/src/vote.rs)**　USB 活跃时，依次取五份快照再输出。五次均通过 56 个探针检查，`PMEnableSleep=1`、`usb_busy=1`、`system_sleep=0`、`shallow=249236`、`D2=0`。bit1 始终置位，bit3 随总闸和票数变化。
+**[核] [PM VOTE](../../examples/periph_demo/src/vote.rs)**　USB 活跃时，依次取五份快照再输出。五次均通过 56 个探针检查，`PMEnableSleep=1`、`usb_busy=1`、`system_sleep=0`、`shallow=249236`、`D2=0`。bit1 始终置位，bit3 随总闸和票数变化。
 
 | 阶段 | autosleep | nodes | blockers | bit3 QSCLK | bit6 USB_BUSY |
 |---|---:|---:|---|---:|---:|
@@ -409,7 +409,7 @@ RNG PCG32 non-crypto seed=42 0xcaa87230 0xc7a95d44 0x1eb4d0ae 0xfbcfed44
 
 [核] 单独复查 `PM` 仍为禁睡、零票、`0x4a`，`PING` 返回 PONG。自本组初查至复查浅睡返回 246,725 → 249,242（+2,517），D2 始终为 0。持票时失去 USB 的清理和底座失败分支仅通过主机模拟。[未] 试验不覆盖热拔、实际深睡或功耗。
 
-**[核] [WDT STALL](../../apps/periph_demo/src/active.rs)**　与裸 `WDT` 共享每次启动唯一有效机会。第一行只提示，30 秒内的下一条完整命令须为 `WDT STALL CONFIRM`。此次收到提示 1.238 ms 后确认一次，配置 10 s 软件狗。两个任务各持一槽，第三窗口同伴故意停报，监督器锁存缺席，命令任务暂停，心跳继续，APP 未直接调用复位接口。
+**[核] [WDT STALL](../../examples/periph_demo/src/active.rs)**　与裸 `WDT` 共享每次启动唯一有效机会。第一行只提示，30 秒内的下一条完整命令须为 `WDT STALL CONFIRM`。此次收到提示 1.238 ms 后确认一次，配置 10 s 软件狗。两个任务各持一槽，第三窗口同伴故意停报，监督器锁存缺席，命令任务暂停，心跳继续，APP 未直接调用复位接口。
 
 | 主机观测时间 (12 月 27 日) | 相对第三窗口 (s) | 事件 |
 |---|---:|---|

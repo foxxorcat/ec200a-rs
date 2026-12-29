@@ -12,6 +12,12 @@ fn reject_ambiguous_flags_and_timeouts() {
         ))
         .map(|args| args.command)
     };
+    for example in project::EXAMPLES {
+        for command in ["build", "size", "flash --dry-run"] {
+            assert!(parse(&format!("{command} --example {example}")).is_ok());
+            assert!(parse(&format!("{command} --example {example} --project dir")).is_err());
+        }
+    }
     for ok in [
         "build",
         "size",
@@ -29,27 +35,27 @@ fn reject_ambiguous_flags_and_timeouts() {
         "init app --sdk-tag v1 --sdk-branch main",
         "new app --sdk-tag v1 --sdk-rev abc",
         "doctor --build",
-        "size --app bringup --project dir",
-        "size --app bringup --elf raw",
+        "size --example bringup --project dir",
+        "size --example bringup --elf raw",
         "size --elf raw --build",
-        "size --app bringup --out-dir foo",
+        "size --example bringup --out-dir foo",
         "size --elf raw --top -1",
         "init --template bringup-eth",
         "init project --template typo",
         "new project --template typo",
         "new project --template embassy --template sync",
-        "flash --app --dry-run",
-        "flash --app net_demo --dryrun",
-        "flash --app net_demo --dry-run --dry-run",
-        "flash --app net_demo --app os_demo",
-        "flash --app net_demo --skip-boot --repl-port COM19",
-        "flash --app invalid",
-        "flash --no-flash-tools --app net_demo",
-        "flash --dry-run --no-flash-tools --swd-console file --app net_demo",
-        "flash --app os_demo --project dir",
-        "flash --app net_demo --out-dir dir",
-        "build --manifest-path project --app os_demo",
-        "flash --app net_demo --repl-port COM0",
+        "flash --example --dry-run",
+        "flash --example net_demo --dryrun",
+        "flash --example net_demo --dry-run --dry-run",
+        "flash --example net_demo --example os_demo",
+        "flash --example net_demo --skip-boot --repl-port COM19",
+        "flash --example invalid",
+        "flash --no-flash-tools --example net_demo",
+        "flash --dry-run --no-flash-tools --swd-console file --example net_demo",
+        "flash --example os_demo --project dir",
+        "flash --example net_demo --out-dir dir",
+        "build --manifest-path project --example os_demo",
+        "flash --example net_demo --repl-port COM0",
         "ramdump --port COM1/other --out dir",
         "gdb --ramdump dir --crash log",
         "gdb --stdio --listen 127.0.0.1:0 --crash log",
@@ -64,9 +70,9 @@ fn reject_ambiguous_flags_and_timeouts() {
     }
     for bad in ["0", "-1", "86401", "invalid"] {
         assert!(parse(&format!("ramdump --out dir --block-timeout {bad}")).is_err());
-        assert!(parse(&format!("flash --app net_demo --timeout {bad}")).is_err());
+        assert!(parse(&format!("flash --example net_demo --timeout {bad}")).is_err());
     }
-    let Cli::Flash(a) = parse("flash --dry-run --app net_demo").unwrap() else {
+    let Cli::Flash(a) = parse("flash --dry-run --example net_demo").unwrap() else {
         panic!()
     };
     assert!(a.dry_run);
@@ -75,7 +81,7 @@ fn reject_ambiguous_flags_and_timeouts() {
         assert!(parse(&format!("init --offline project --template {template}")).is_ok());
         assert!(parse(&format!("new project --template {template}")).is_ok());
     }
-    assert!(parse("flash --app net_demo --dry-run --no-flash-tools").is_ok());
+    assert!(parse("flash --example net_demo --dry-run --no-flash-tools").is_ok());
     assert_eq!(a.timeout, 180);
     assert!(parse("gdb --session --stdio").is_ok());
     let port = if cfg!(windows) {

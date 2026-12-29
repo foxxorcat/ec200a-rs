@@ -18,16 +18,16 @@ const LIMIT: u32 = 0x07470000;
 const NOTE: &str = "Single-function static frame lower bounds from recognized ARM/Thumb-2 entry instructions only. Excludes later or dynamic adjustments, call chains, indirect calls, recursion and OSLO stack use.";
 
 #[derive(clap::Args)]
-#[command(group(clap::ArgGroup::new("input").args(["app", "manifest_path", "elf"])))]
+#[command(group(clap::ArgGroup::new("input").args(["example", "manifest_path", "elf"])))]
 pub struct Options {
-    /// Existing SDK example in dist/<app>.
-    #[arg(long, value_parser=project::APPS)]
-    app: Option<String>,
+    /// Existing SDK example in dist/<example>.
+    #[arg(long, value_parser=project::EXAMPLES)]
+    example: Option<String>,
     /// Standalone project or its Cargo.toml (default: current directory).
     #[arg(long = "project", visible_alias = "manifest-path", value_name = "DIR")]
     manifest_path: Option<PathBuf>,
     /// Custom output directory of an external project.
-    #[arg(long, conflicts_with_all = ["app", "elf"])]
+    #[arg(long, conflicts_with_all = ["example", "elf"])]
     out_dir: Option<PathBuf>,
     /// Inspect a linked ARM ELF directly, without a project or vendor SDK inputs.
     #[arg(long, conflicts_with = "build")]
@@ -69,6 +69,8 @@ struct Frame {
 }
 #[derive(Serialize)]
 struct Report {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    example: Option<String>,
     base: u32,
     limit: u32,
     capacity_bytes: u32,
@@ -241,6 +243,7 @@ fn measure(
         let _ = demangle(path, &mut frames);
     }
     Ok(Report {
+        example: None,
         base: BASE,
         limit: LIMIT,
         capacity_bytes: LIMIT - BASE,
@@ -290,7 +293,7 @@ pub fn run(a: Options, sdk_root: Option<&Path>) -> Result<()> {
     } else {
         let sdk = crate::Sdk::discover(sdk_root)?;
         let p = project::Source {
-            app: a.app,
+            example: a.example.clone(),
             manifest_path: a.manifest_path,
             out_dir: a.out_dir,
         }
@@ -311,6 +314,7 @@ pub fn run(a: Options, sdk_root: Option<&Path>) -> Result<()> {
         a.call_graph,
         a.entry.as_deref(),
     )?;
+    report.example = a.example;
     let bin = path.with_file_name("app.bin");
     if bin.is_file() {
         report.app_bin_bytes = Some(bin.metadata()?.len());

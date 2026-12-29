@@ -210,7 +210,7 @@ pub fn new(options: New, sdk: &Sdk) -> Result<()> {
     Ok(())
 }
 
-pub(crate) const APPS: [&str; 5] = [
+pub(crate) const EXAMPLES: [&str; 5] = [
     "bringup",
     "embassy_demo",
     "os_demo",
@@ -221,13 +221,13 @@ pub(crate) const APPS: [&str; 5] = [
 #[derive(clap::Args)]
 pub struct Source {
     /// Built-in SDK example.
-    #[arg(long, conflicts_with="manifest_path",value_parser=APPS)]
-    pub(crate) app: Option<String>,
+    #[arg(long, conflicts_with="manifest_path",value_parser=EXAMPLES)]
+    pub(crate) example: Option<String>,
     /// Standalone project directory or Cargo.toml (default: current directory).
     #[arg(long, visible_alias = "project", value_name = "PATH")]
     pub(crate) manifest_path: Option<PathBuf>,
     /// Exact external output directory. Default: <project>/dist/<binary>.
-    #[arg(long, conflicts_with = "app", value_name = "DIR")]
+    #[arg(long, conflicts_with = "example", value_name = "DIR")]
     pub(crate) out_dir: Option<PathBuf>,
 }
 
@@ -255,14 +255,14 @@ pub struct Project {
 }
 impl Source {
     pub fn resolve(&self, sdk: &Sdk) -> Result<Project> {
-        if let Some(app) = &self.app {
+        if let Some(example) = &self.example {
             ensure!(
                 sdk.repo,
-                "--app requires an ec200a-rs checkout. Use --sdk-root DIR or build a standalone project with --project DIR"
+                "--example requires an ec200a-rs checkout. Use --sdk-root DIR or build a standalone project with --project DIR"
             );
             return Ok(Project {
-                name: app.clone(),
-                dist: sdk.root.join("dist").join(app),
+                name: example.clone(),
+                dist: sdk.root.join("dist").join(example),
                 manifest: None,
                 target: sdk.root.join("target"),
             });
@@ -321,6 +321,15 @@ impl Source {
     }
 }
 impl Project {
+    pub fn label(&self) -> String {
+        let kind = if self.manifest.is_none() {
+            "example"
+        } else {
+            "app"
+        };
+        format!("{kind}={}", self.name)
+    }
+
     // A user supplied --out-dir may contain a perfectly valid package for
     // another checkout with the same bin name. Verify ownership before staging.
     pub fn check_output(&self) -> Result<()> {

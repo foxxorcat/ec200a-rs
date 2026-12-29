@@ -88,7 +88,7 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
      rc 记入诊断块 `+0x0c` 并返回（**无论 rc 是否为 0，都不复位**）。
 * 任务入口 `rust_task_stub`：Thumb `movw/movt r12,#rust_main; bx r12`（把 r0 原样传给 `rust_main`）。
 * [核] 运行时默认导出的[入口宏](../../crates/ec200a-macros/src/lib.rs)提供 `.keep` 和 `rust_main`。宏生成的 `extern "C" fn(usize) -> !` 忽略 r0，调用无参 Rust 函数。头、Thumb 桩、任务参数和交接校验仍由运行时提供。手写入口保持可用。
-* [核] 五个内置镜像都由宏导出 `rust_main`。[bringup](../../apps/bringup/src/main.rs) 与 [net_demo](../../apps/net_demo/src/main.rs) 直接用 `#[ec200a_rt::entry]`，后者先完成同步驻网和拨号，再启动 `Executor::run`。`embassy_demo`、`os_demo`、`periph_demo` 由 `#[embassy_executor::main(...)]` 生成同步外层，首轮调度才执行异步 `main`。应用不再自行定义 C 入口或链接锚点。
+* [核] 五个内置镜像都由宏导出 `rust_main`。[bringup](../../examples/bringup/src/main.rs) 与 [net_demo](../../examples/net_demo/src/main.rs) 直接用 `#[ec200a_rt::entry]`，后者先完成同步驻网和拨号，再启动 `Executor::run`。`embassy_demo`、`os_demo`、`periph_demo` 由 `#[embassy_executor::main(...)]` 生成同步外层，首轮调度才执行异步 `main`。应用不再自行定义 C 入口或链接锚点。
 * [核] [镜像检查 S4](../../tools/build/check_image.py) 从 ABI 符号沿真实跳转跟到 Rust 入口。启动执行器的镜像还要验证适配器与 `embassy::run`，异步主任务必须在启动闭包中同时找到对应 `poll` 地址和 `Executor::spawn` 分支。O2、N2/N3 核对 ThreadX 实际取得的宏跳板与工作函数间的直接分支。中断和下载路径沿用原检查。
 * 失败语义：`[app+8]` 返回后 `quec_open` 任务被删（`0x06854266` 末尾 `b.w 0x6A86522`），
   因此所有 USB 收发必须在**新建的 Rust 任务**里做；若建任务失败，仅记录错误码，OSLO/COM15 AT 口继续存活。

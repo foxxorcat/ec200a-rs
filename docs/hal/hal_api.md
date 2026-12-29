@@ -59,7 +59,7 @@ fn main() -> ! {
 
 [核] 在 ARM 任务入口中可用 `Port3::open(p.port3)` 获取[独占控制台](../../crates/ec200a-hal/src/console.rs)，它检查 BETA0905 resolver、CPU 模式、IRQ 和当前任务。普通收发通过 `Port3`，只有独占控制台有消耗自身的 `enter_download() -> !`。该方法会写下载标记并复位整机。先确认授权、停止新请求、排空存储与通信。裸 `Port3` 令牌不提供此方法。
 
-[核] 五个内置示例与三套模板都使用入口宏和安全控制台。`bringup` 与 `net_demo` 采用同步入口，后者在同步驻网和拨号结束后通过 `Executor::run` 启动异步服务。其余三个示例使用下方的异步入口。四个零分配应用与三套模板都启用 `#![forbid(unsafe_code)]`。只有 [`embassy_demo` 的堆初始化](../../apps/embassy_demo/src/alloc_setup.rs) 需要把链接器保留区交给 `LlffHeap`。该包默认拒绝 `unsafe`，仅允许这一处原始内存交接，并以原子标记拒绝重复初始化。
+[核] 五个内置示例与三套模板都使用入口宏和安全控制台。`bringup` 与 `net_demo` 采用同步入口，后者在同步驻网和拨号结束后通过 `Executor::run` 启动异步服务。其余三个示例使用下方的异步入口。四个零分配应用与三套模板都启用 `#![forbid(unsafe_code)]`。只有 [`embassy_demo` 的堆初始化](../../examples/embassy_demo/src/alloc_setup.rs) 需要把链接器保留区交给 `LlffHeap`。该包默认拒绝 `unsafe`，仅允许这一处原始内存交接，并以原子标记拒绝重复初始化。
 
 [核] `Console::available()` 查询待收长度。`try_read(&mut buf)` 最多读取一批，空环或空缓冲返回 `Ok(0)`，负返回码和越界长度报错。两者适合需要保持原轮询周期的命令行。开口后可从不同任务调用 `ec200a_hal::console::write_all(bytes)`，它最多尝试 64 次入环，返回最后一次写入的字节数或负状态。短写时其他任务的输出可能穿插，入环成功不代表主机已收到。需要按字节流语义处理完整写入时使用 `embedded_io::Write::write_all`。
 
@@ -233,7 +233,7 @@ let _pcm = PcmPins::reserve(p.gpio3, p.gpio4, p.gpio2, p.gpio1);
 
 - [核] UART 和 Port3 暂无数据时等待，非空写返回 0 时让出任务再试。环满或内部错误 `-8` 仍上报。异步 Port3 Trait 首次非空读会尝试注册，直接调用 `read_async` 时未注册可按 5 ms 回退轮询。裸 `port3::read` 为非阻塞，返回 0 表示暂时为空。启动胶水使用的 `unsafe` 自由函数与拥有令牌的 API 不可并发抢读。见 [USB 与硬件 UART](../abi/usb_port3.md)。
 - [核] 网络先 `net::init()`，异步再 `net::async_io::init()`。非空 TCP 读得到 `Ok(0)` 表示 EOF。异步 `EAGAIN` 交给 reactor，`EINTR` 重试。非空发送零进度返回 `WriteZero`。`Error::Socket(errno)` 保留实际正 errno，`Error::WriteZero.code()` 的 `-5` 为 HAL 诊断值。穷举 `net::Error` 的调用点须处理新增变体。串口和 TCP 的 `flush` 只表示 HAL 无积压，无法证明线路送达或对端 ACK。
-- [核] BETA0905 在 `0x0663AC54` 清除提前关闭的监听器所关联的子连接本地端口。同步和异步 `accept` 直接用生命周期约束这一顺序，保留原方法名。显式类型改写为 `TcpStream<'_>` / `AsyncTcpStream<'_>`。同一监听器一次持有一条接入流，子流释放后才能再次接入。出向 `connect` 不借用父监听器，可保存为 `'static` 流。见 [lwIP 证据](../net/net_abi.md)、[LAN](../../apps/net_demo/src/lan.rs) 与 [代理](../../apps/net_demo/src/proxy.rs)。
+- [核] BETA0905 在 `0x0663AC54` 清除提前关闭的监听器所关联的子连接本地端口。同步和异步 `accept` 直接用生命周期约束这一顺序，保留原方法名。显式类型改写为 `TcpStream<'_>` / `AsyncTcpStream<'_>`。同一监听器一次持有一条接入流，子流释放后才能再次接入。出向 `connect` 不借用父监听器，可保存为 `'static` 流。见 [lwIP 证据](../net/net_abi.md)、[LAN](../../examples/net_demo/src/lan.rs) 与 [代理](../../examples/net_demo/src/proxy.rs)。
 
 ```rust
 use ec200a_hal::{
@@ -254,7 +254,7 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 
 ### 蜂窝查询、短信和 USB 网络
 
-[核] 这些接口复用 `net`。在 IRQ 开启的任务中调用同步查询，把可能阻塞的操作放在工作线程，参见 [`net_demo`](../../apps/net_demo/src/main.rs)。回调只入队和唤醒。应用按需取值，不在启动日志里输出设备标识、短信或 APN。
+[核] 这些接口复用 `net`。在 IRQ 开启的任务中调用同步查询，把可能阻塞的操作放在工作线程，参见 [`net_demo`](../../examples/net_demo/src/main.rs)。回调只入队和唤醒。应用按需取值，不在启动日志里输出设备标识、短信或 APN。
 
 | 用途 | [核] HAL 接口与边界 |
 |---|---|
@@ -430,36 +430,35 @@ cargo fmt --all --check
 cargo check --workspace --all-targets --offline --locked
 cargo clippy --workspace --all-targets --offline --locked -- -D warnings
 cargo test --workspace --offline --locked
-cargo clippy -p ec200a-hal --offline --locked -- -D warnings
-cargo clippy -p ec200a-hal --all-features --offline --locked -- -D warnings
+cargo clippy -p ec200a-hal -p ec200a-rt -p ec200a-macros --offline --locked -- -D warnings
+cargo clippy -p ec200a-hal -p ec200a-rt -p ec200a-macros --all-features --offline --locked -- -D warnings
 $env:RUSTDOCFLAGS = '-D warnings'
-cargo doc -p ec200a-hal --no-deps --offline --locked
-cargo doc -p ec200a-hal --all-features --no-deps --offline --locked
+cargo doc -p ec200a-hal -p ec200a-rt -p ec200a-macros --no-deps -j1 --offline --locked
+cargo doc -p ec200a-hal -p ec200a-rt -p ec200a-macros --all-features --no-deps -j1 --offline --locked
 python -B tools/tests/test_hal.py
-python -B tools/tests/feature_matrix.py --list
 ```
 
 [核] 裸机没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py)基于 ARM 元数据编译[正向契约](../../tools/tests/hal_contracts.rs)，验证同步和异步入口、线程宏、控制接口及两版 Trait。47 项反例逐项核对错误，包括静态槽生命周期与跨线程约束 2 项、入口宏 9 项、线程捕获与所有权 3 项、默认模式拒绝异步套接字和串口 3 项，其余 30 项覆盖独占控制台与引脚复借、UART2 流控错接、SPI1 与 PCM 四脚互斥、监听器寿命、NV 容量、隐私标识、WDT 令牌及禁止的接口。
 
 [核] [线程测试](../../tools/tests/task_host.rs)用真实 `Task` 和模拟 FFI 验证并发争用、抢占、迟到回调、创建失败、参数校验与析构，共 4 项。另有[以太网测试](../../tools/tests/eth_host.rs) 5 项，交叉核对两份 CSV 的 13 个符号和 HAL 使用的 8 个入口，验证底座指纹、空对象拦截、MDIO 超时、网卡注册及路由选择、配置双份回读。主机用[外设模拟](../../tools/tests/hal_host.rs) 执行 50 个测试，含静态槽重复初始化、构造器重入、16 线程竞争和 [蜂窝模拟](../../tools/tests/modem_host.rs) 的身份分项错误、NITZ、短信和 USBNET 查询，以及流控脚设置与已开拒绝处理。还覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/tests/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
 
-[核] [矩阵脚本](../../tools/tests/feature_matrix.py)读取 `cargo metadata --no-deps`，断言 HAL 和运行时都仅有空 `default` 与 `embassy`。去掉 `--list`，对两个模式的 HAL、运行时和入口宏依次执行 Clippy 和单路 Rustdoc `--no-deps`，均带 `--offline --locked` 和 `-D warnings`。[公开 CI](../../.github/workflows/ci.yml) 同步执行这两组检查和工作区全目标 Clippy。
+[核] `test_hal.py` 读取 `cargo metadata --no-deps`，断言 HAL 和运行时都仅有空 `default` 与 `embassy`。[公开 CI](../../.github/workflows/ci.yml) 直接用 Cargo 对默认同步与全功能异步两种模式运行 Clippy 和单路 Rustdoc，均拒绝警告。
 
-[核] Windows Rust 1.97.1 下两种模式均通过。MinGW GNU ld 2.39 曾在部分主机脚本链接时报告 `corrupt .drectve at end of def file`，本次在隔离目录用 LLVM LLD 检查根工作区及两种模式。下表使用常规工具链按[构建规范](../../AGENTS.md)重建，比较 LZMA 压缩后的 `app.bin`。两份锁文件未变。五个应用都通过新增的入口路径检查 S4。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每包 ZIP 检查 23 项、原包回环 22 项均通过。
+[核] Windows Rust 1.97.1 下两种模式均通过。MinGW GNU ld 2.39 曾在部分主机脚本链接时报告 `corrupt .drectve at end of def file`，本次在隔离目录用 LLVM LLD 检查根工作区及两种模式。下表使用常规工具链按[构建规范](../../AGENTS.md)重建，比较 LZMA 压缩后的 `app.bin`。固件锁文件未变。五个示例都通过入口路径检查 S4。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每包 ZIP 检查 23 项、原包回环 22 项均通过。
 
-| 应用 | `d38bc6b` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 当前 `app.bin` 的 SHA-256 |
+| 示例 | `d641e8d` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 当前 `app.bin` 的 SHA-256 |
 |---|---:|---:|---:|---:|---|
-| bringup | 1,506 | 1,738 | +232 | 34 | `8dfc5fa4dc739b5e2048a3e147325346ab1daa37d2a0bbbce20a31132a8da8a2` |
-| embassy_demo | 7,049 | 8,355 | +1,306 | 43 | `da18f783ad29b318cf04993dd2398effa5d871dd6119dec9320023f0989ea715` |
-| os_demo | 3,835 | 6,221 | +2,386 | 37 | `49c6780cfd4aa1b07c61de1143c9b35ef07507e4b4d3ac78f6e782a0d7dba4ec` |
-| net_demo | 52,933 | 55,182 | +2,249 | 46 | `361e155f0eab28205a5ec38669344102106300801e013aab708578dda23dc0cb` |
-| periph_demo | 28,241 | 30,319 | +2,078 | 42 | `ccf222dc16582fb48ac045f38d022ab2c664c504f78d6960d0c8e1b068ded2e7` |
+| bringup | 1,738 | 1,738 | 0 | 34 | `8dfc5fa4dc739b5e2048a3e147325346ab1daa37d2a0bbbce20a31132a8da8a2` |
+| embassy_demo | 8,355 | 8,355 | 0 | 43 | `da18f783ad29b318cf04993dd2398effa5d871dd6119dec9320023f0989ea715` |
+| os_demo | 6,221 | 6,221 | 0 | 37 | `49c6780cfd4aa1b07c61de1143c9b35ef07507e4b4d3ac78f6e782a0d7dba4ec` |
+| net_demo | 55,182 | 55,182 | 0 | 46 | `361e155f0eab28205a5ec38669344102106300801e013aab708578dda23dc0cb` |
+| periph_demo | 30,319 | 30,319 | 0 | 42 | `ccf222dc16582fb48ac045f38d022ab2c664c504f78d6960d0c8e1b068ded2e7` |
 
 [核] `net_demo` 与 `periph_demo` 的串口行构造器均在同一 256 B 缓冲上追加。`net_demo` 的 `net_bg_worker` 独占 3,576 B 静态工作区（含锁），复用 TLS、蜂窝快照和短信文本空间。结果直接写入 `JOB_BUSY` 独占的槽，清空短信暂存后再发布。NETSTAT 和 PROXY 复用 shell 任务快照。短信十六进制读取、PDU 解码与 NV 二次校验分帧，N15 逐边检查后台命令归属，N16 核对原地采样的指纹、地址和遍历边界。
 
 [核] 对照 `4d002f8` 的 Release ELF，`run_https` 从 3,576 降至 952 B，`cell` 从 3,480 降至 296 B，`net_bg_worker` 从 3,032 降至 528 B。`periph_demo` 的 `print_crash_record` 从 1,992 降至 864 B。`crash::record` 在原临界区和访问保护下逐字复制 105 个 `u32`，随后校验私有快照，单帧从 1,616 降至 448 B，保留区仍为 420 B。两个示例的最大单帧分别为 976 和 888 B。[未] 这些变化只做了离线验证。任务栈配置保持原值，不能由[静态调用链](../tooling/dev_debug_toolchain.md#diagnostics)直接推算可缩减的栈空间。
 
-[核] Windows 复现时保留 [`demo-roots.pem`](../../apps/net_demo/src/demo-roots.pem) 的 Git 原始 LF。`net_demo` 通过 `include_str!` 嵌入它，转换成 CRLF 会在 `.rodata` 中增加 448 B。[根目录属性](../../.gitattributes) 将 `*.pem` 固定为 `text eol=lf`。在 `core.autocrlf=true` 下实测 `git archive` 中证书为 27,100 B、448 个 LF、零个 CR，与 Git 原始对象逐字节相同。切换输入时使用独立 `CARGO_TARGET_DIR`，避免旧文件时间戳让 Cargo 沿用缓存。
+[核] Windows 复现时保留 [`demo-roots.pem`](../../examples/net_demo/src/demo-roots.pem) 的 Git 原始 LF。`net_demo` 通过 `include_str!` 嵌入它，转换成 CRLF 会在 `.rodata` 中增加 448 B。[根目录属性](../../.gitattributes) 将 `*.pem` 固定为 `text eol=lf`。在 `core.autocrlf=true` 下实测 `git archive` 中证书为 27,100 B、448 个 LF、零个 CR，与 Git 原始对象逐字节相同。切换输入时使用独立 `CARGO_TARGET_DIR`，避免旧文件时间戳让 Cargo 沿用缓存。
 
 [核] 五应用不会保留所有可选导出。另用 Rust 1.97.1 的 `armv7r-none-eabi` 全 feature release 库，以 `opt-level=z`、fat LTO、单 codegen unit 生成可重定位目标文件，引用三个标识查询和初始化后的同步 UDP 接收。反汇编确认三个 Thumb 跳板分别跳往 `0x06AC9EEB`、`0x06AC9F0D` 和 `0x06AC9F35`。该探针中 `discard` 压栈 8 个寄存器并另留 136 B，共 168 B，含 128 B 清理暂存。[未] 这是该函数自身栈帧，任务栈峰值还取决于调用链、OSLO 和优化配置。
 

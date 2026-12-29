@@ -7,7 +7,7 @@
 
 1. **禁止根目录散落过程文档。**
    仓库根目录只允许：`AGENTS.md`、`README.md`、`README_EN.md`、`CHANGELOG.md`、`LICENSE-MIT`、`LICENSE-APACHE`、`Cargo.toml`、`Cargo.lock`、`.gitignore`、`.gitattributes`、
-   `.cargo/`、`.github/`、`crates/`、`apps/`、`tools/`、`docs/`、`vendor/`、`dist/`。
+   `.cargo/`、`.github/`、`crates/`、`examples/`、`tools/`、`docs/`、`vendor/`、`dist/`。
    调研笔记、实验记录、临时报告一律不要放根目录；需要长期保留的结论写进 `docs/` 对应主题文件。
 
 2. **禁止数字前缀临时脚本。**
@@ -18,7 +18,7 @@
 3. **构建产物放在专用输出目录。**
    `cargo build` 产物在 `target/`（gitignore）。仓库示例由 `ec200a-cli build` 把 ELF 副本、`*.raw.bin`、`app.bin`、
    `*_fbf.bin`、`*.zip`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`
-   全部写入 `dist/<App>/`。外部独立项目在自身的 `dist/<binary>/` 或指定的独占输出目录构建。
+   全部写入 `dist/<Example>/`。外部独立项目在自身的 `dist/<binary>/` 或指定的独占输出目录构建。
    不得清空外部路径。独立项目集成测试仅用仓库外自建的临时项目，退出时清理。不要提交构建产物。
    由 `cargo ec200a init` 按[来源和摘要](vendor/README.md)准备本地参考包与下载引擎。严禁将厂商文件、带原厂镜像的构建产物、私有备份或含这些文件的历史纳入公开仓库。
 
@@ -28,14 +28,14 @@
    需要考古请查只读归档（见下）。
 
 5. **每次改代码必须通过 Rust CLI 的五应用构建。**
-   任何对 `crates/`、`apps/`、`tools/`、`Cargo.toml`、链接脚本的改动，提交前必须运行：
+   任何对 `crates/`、`examples/`、`tools/`、`Cargo.toml`、链接脚本的改动，提交前必须运行：
 
    ```text
-   cargo --offline ec200a build --app bringup
-   cargo --offline ec200a build --app embassy_demo
-   cargo --offline ec200a build --app os_demo
-   cargo --offline ec200a build --app net_demo
-   cargo --offline ec200a build --app periph_demo
+   cargo --offline ec200a build --example bringup
+   cargo --offline ec200a build --example embassy_demo
+   cargo --offline ec200a build --example os_demo
+   cargo --offline ec200a build --example net_demo
+   cargo --offline ec200a build --example periph_demo
    ```
 
    要求每个应用的 `check.txt`（汇编/ABI/镜像检查：通用 + 该 app 专属断言）、`verify.txt`（ZIP 校验）、
@@ -47,7 +47,7 @@
 ## 目录结构
 
 ```
-Cargo.toml                  workspace（3 个核心 crate：ec200a-sys / ec200a-rt / ec200a-hal + 主机入口宏 + 5 个 apps）
+Cargo.toml                  workspace（3 个核心 crate：ec200a-sys / ec200a-rt / ec200a-hal + 主机入口宏 + 5 个内置示例）
 .cargo/config.toml          默认 target = armv7r-none-eabi
 crates/ec200a-sys/          OSLO 固定地址常量 + extern "C" FFI 声明（+ 绝对地址 stub：UART/RTOS 任务/
                             信号量/mutex/queue/flag/SIM/驻网/拨号/lwIP/时钟/复位/cache）+ 动态 resolver + 诊断保留区
@@ -91,20 +91,20 @@ crates/ec200a-hal/          硬件/OS/网络抽象（默认同步，异步仅需
                                 空闲只 Semaphore::wait_forever，静态 256 B 分片缓冲，支持取消）、
                               fs（Fs 服务令牌、File Drop 自动 ql_fclose、write_atomic、nv 模块的 A/B 配置）、
                               pm（Pm 服务令牌 + autosleep_enable + RAII SleepLock + USB 状态 + VBAT 与开关机原因）
-apps/bringup/               bring-up 应用：每秒 "pure rust alive #<n>"，收到 "BOOT" 进下载（无 alloc/embassy）
-apps/embassy_demo/          no_std+alloc+embassy 示例：应用层 LlffHeap #[global_allocator]；
+examples/bringup/           bring-up 应用：每秒 "pure rust alive #<n>"，收到 "BOOT" 进下载（无 alloc/embassy）
+examples/embassy_demo/      no_std+alloc+embassy 示例：应用层 LlffHeap #[global_allocator]；
                             2 个 async 任务（1 s Timer 心跳 + 动态分配；PING/MEM/BOOT shell）
-apps/os_demo/               零分配 OS 原语验证（ec200a_hal::os）：后台 ThreadX 线程（Mutex/Queue 生产者 +
+examples/os_demo/           零分配 OS 原语验证（ec200a_hal::os）：后台 ThreadX 线程（Mutex/Queue 生产者 +
                             block_on(Timer::after_millis(200))）+ 主线程 embassy 每秒打印
                             mutex_val/queue_rx/block_on_cnt；PING/STATS/BOOT
-apps/net_demo/              零分配 4G/lwIP 验证（ec200a_hal::net）：SIM 状态 → ql_nw_wait_register 循环等驻网 →
+examples/net_demo/          零分配 4G/lwIP 验证（ec200a_hal::net）：SIM 状态 → ql_nw_wait_register 循环等驻网 →
                             显式 start_data_call 首次激活 PDP，打印 IPv4/DNS。后台 ThreadX 同步
                             worker（STATUS/DNS/SYNC/DIAL/INFO/CELL/NITZ/PWR/USBNET/SMS/NV、同步和异步 TLS、同步回环）
                             + 主线程 embassy 心跳、EVENTS 消费和 shell。LISTEN 为本机回环，LISTEN LAN 显式通配监听一次。
                             NETSTAT、FW DUMP 和 PROXY 预检仅按命令只读采样，不改 OSLO 规则或 NAT。
                             PROXY 仅在本板 USB IPv4 上接收指定 PC 的一次连接，目标由本地串口指定。
                             HTTPS 和 HTTPS_ASYNC 均校验证书，HTTPS_INSECURE 仅供手动诊断。启动不自动重拨、发送短信、改 NV 或 USB 共享状态
-apps/periph_demo/           零分配强类型/异步外设验证（Peripherals::take + reborrow；ec200a_hal 的
+examples/periph_demo/       零分配强类型/异步外设验证（Peripherals::take + reborrow；ec200a_hal 的
                             embassy），port 3 shell + 3 s 心跳。上电不接管外部脚，不写 PM、RTC、PWM。
                             RTC 只读并记录 #111。LOOP GPIO/PWM/UART/SPI 及 PM VOTE 仅接收完整命令行。
                             WDT 与监督复位每次启动二选一。WDT STALL 必须在 30 s 内另发确认行，复位试验最后做。
@@ -113,7 +113,7 @@ apps/periph_demo/           零分配强类型/异步外设验证（Peripherals:
 tools/README.md             工具目录与离线检查命令
 tools/ec200a-cli/           Windows / Linux / macOS 独立主机包（真实下载仅 Windows），init / new / doctor / build / size / flash / monitor / ramdump / gdb，独立锁文件
   src/build.rs              构建入口（Cargo → objcopy → LZMA → check → pack → verify → 回环）
-                            内置应用用 --app，独立项目用 --project / --manifest-path 和可选 --out-dir
+                            内置示例用 --example，独立项目用 --project / --manifest-path 和可选 --out-dir
 tools/build/                CLI 调度的 Python 脚本
   vendor_inputs.py          init 的下载、摘要核对与本地参考包转换
   lzma_alone.py             raw → LZMA-alone app.bin
@@ -129,7 +129,7 @@ tools/swdconsole/           仅保留 SWDConsole.exe，版本与 SHA-256 见 doc
 tools/ida/                  只读 IDA MCP 辅助脚本（不参与构建；export_oslo_exports.py 生成导出表 CSV）
 docs/                       README.md 总索引，hal/ 接口与选脚、abi/ 底座与导出、net/ 网络、tooling/ 主机工具链
 vendor/                     仅本机保留 BETA0002 SDK 参考包，摘要见 vendor/README.md
-dist/<App>/                 构建产物（gitignore）
+dist/<Example>/             构建产物（gitignore）
 ```
 
 ## 底座版本（铁律之外的第二条红线）
@@ -196,7 +196,7 @@ dist/<App>/                 构建产物（gitignore）
   1 预置项：名/地址/Thumb/分类；439 项已哈希核对，未恢复名称留空，**不得猜测/编造**）、`docs/abi/ql_symbols.csv`
   （`ql_*` 签名）。新事实写进对应主题文件并原地更新。
 * **代码**：`unsafe` 只出现在 `ec200a-sys`/`ec200a-rt`/`ec200a-hal` 的硬件/ABI 边界及
-  `apps/*` 启动胶水；`apps/*` 只调用 HAL 封装。`#![no_std]`、`panic = abort`。
+  `examples/*` 启动胶水；`examples/*` 只调用 HAL 封装。`#![no_std]`、`panic = abort`。
   **分配器只允许出现在应用层**：`ec200a-rt`/`ec200a-hal` 不得声明 `#[global_allocator]`、不得依赖
   分配器 crate；`ec200a-rt` 只导出 `heap_region() -> (*mut u8, usize)`（link.ld 的
   `[__heap_start, __heap_end) = [ALIGN8(__bss_end), 0x07470000)`，严格 `< 0x07480000` 的 OSLO 数据），
@@ -206,7 +206,7 @@ dist/<App>/                 构建产物（gitignore）
   无 WFE 有断言。
 * **Crate 拓扑**：workspace 只有 **3 个核心 crate** —— `ec200a-sys`、`ec200a-rt`、`ec200a-hal`
   （OS 原语与网络层分别是 `ec200a_hal::os`、`ec200a_hal::net` 模块，**不是独立 crate**；不要再拆分）。依赖方向：
-  `ec200a-sys ← ec200a-rt`、`ec200a-sys ← ec200a-hal`、apps → `ec200a-hal`/`ec200a-rt`/`ec200a-sys`。
+  `ec200a-sys ← ec200a-rt`、`ec200a-sys ← ec200a-hal`、examples → `ec200a-hal`/`ec200a-rt`/`ec200a-sys`。
   运行时直接重导出 `entry`，仅在主机上编译 `ec200a-macros`，不引入第三方宏依赖。
   **`ec200a-rt` 的底座调用只依赖 `ec200a-sys`，严禁 `rt -> hal` 反向依赖**。
   HAL 和运行时默认同步，唯一开关 `embassy` 增加异步 Trait、网络与时间驱动。同步 HAL 同时提供新旧 Trait、
@@ -222,12 +222,12 @@ dist/<App>/                 构建产物（gitignore）
   `ec200a-rt` 的 embassy 模块**不依赖 `ec200a-hal`**：执行器唤醒信号量、`ql_rtos_get_systicks` 时钟与
   失败空转的 `ql_rtos_task_sleep_ms` 直接调 `ec200a-sys::ffi`（薄封装只存在于 `ec200a-rt` 内部）。
   可能迟到的网络和定时器唤醒用 `block_on::block_on_static`，每个等待线程独占一个常驻信号量。
-  `apps/os_demo` 是零分配应用（无 `#[global_allocator]`/`alloc`）。
+  `examples/os_demo` 是零分配应用（无 `#[global_allocator]`/`alloc`）。
 * **网络层**（`ec200a_hal::net`，`embassy` 才引入 `embedded-io-async` + `embassy-time`；
   禁 alloc/全局分配器）。全局 lwIP 锁为 `crate::os::Mutex<()>`，所有 lwIP 调用持锁、`errno` 在锁内读取；
   所有 socket 非阻塞，阻塞等待只以 20 ms `lwip_select` 分片持锁（同步/异步可共存）。async 为固定 8 槽 +
   后台 ThreadX `net_reactor` 线程（`select` 轮询窗口 20 ms）+ `ReadyFuture` 槽 waker；`Drop` 必须清槽并
-  `lwip_close`；禁止在 async 路径 busy-poll/WFE。`apps/net_demo` 零分配、无全局分配器；PDP 必须显式
+  `lwip_close`；禁止在 async 路径 busy-poll/WFE。`examples/net_demo` 零分配、无全局分配器；PDP 必须显式
   `ql_start_data_call`。监听和客户端共用 reactor。同步和异步 `accept` 返回的流必须借用父监听器直至子流关闭，禁止裸 fd 绕过。槽锁与 lwIP 锁不嵌套，waker 的 clone/drop/wake 都在锁外且 IRQ 开启时执行。
   TLS 工作区由调用者独占提供，内部记录和证书由 OSLO 分配并通过配对 free 释放。`IRQ1` 覆盖 `ql_*`、`lwip_*`、
   `netif_*`、`mbedtls_*`、`quectel_nv_fat_*`、pender 和间接唤醒，时钟计数读取沿用白名单。
@@ -242,9 +242,9 @@ dist/<App>/                 构建产物（gitignore）
   `docs/abi/oslo_exports.csv` 由 `tools/ida/export_oslo_exports.py --archive <归档>` 生成（只读归档）。
 * **ABI 常量单一来源**：地址只在 `crates/ec200a-sys/src/addr.rs` 定义；`tools/build/check_image.py`
   保留一份独立期望表用于交叉核对（两者必须一致）。
-* **产物命名**：`dist/<App>/EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_<App>.zip`（刷机包）、
-  `..._<App>_fbf.bin`、`..._orig_roundtrip.zip`（纯 BETA0002 底座回环验证包）、
-  `app.bin`、`<App>.raw.bin`、`<App>.elf`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`。
+* **产物命名**：`dist/<Example>/EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_<Example>.zip`（刷机包）、
+  `..._<Example>_fbf.bin`、`..._orig_roundtrip.zip`（纯 BETA0002 底座回环验证包）、
+  `app.bin`、`<Example>.raw.bin`、`<Example>.elf`、`check.txt`、`layout*.txt`、`verify*.txt`、`SHA256SUMS.txt`。
 * **Git**：提交前核对 `git status`，`target/`、`dist/`、`tools/scratch/` 已忽略。
   提交说明写清改动点与五应用构建结果。不提交二进制、压缩包或设备 Dump。
 * **Git 提交标题**必须使用 Conventional Commits 格式 `<type>(<scope>): <subject>`，包括纯文档提交。

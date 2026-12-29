@@ -48,7 +48,7 @@ cargo --offline ec200a doctor
 cargo --offline ec200a flash --project ../my-board --build --dry-run
 ```
 
-[核] [模式选择](../../tools/ec200a-cli/src/sdk.rs)优先检查全局 `--sdk-root DIR`，再从当前目录向上查找 SDK。兼容直接运行仓内 `tools/ec200a-cli/target/` 下的开发版，未指定 `EC200A_HOME` 时它也会查找自身所属仓库。仓内模式 `repo` 直接调用 `tools/build/`，复用 `vendor/` 和 `tools/.venv/`。内置示例 `--app` 只在此模式可用。
+[核] [模式选择](../../tools/ec200a-cli/src/sdk.rs)优先检查全局 `--sdk-root DIR`，再从当前目录向上查找 SDK。兼容直接运行仓内 `tools/ec200a-cli/target/` 下的开发版，未指定 `EC200A_HOME` 时它也会查找自身所属仓库。仓内模式 `repo` 直接调用 `tools/build/`，复用 `vendor/` 和 `tools/.venv/`。内置示例 `--example` 只在此模式可用。
 
 [核] 安装版在仓外使用 `standalone`。环境变量 `EC200A_HOME` 可覆盖下列默认值。建议使用持久、仅本人可写的绝对路径。
 
@@ -68,7 +68,7 @@ cargo --offline ec200a flash --project ../my-board --build --dry-run
 |---|---|
 | `clap` 4.6.10、`anyhow` 1.0.105 | derive 生成命令帮助，检查参数范围和互斥关系，保留 GDB 可重复的 `-ex` 写法和失败上下文 |
 | `zip` 9.9.0、`crc32fast` 1.5.6、`sha2` 0.11.2 | Store 和 Deflate 读取，成员 CRC32 与包、引擎、镜像和 CFI 指纹的 SHA-256。`zip` 关闭默认功能，仅选 `deflate-flate2-zlib-rs` |
-| `serde` 1.0.229、`serde_json` 1.0.154 | 由文件记录和校验结果序列化 `manifest.json`。保留成功与失败字段及 RTI 的 `expected: null` |
+| `serde` 1.0.228、`serde_json` 1.0.154 | 由文件记录和校验结果序列化 `manifest.json`。保留成功与失败字段及 RTI 的 `expected: null` |
 | `serialport` 4.10.1、`windows-sys` 0.52.0 | 串口及超时、[SetupAPI 与 Toolhelp](../../tools/ec200a-cli/src/windows.rs) 实例及进程筛选、[ConPTY](../../tools/ec200a-cli/src/flash/conpty.rs) 与子进程。使用支持伪控制台的 Windows 10 1809 或更新版本 |
 | `libc` 0.2.192（Unix） | 复用锁文件已有包，用 `sigaction` 安装和恢复监控的 SIGINT 处理器。仅增加 CLI 的直接依赖关系 |
 | `anstyle-parse` 1.0.1（Windows） | 跨块解析 VT 输出，过滤 CSI、OSC 等控制序列，按 CR、LF 和光标定位拆行 |
@@ -83,8 +83,8 @@ cargo --offline ec200a flash --project ../my-board --build --dry-run
 ```text
 cargo --offline ec200a doctor
 cargo --offline ec200a doctor --json
-cargo --offline ec200a size --app net_demo --call-graph --top 5
-cargo --offline ec200a size --app net_demo --call-graph --entry net_demo::net_bg_worker --json
+cargo --offline ec200a size --example net_demo --call-graph --top 5
+cargo --offline ec200a size --example net_demo --call-graph --entry net_demo::net_bg_worker --json
 cargo --offline ec200a size --project ../my-board --build --stack-warn 1024 --json
 cargo --offline ec200a size --elf dist/bringup/bringup.elf
 ```
@@ -93,7 +93,7 @@ cargo --offline ec200a size --elf dist/bringup/bringup.elf
 
 [核] Windows 本机默认临时目录访问被拒，备用目录可用，得到 13 PASS、1 WARN、0 FAIL。仅对本轮进程指定可写临时目录后得到 14 PASS。缺少工具时按输出的 `fix` 处理，离线初始化见[准备缓存](quickstart.md#离线准备)。
 
-[核] `size` 三个输入互斥。`--app` 和 `--project` 默认读取现有产物，附加 `--build` 会先完整重建并验证。外部自定义目录用 `--out-dir`。`--elf` 直接读小端 ARM ELF32，无需厂商包。按分配段地址计算从 `0x07330000` 到最高段末尾的跨度，包括间隙、BSS 和 8 字节对齐。`.keep` 若并入其他输出段只计一次。上限 `0x07470000`，共 1,310,720 B。剩余值只描述 APP 地址空间。相邻 `app.bin` 仅报文件长度，手动传 ELF 时请自行确认二者配套。
+[核] `size` 三个输入互斥。`--example` 和 `--project` 默认读取现有产物，附加 `--build` 会先完整重建并验证。外部自定义目录用 `--out-dir`。选用仓内示例时，`--json` 结果包含 `example` 名称。`app_bin_bytes` 始终表示相邻 `app.bin` 的文件大小。`--elf` 直接读小端 ARM ELF32，无需厂商包。按分配段地址计算从 `0x07330000` 到最高段末尾的跨度，包括间隙、BSS 和 8 字节对齐。`.keep` 若并入其他输出段只计一次。上限 `0x07470000`，共 1,310,720 B。剩余值只描述 APP 地址空间。相邻 `app.bin` 仅报文件长度，手动传 ELF 时请自行确认二者配套。
 
 [核] [栈帧解码](../../tools/ec200a-cli/src/size/prologue.rs)使用有长度的函数符号，识别入口连续的 `push`、`stmdb sp!`、`vpush`、保存单寄存器及 `sub sp` 系列立即数，遇到未知指令或分支即停止。稳定版 Rust 即可，nm 只辅助显示符号名。无符号时告警。默认列前 20 项，`--top 0` 关闭排行榜，仍保留指定或自动识别的入口。`--stack-warn` 对**全部**已识别函数统计严格大于阈值的数量，默认 1,024 B。**这是单函数静态帧下界**，不含后段或动态分配。阈值只针对单帧。
 
@@ -179,7 +179,7 @@ __ec200a_trampoline (8) -> worker (152) -> journal (568) -> save (184) -> Fs::nv
 **离线使用。** 以下第一条命令重建并预检内置示例，`--dry-run` 在设备枚举和启动厂商引擎之前退出。第二条仅在有匹配的私有快照与 ELF 时使用。
 
 ```text
-cargo --offline ec200a flash --app net_demo --build --dry-run
+cargo --offline ec200a flash --example net_demo --build --dry-run
 cargo --offline ec200a gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf dist/net_demo-4721b65/net_demo.elf
 ```
 
@@ -198,7 +198,7 @@ cargo --offline ec200a gdb --ramdump tools/scratch/rust_ramdump_20261227 --elf d
 
 RX 实时输出，CR、LF、CRLF 统一显示为换行，时间戳为 UTC 时分秒和毫秒。日志追加相同的 RX 文本，连接状态发往 stderr。输入按行发送，行尾统一为 CRLF。断线期间丢弃输入，不跨连接重放。Ctrl+C 退出并释放串口。`flash --monitor` 在下载成功且可选的 `--ping` 通过后沿用重枚举的 REPL 句柄。`--dry-run` 始终在设备操作前退出。
 
-**下载边界。** `flash --app <name> --dry-run` 只做离线预检。临时目录优先用系统 TEMP。本机创建目录返回 Win32 错误 5 时自动回退到 `tools/scratch/fw-*/`，五包预检和实刷均已清理暂存目录。创建 TEMP 失败与 §1.4.2 的厂商探针报错发生在不同步骤。
+**下载边界。** `flash --example <name> --dry-run` 只做离线预检。临时目录优先用系统 TEMP。本机创建目录返回 Win32 错误 5 时自动回退到 `tools/scratch/fw-*/`，五包预检和实刷均已清理暂存目录。创建 TEMP 失败与 §1.4.2 的厂商探针报错发生在不同步骤。
 
 [核] 官网 BETA0002 下载 ZIP 为 16,432,105 B、4 项。`init` 生成同名的 32,336,134 B、24 项 SDK 参考包，BLF、FBF 和其他成员内容不变。两者完整摘要见[下载校验表](../../vendor/README.md#校验原包)。Rust 预检固定 `vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip` 的完整 SHA-256 为 `98e13a8feb52ff34896277ff57b6d9cafad404cd3b3561faa56a68645961b4a0`。仅接受当前布局的 ZIP32 Store/Deflate。压缩包上限 64 MiB、最多 64 项、单项解压上限 16 MiB、总解压上限 48 MiB。`validate_header_consistency` 检查本地头与中央目录及重叠。另核对连续偏移、路径、重复项（含大小写别名）、顺序、实际长度、CRC32 和成员内容。重新压缩的原厂参考包也会被拒绝。仅依据原厂成员名创建普通文件，原厂 BLF、FBF 和擦写参数不落地修改。
 
@@ -218,7 +218,7 @@ RX 实时输出，CR、LF、CRLF 统一显示为换行，时间戳为 UTC 时分
 - 运行 ARM 契约与 HAL 主机模拟、工业命令解析（`--host-only`）、合成厂商输入与文档链接检查。预先 `cargo fetch --locked` 供脚本内部离线调用。
 - CLI 使用 `rustc --print host-tuple` 输出的具体目标，检查格式、所有目标的 Clippy 和默认测试。覆盖独立模式、缓存完整性、三套模板、双语预览、合成 ELF 调用图、YModem 和 RSP 进程。无需 Capstone、厂商 ZIP、`dist/`、外部 GDB、串口或私有 Dump。完整固件构建和实物输入留在本地。
 
-**扩展离线回归。** `--include-ignored` 还会启用固件、外部工程和私有样本测试。先按[独立项目指南](quickstart.md)准备环境，Windows 默认需要 SWDConsole。先完成五应用构建再运行扩展测试，避免 GDB 占用待更新的 ELF。备齐五个 `dist/<App>` 和本地参考包，PATH 需要 `arm-none-eabi-gdb` 与 `arm-none-eabi-readelf`。缺少私有 Dump 时可用 `-- --include-ignored --skip real_net_demo`。以下 `real_net_demo` 测试只在有本机样本时执行，默认查找 `tools/scratch/real_ramdump_20261227`，也可用 `EC200A_TEST_RAMDUMP` 指定配对的 `rust_ramdump_20261227` 绝对路径。历史样本测试优先取 `EC200A_TEST_ELF`，其次查找本机归档 `dist/net_demo-4721b65/net_demo.elf`，最后尝试当前 `dist/net_demo/net_demo.elf`。所有路径都要通过原有 DDR 字节比对。重建前请把配对 ELF 另存到不同的 `dist/` 子目录。示例见 §3.5.2。
+**扩展离线回归。** `--include-ignored` 还会启用固件、外部工程和私有样本测试。先按[独立项目指南](quickstart.md)准备环境，Windows 默认需要 SWDConsole。先完成五应用构建再运行扩展测试，避免 GDB 占用待更新的 ELF。备齐五个 `dist/<Example>` 和本地参考包，PATH 需要 `arm-none-eabi-gdb` 与 `arm-none-eabi-readelf`。缺少私有 Dump 时可用 `-- --include-ignored --skip real_net_demo`。以下 `real_net_demo` 测试只在有本机样本时执行，默认查找 `tools/scratch/real_ramdump_20261227`，也可用 `EC200A_TEST_RAMDUMP` 指定配对的 `rust_ramdump_20261227` 绝对路径。历史样本测试优先取 `EC200A_TEST_ELF`，其次查找本机归档 `dist/net_demo-4721b65/net_demo.elf`，最后尝试当前 `dist/net_demo/net_demo.elf`。所有路径都要通过原有 DDR 字节比对。重建前请把配对 ELF 另存到不同的 `dist/` 子目录。示例见 §3.5.2。
 
 在 `tools/ec200a-cli/` 目录执行以下命令。
 
@@ -229,7 +229,9 @@ cargo test --offline --locked
 cargo test --offline --locked -- --include-ignored
 ```
 
-[核] 本次用 `ec200a-cli build` 重建五个应用并由 `five_dry_runs` 分别离线预检。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `34 / 43 / 37 / 46 / 42`，各含 `IRQ1` 和启动路径检查 `S4`。`periph_demo` 另通过 `IRQ2`，核对工作线程的关中断边界。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --all-targets --offline --locked` 通过。相对 `f874b4c`，五个 `app.bin` 逐字节一致，两份锁文件均未改动。[五个镜像的体积和 SHA-256](../hal/hal_api.md#如何验证)按同一工具链实测。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。
+[核] 复现内置示例的发布镜像请使用 `cargo --offline ec200a build --example <name>`。Cargo 将工作区相对路径计入包标识，目录改名会改变符号名和 LTO 排序。Rust 1.97.1 下直接用 `cargo build --release -p <name>` 构建 `embassy_demo` 和 `periph_demo` 时观察到函数重排。CLI 对五个示例统一使用 `cargo rustc`，仅向最终二进制传 `-Cmetadata=ec200a:release`，保留调试信息。外部工程仍用 `cargo build`。更换工具链后需重新比对镜像。
+
+[核] 用 `ec200a-cli build` 重建五个示例并由 `five_dry_runs` 分别离线预检。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `34 / 43 / 37 / 46 / 42`，各含 `IRQ1` 和启动路径检查 `S4`。`periph_demo` 另通过 `IRQ2`，核对工作线程的关中断边界。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --all-targets --offline --locked` 通过。相对 `d641e8d`，五个 `app.bin` 逐字节一致。根锁文件未变，CLI 锁文件仅将已撤回的 `serde`、`serde_core` 和 `serde_derive` 1.0.229 调整为 1.0.228。[五个镜像的体积和 SHA-256](../hal/hal_api.md#如何验证)按同一工具链实测。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。
 
 [核] 另在内存副本中依次移除五个镜像各自的主入口调用、破坏三个异步主任务的 `poll` 地址、断开两个 ThreadX 线程跳板到工作函数的分支。十个反例分别被 [S4、O2 或 N2](../../tools/build/check_image.py) 拒绝。另在 `periph_demo` 启动任务中逐个篡改三个捕获地址、重放字面量池基址及两个预期字值，六例均被 P11 拒绝。原始产物未改动。
 
@@ -307,11 +309,11 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 [核] 本机 `QFlash_V7.4_CN/QFlash_V7.4/log/Debug_Log_File.log` 中 2026-12-26 的一个成功样本经过以下阶段。22:41:03.942 出现 `SetUEReset:BlfFilename`，22:41:05.989 开始 `Downloading Data`，22:41:07.321 到 100% 并开始 `Burning Flash`，22:42:12.076 首见烧录 100%，22:42:13.926 才到 `Passed Successfully` 和 `FW upgrade success`。约 70 s 的单次 GUI 样本可以指导超时设计，不能证明这次使用的具体包、CLI 的耗时或参数兼容性。
 
-[核] 在仓库根按 §1 初始化后，`--app` 仅选择 `bringup`、`embassy_demo`、`os_demo`、`net_demo`、`periph_demo` 之一。以下两条命令均离线。加 `--build` 需要[构建环境](quickstart.md)。
+[核] 在仓库根按 §1 初始化后，`--example` 仅选择 `bringup`、`embassy_demo`、`os_demo`、`net_demo`、`periph_demo` 之一。以下两条命令均离线。加 `--build` 需要[构建环境](quickstart.md)。
 
 ```text
-cargo --offline ec200a flash --app net_demo --dry-run
-cargo --offline ec200a flash --app periph_demo --build --dry-run --timeout 180
+cargo --offline ec200a flash --example net_demo --dry-run
+cargo --offline ec200a flash --example periph_demo --build --dry-run --timeout 180
 ```
 
 **实刷需要单独授权。** 全包涉及引导区、文件系统及校准数据。确认目标型号、备份、独立恢复途径和供电，断开其余 ASR 设备，关闭串口和 GUI 下载工具。不得在下载会话中热插其它目标。
@@ -319,7 +321,7 @@ cargo --offline ec200a flash --app periph_demo --build --dry-run --timeout 180
 | 阶段 | [核] 实现与边界 |
 |---|---|
 | 引擎和选包 | `--build` 先调用唯一构建入口。`--swd-console <path>` 优先，其次为 `init` 生成的本地 EXE，再查环境变量 `EC200A_SWDCONSOLE`。SDK 路径内的 EXE 及其隔离副本均强制匹配固定 SHA-256。外部覆盖路径只展示摘要，保留其原安装位置和依赖，也可能留下同级临时文件 |
-| 共用预检 | 重算 `dist/<App>/SHA256SUMS.txt` 中 ZIP、FBF、`app.bin` 三项，检查三份 PASS 报告。核对 BETA0905 源 FBF、期望重建结果、ZIP 文件名和逐文件内容，拒绝原厂回环 APP。按原目录树解压到独占临时目录，比对 BLF 固定摘要以及 13 项 FBF 校验字，展示 BLF 的 14 项、EraseOnly、两表差异与风险。对 BLF 目录做独占建删探针，再暂存SDK 本地引擎。打印 `"<实际引擎>" -f "<临时目录中的 BLF>" -n 1 -t <秒>`。不改原厂参数。`--dry-run` 到此清理返回，无设备枚举、串口和引擎调用 |
+| 共用预检 | 重算 `dist/<Example>/SHA256SUMS.txt` 中 ZIP、FBF、`app.bin` 三项，检查三份 PASS 报告。核对 BETA0905 源 FBF、期望重建结果、ZIP 文件名和逐文件内容，拒绝原厂回环 APP。按原目录树解压到独占临时目录，比对 BLF 固定摘要以及 13 项 FBF 校验字，展示 BLF 的 14 项、EraseOnly、两表差异与风险。对 BLF 目录做独占建删探针，再暂存SDK 本地引擎。打印 `"<实际引擎>" -f "<临时目录中的 BLF>" -n 1 -t <秒>`。不改原厂参数。`--dry-run` 到此清理返回，无设备枚举、串口和引擎调用 |
 | 单机准备 | Windows PnP 仅取 Present，普通模式要求恰好一个 `2C7C:6005` 物理父设备、一个 `MI_20` REPL 且没有下载或 Dump 候选。`--repl-port COMx` 只能匹配唯一 REPL，省略则自动识别。`--skip-boot` 与指定串口互斥，要求只有一个与本机 INF 匹配的 Quectel USB Download Port，且无运行中目标。已知其它 WTPTP、OBM 和 `2C7C:6000` Dump 口均阻止下载。VID/PID 和名称不能证明板型，`-n 1` 也没有绑定物理端口 |
 | 启动和切换 | 普通模式先独占打开 port3，再启动一次引擎。ConPTY 读线程保留原始 `tools/scratch/swd-*.vt`，主线程解析清洗后的输出。依次见 `InitializeBL successfully` 和 `please plug in USB device` 后复核目标、进程及安全窗，才写一次 `BOOT\r\n` 并释放串口。`--skip-boot` 直接由引擎接入已处于下载模式的单机，无法用扣住 BOOT 的方式保护设备 |
 | 传输和退出 | 逐行显示进度和退出码。`--timeout` 默认 180 秒传给引擎，超时再过 10 秒告警并标为未确认，继续等待进程退出，防止强杀中断擦写。`0x00401E78` 的超时报错与失败计数退出逻辑说明单看退出码有歧义。要求无失败提示、有 `Download Completed successfully` 且退出码 0，普通模式还须确实发送过切换命令。引擎退出后关闭输入写端和伪控制台，读到 EOF 并回收线程。无下载重试。进程卡死时等待可能超过时限，勿直接断电 |
@@ -327,11 +329,11 @@ cargo --offline ec200a flash --app periph_demo --build --dry-run --timeout 180
 
 ### 1.4 真机下载与刷后对照
 
-**[核] ConPTY 隔离时序。** `f28b225` 用匿名管道时，厂商提示集中在退出时到达，15 秒门槛阻止了 BOOT。`eed247b` 在 Win10 用伪控制台并显式设置 `STARTF_USESTDHANDLES`，本机替身确认子进程输出未重定向。2026-12-27 16:21（UTC+8）确认无下载或 Dump 设备后执行一次 `flash --app net_demo --probe-console --timeout 3`。此模式仅用SDK 本地引擎，不开串口，禁止与 `--build`、`--dry-run`、`--skip-boot`、`--repl-port`、`--ping`、`--monitor` 和外部引擎合用。它会真实启动 `-f <BLF> -n 1 -t 3`，**全程不得接入下载目标**。
+**[核] ConPTY 隔离时序。** `f28b225` 用匿名管道时，厂商提示集中在退出时到达，15 秒门槛阻止了 BOOT。`eed247b` 在 Win10 用伪控制台并显式设置 `STARTF_USESTDHANDLES`，本机替身确认子进程输出未重定向。2026-12-27 16:21（UTC+8）确认无下载或 Dump 设备后执行一次探针，按当前参数写作 `flash --example net_demo --probe-console --timeout 3`。此模式仅用SDK 本地引擎，不开串口，禁止与 `--build`、`--dry-run`、`--skip-boot`、`--repl-port`、`--ping`、`--monitor` 和外部引擎合用。它会真实启动 `-f <BLF> -n 1 -t 3`，**全程不得接入下载目标**。
 
 [核] `+196 ms` 完成准备，`+1204 ms` 按序收到两个标志，`+5292 ms` 才出现超时，`+5331 ms` 读到 EOF 并回收线程。厂商退出 0，`completed=false`，CLI 拒绝成功并退出 1。隔离目录自动删除，USB 始终为正常模式。两条提示比超时早 4.088 秒到达。
 
-**[核] 真实全包下载。** 使用 `eed247b` release 执行一次 `ec200a-cli.exe flash --app net_demo --repl-port COM19 --ping`，SDK 本地引擎 4.9.1.3，镜像摘要见 §1.2。单一 `2C7C:6005`，COM15、COM19 均独占检查后释放。下表来自主机日志与独立 USB 采样，时间为同日 UTC+8，设备出现时刻受轮询和驱动调度影响。
+**[核] 真实全包下载。** 使用 `eed247b` release 执行一次全包下载，按当前参数写作 `ec200a-cli.exe flash --example net_demo --repl-port COM19 --ping`，SDK 本地引擎 4.9.1.3，镜像摘要见 §1.2。单一 `2C7C:6005`，COM15、COM19 均独占检查后释放。下表来自主机日志与独立 USB 采样，时间为同日 UTC+8，设备出现时刻受轮询和驱动调度影响。
 
 | 主机时间 | 观测 |
 |---|---|
@@ -358,7 +360,7 @@ cargo --offline ec200a flash --app periph_demo --build --dry-run --timeout 180
 
 **[核] `f9142b8` 周期 PING 已通过真实下载后的启动验收。** [wait_repl / ping_repl](../../tools/ec200a-cli/src/flash/windows.rs) 清一次输入缓冲，保持同一句柄，立即发送 PING，此后间隔至少 1 秒，最长 30 秒。只认可完整 `PONG` 或 `PING: PONG` 行。成功报告次数与耗时，超时附最近 512 B 的转义摘要，断线或短写立即报错。禁止重试下载和 BOOT。模拟延迟、分片、伪前缀、断开和超时的测试也通过。
 
-[核] 2026-12-27（UTC+8）在 `f77ecf0` 确认 `f9142b8` 为祖先，按 §1 离线锁定构建 Windows release。ec200a-cli.exe 的 SHA-256 为 `58174f2ea639bd7174bdcb569717c9e9a43d2d7ba9730713549be4ab659ab04c`。只执行一次 `ec200a-cli.exe flash --app periph_demo --repl-port COM19 --ping`。ZIP 为 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_periph_demo.zip`，15,704,451 B，SHA-256 为 `7cdf667b46119c0e9ffc264f9df3ae80a3fd4f36c67c3f9b34560b887abd7e93`。ZIP、FBF、20,787 B 的 `app.bin`、SDK 本地引擎和 13 项 FBF 描述均通过检查，沿用原厂 BLF 和擦写计划。
+[核] 2026-12-27（UTC+8）在 `f77ecf0` 确认 `f9142b8` 为祖先，按 §1 离线锁定构建 Windows release。ec200a-cli.exe 的 SHA-256 为 `58174f2ea639bd7174bdcb569717c9e9a43d2d7ba9730713549be4ab659ab04c`。只执行一次下载，按当前参数写作 `ec200a-cli.exe flash --example periph_demo --repl-port COM19 --ping`。ZIP 为 `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_periph_demo.zip`，15,704,451 B，SHA-256 为 `7cdf667b46119c0e9ffc264f9df3ae80a3fd4f36c67c3f9b34560b887abd7e93`。ZIP、FBF、20,787 B 的 `app.bin`、SDK 本地引擎和 13 项 FBF 描述均通过检查，沿用原厂 BLF 和擦写计划。
 
 | 主机本地时间 | 观察到的事件 |
 |---|---|
@@ -660,9 +662,9 @@ cargo --offline ec200a flash --app periph_demo --build --dry-run --timeout 180
 
 ### 3.4 本机 GDB 离线验证
 
-[核] [release 配置](../../Cargo.toml) 保留 `debug=2`，使用 `opt-level="z"` 和 LTO。[链接脚本](../../crates/ec200a-rt/link.ld) 丢弃 `.ARM.exidx/.ARM.extab`。实际检查五个 `dist/<app>/<app>.elf`，均有 `.symtab`、`.debug_info`、`.debug_line`、`.debug_frame`。用 pyelftools 统计该节 FDE（描述某段 PC 范围如何还原调用帧的记录），`bringup` 17、`embassy_demo` 73、`os_demo` 55、`net_demo` 251、`periph_demo` 174。FDE 数量不等于函数数或完整覆盖率，汇编桩、内联、尾调用和 OSLO 都可能限制 `bt`。
+[核] [release 配置](../../Cargo.toml) 保留 `debug=2`，使用 `opt-level="z"` 和 LTO。[链接脚本](../../crates/ec200a-rt/link.ld) 丢弃 `.ARM.exidx/.ARM.extab`。实际检查五个 `dist/<Example>/<Example>.elf`，均有 `.symtab`、`.debug_info`、`.debug_line`、`.debug_frame`。用 `arm-none-eabi-readelf --debug-dump=frames` 统计该节 FDE（描述某段 PC 范围如何还原调用帧的记录），`bringup` 48、`embassy_demo` 115、`os_demo` 97、`net_demo` 298、`periph_demo` 296。FDE 数量不等于函数数或完整覆盖率，汇编桩、内联、尾调用和 OSLO 都可能限制 `bt`。
 
-[核] 主机使用 Arm GNU Toolchain 15.2.Rel1 的 `arm-none-eabi-gdb`，`net_demo.elf` SHA-256 前 16 位 `4256dfebca5c8860`，raw 为 `489718674805dd31`。`info line rust_main` 定位到 `0x0733D780` 和 `apps/net_demo/src/main.rs:1133`，覆盖入口的 FDE 长 2800 B。`objdump` 在 `0x0733D780..0x0733D78C` 依次看到压入 R4、R5、FP、LR 共 16 B，建立 FP，再减 168 和 1024。函数序言总占用 **1208 B**，旧 LR 位于新 SP 加 `0x4B4`。
+[核] 主机使用 Arm GNU Toolchain 15.2.Rel1 的 `arm-none-eabi-gdb`。以下合成栈试验使用归档的 `dist/net_demo-4721b65/net_demo.elf`，SHA-256 前 16 位 `4256dfebca5c8860`，raw 为 `489718674805dd31`。`info line rust_main` 定位到 `0x0733D780` 和 `net_demo/src/main.rs:1133`，覆盖入口的 FDE 长 2800 B。`objdump` 在 `0x0733D780..0x0733D78C` 依次看到压入 R4、R5、FP、LR 共 16 B，建立 FP，再减 168 和 1024。函数序言总占用 **1208 B**，旧 LR 位于新 SP 加 `0x4B4`。
 
 [核] 离线试验用 GDB 的 `target remote |` 启动本机标准输入输出管道对端，未打开任何监听端口。测试输入为两条**合成线程**，只读内存来自对应 APP raw 和合成栈。线程 1 的 PC 与 LR 均设为 `0x0733D7B8`，SP 为 `0x07100000`，FP 为 `SP+1200`，CPSR 为 `0x13`，R12 缺失。在 `SP+1204` 处放入小端测试值 `0x06809617` 后截取不同长度。线程 2 的 PC 设为 `0x07330038`。这些数值用于协议测试，不表示真实调用关系。验证结果如下。
 
@@ -705,8 +707,8 @@ cargo --offline ec200a flash --app periph_demo --build --dry-run --timeout 180
 
 | 输入与通道 | 读回结果 | 独立检查本机 ELF 的 `info line rust_main` |
 |---|---|---|
-| SPI0，文件 + stdio | `SP=0x071846FC`，`R9=16`，`070E0200 200001D3 0733A8CC 0683D553`，FATAL 末尾 `0x37f3` | `net_demo`，`0x0733D780`，`apps/net_demo/src/main.rs:1133` |
-| I2C，stdin + 回环 TCP | `SP=0x0716487C`，`R9=1`，`07127EC0 200001D3 0733A8CC 0683D553`，FATAL 末尾 `0xd85` | `periph_demo`，`0x07336758`，`apps/periph_demo/src/main.rs:1040`，ELF SHA-256 前 16 位 `37a736ec259ccc2e` |
+| SPI0，文件 + stdio | `SP=0x071846FC`，`R9=16`，`070E0200 200001D3 0733A8CC 0683D553`，FATAL 末尾 `0x37f3` | `net_demo`，`0x0733D59C`，`examples/net_demo/src/main.rs:1184` |
+| I2C，stdin + 回环 TCP | `SP=0x0716487C`，`R9=1`，`07127EC0 200001D3 0733A8CC 0683D553`，FATAL 末尾 `0xd85` | `periph_demo`，`0x0733AB68`，`examples/periph_demo/src/main.rs:1070` |
 
 [核] 对本机留存的 `dist/periph_demo-e19adff/periph_demo.elf` 单独执行 `info symbol`，R6 对应 `embassy_executor::raw::waker::VTABLE`，R7 对应 `periph_demo::command_task::POOL`。表内两套当前 ELF 只用于验证协议与 APP 的符号加载。故障 PC/LR 在 OSLO 内，显示 `??` 合理。`utilities.c:2167` 来自断言文本，两份节选各只有 16 B 栈，无法据此还原完整调用链。
 
@@ -752,7 +754,7 @@ arm-none-eabi-gdb -nx -nh dist/net_demo/net_demo.elf
 
 #### 3.5.2 真机回放与 Rust 源码定位（2026-12-27）
 
-**[核] 两份真机样本使用同一个 APP ELF。** 以下寄存器、任务表和全局变量细节来自首份 `tools/scratch/real_ramdump_20261227`，通过 §3.5.1 的一键入口和基础 stdio 管道核对。第二份 `tools/scratch/rust_ramdump_20261227` 使用 release CLI 一键回放，差异见下表。本机另存的 `dist/net_demo-4721b65/net_demo.elf` 的 SHA-256 为 `4256dfebca5c886064a22b47087b3abc5322fdfa76f881ae09e8d7191bed53ff`。ELF 文件区间 `[0x10000,0x2B2E8)` 的 `.header/.text/.rodata` 与 DDR `[0x07330000,0x0734B2E8)` 逐字节相同。采集时 `crates/`、`apps/` 相对 `4721b65` 无差异。核对旧行号时使用对应版本的源文件。GDB 的 CP1252 转码、重读符号及源文件时间较新提示不影响这两项比对。
+**[核] 两份真机样本使用同一个 APP ELF。** 以下寄存器、任务表和全局变量细节来自首份 `tools/scratch/real_ramdump_20261227`，通过 §3.5.1 的一键入口和基础 stdio 管道核对。第二份 `tools/scratch/rust_ramdump_20261227` 使用 release CLI 一键回放，差异见下表。本机另存的 `dist/net_demo-4721b65/net_demo.elf` 的 SHA-256 为 `4256dfebca5c886064a22b47087b3abc5322fdfa76f881ae09e8d7191bed53ff`。ELF 文件区间 `[0x10000,0x2B2E8)` 的 `.header/.text/.rodata` 与 DDR `[0x07330000,0x0734B2E8)` 逐字节相同。采集时 `crates/` 和示例源码相对 `4721b65` 无差异。核对旧行号时使用对应版本的源文件。GDB 的 CP1252 转码、重读符号及源文件时间较新提示不影响这两项比对。
 
 [核] `info threads` 分页列出 **187 项**，逐项核对名称、TCB、优先级及状态与解析结果一致。`0x06B47A94` 的 head 为 `0x06D64854`，相邻 count 为 `0xBB`，双向创建环闭合。`current=0x0700A1E0` 合并到 EE 线程。状态码 0/1/3/4/5/6/7 各有 4/3/3/3/95/60/19 项，共 184 个主动切出帧、1 个 IRQ 帧、1 个 EE 现场、1 个仅有元数据。名称按设备原文保留。
 

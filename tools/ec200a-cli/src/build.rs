@@ -247,9 +247,17 @@ impl Project {
         );
         let app = self.name.as_str();
         let mut cargo = Command::new("cargo");
+        // Cargo's package identity includes the workspace-relative path. Give
+        // the example bins a common metadata namespace to preserve the pre-move
+        // LTO layout on Rust 1.97.1. Do not pass flags to dependencies or users' projects.
+        let command = if self.manifest.is_some() {
+            "build"
+        } else {
+            "rustc"
+        };
         cargo
             .args([
-                "build",
+                command,
                 "--offline",
                 "--locked",
                 "--release",
@@ -270,7 +278,14 @@ impl Project {
             }
             "external"
         } else {
-            cargo.current_dir(&sdk.root).args(["-p", app]);
+            cargo.current_dir(&sdk.root).args([
+                "-p",
+                app,
+                "--bin",
+                app,
+                "--",
+                "-Cmetadata=ec200a:release",
+            ]);
             app
         };
         let objcopy = tool("objcopy")?;
@@ -301,7 +316,7 @@ impl Project {
         fs::copy(&elf, dir.join(format!("{app}.elf")))?;
         run(script("lzma_alone.py").arg(&raw).arg(&bin))?;
         run(script("check_image.py")
-            .args(["--app", profile, "--elf"])
+            .args(["--example", profile, "--elf"])
             .arg(&elf)
             .arg("--raw")
             .arg(&raw)
@@ -323,7 +338,7 @@ impl Project {
             if roundtrip {
                 pack.arg("--roundtrip");
             } else {
-                pack.arg("--app").arg(&bin);
+                pack.arg("--image").arg(&bin);
                 verify.arg("--expect-app").arg(&bin);
             }
             run(pack
@@ -357,7 +372,11 @@ impl Project {
         }
         create(&self.dist.join("SHA256SUMS.txt"), sums.as_bytes())?;
         if verbose {
-            println!("BUILD PASS  app={app}\n{}\n{sums}", self.dist.display());
+            println!(
+                "BUILD PASS  {}\n{}\n{sums}",
+                self.label(),
+                self.dist.display()
+            );
         }
         Ok(())
     }

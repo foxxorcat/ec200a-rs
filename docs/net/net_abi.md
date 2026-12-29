@@ -23,7 +23,7 @@
 > 对应 FFI 落盘：`crates/ec200a-sys/src/{addr.rs,ffi.rs}`（`QL_*`/`LWIP_*`/`NETIF_GET_DEFAULT_NW` 常量 +
 > `OSLO_THUMB_STUB` + 声明，含 `ql_nw_wait_register`）。
 >
-> 真机状态：`apps/net_demo` 的 4G 驻网与显式 PDP 拨号已实测成功（分配 `ip=198.51.100.11`）；
+> 真机状态：`examples/net_demo` 的 4G 驻网与显式 PDP 拨号已实测成功（分配 `ip=198.51.100.11`）；
 > `DNS example.com` 645 ms、`SYNC example.com` 1350 ms、`ASYNC example.com` 640 ms 均返回 HTTP 200 OK。
 > 在 `0a23218` 构建上，`[async] 7:recv` 期间 `net alive` 心跳持续输出、`reactor` 计数稳定递增。
 > `4721b65` 已在 RNDIS 上验证本地监听、HTTP 转发和连续 3 次 HTTPS 转发，PC 严格校验证书，见 [§4.5](#45-ipv4-tcp-监听与接入)。

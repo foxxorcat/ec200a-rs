@@ -111,15 +111,15 @@ fn main() -> ! {
 
 ## 内置示例
 
-`--app` 需要源码仓库。在已初始化的 SDK 根目录运行 `cargo --offline ec200a build --app bringup`，将 `bringup` 换成下表的示例名即可切换构建目标。
+`--example` 需要源码仓库。在已初始化的 SDK 根目录运行 `cargo --offline ec200a build --example bringup`，将 `bringup` 换成下表的示例名即可切换构建目标。
 
 | 示例 | 演示内容 |
 |---|---|
-| [bringup](apps/bringup/src/main.rs) | 最小启动和 USB 串口，每秒打印一行心跳。 |
-| [embassy_demo](apps/embassy_demo/src/main.rs) | 用 Embassy 定时器调度异步任务，查看应用堆用量。 |
-| [os_demo](apps/os_demo/src/main.rs) | 用 ThreadX 任务、互斥量和队列协作。 |
-| [periph_demo](apps/periph_demo/src/main.rs) | 读取 ADC 和 RTC，测试总线环回、文件系统与电源管理。 |
-| [net_demo](apps/net_demo/src/main.rs) | 启动后尝试一次 4G 拨号，演示 TCP、HTTPS、短信与网络诊断。 |
+| [bringup](examples/bringup/src/main.rs) | 最小启动和 USB 串口，每秒打印一行心跳。 |
+| [embassy_demo](examples/embassy_demo/src/main.rs) | 用 Embassy 定时器调度异步任务，查看应用堆用量。 |
+| [os_demo](examples/os_demo/src/main.rs) | 用 ThreadX 任务、互斥量和队列协作。 |
+| [periph_demo](examples/periph_demo/src/main.rs) | 读取 ADC 和 RTC，测试总线环回、文件系统与电源管理。 |
+| [net_demo](examples/net_demo/src/main.rs) | 启动后尝试一次 4G 拨号，演示 TCP、HTTPS、短信与网络诊断。 |
 
 串口选 **Quectel USB REPL Port**（port 3，`MI_20`），115200 8N1、无流控。除 `bringup` 外均支持 `PING`。**`BOOT` 会复位进入下载模式**，勿用它测试连通性。详见[示例串口命令与接线要求](docs/tooling/demo_commands.md)。
 
@@ -139,7 +139,7 @@ fn main() -> ! {
 
 ## 开发与测试
 
-[ec200a-sys](crates/ec200a-sys/) 对接底座 ABI，[ec200a-rt](crates/ec200a-rt/) 提供运行时，[ec200a-hal](crates/ec200a-hal/) 封装外设与网络。三个 crate 均为 `no_std`、零 `alloc`。[入口宏](crates/ec200a-macros/)只在主机编译时运行。[示例](apps/)中只有 `embassy_demo` 安装应用层分配器。主机 CLI 和离线测试位于 [tools/](tools/README.md)。
+[ec200a-sys](crates/ec200a-sys/) 对接底座 ABI，[ec200a-rt](crates/ec200a-rt/) 提供运行时，[ec200a-hal](crates/ec200a-hal/) 封装外设与网络。三个 crate 均为 `no_std`、零 `alloc`。[入口宏](crates/ec200a-macros/)只在主机编译时运行。[示例](examples/)中只有 `embassy_demo` 安装应用层分配器。主机 CLI 和离线测试位于 [tools/](tools/README.md)。
 
 准备好 Rust 的 `armv7r-none-eabi` 目标和依赖缓存即可运行以下[公开检查](.github/workflows/ci.yml)，无需原厂包或私有 Dump。完整 CLI 回归另加 `-- --include-ignored`，需本地固件、五个示例的构建产物、配对的 Dump 和 ELF，以及 PATH 中的 `arm-none-eabi-gdb` 和 `arm-none-eabi-readelf`。详见 [HAL 接口与测试方法](docs/hal/hal_api.md)和[仓库开发约定](AGENTS.md)。
 

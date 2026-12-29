@@ -111,15 +111,15 @@ For concurrency, use `spawn_task!` to start a ThreadX thread or `#[embassy_execu
 
 ## Examples
 
-`--app` requires an SDK checkout. From the initialized repository root, run `cargo --offline ec200a build --app bringup`. Replace `bringup` with any example name below.
+`--example` requires an SDK checkout. From the initialized repository root, run `cargo --offline ec200a build --example bringup`. Replace `bringup` with any example name below.
 
 | Example | What it does |
 |---|---|
-| [bringup](apps/bringup/src/main.rs) | Starts the application and prints a heartbeat over USB serial once a second. |
-| [embassy_demo](apps/embassy_demo/src/main.rs) | Schedules async tasks with Embassy timers and reports application heap usage. |
-| [os_demo](apps/os_demo/src/main.rs) | Coordinates ThreadX tasks with mutexes and queues. |
-| [periph_demo](apps/periph_demo/src/main.rs) | Reads the ADC and RTC, tests bus loopback and exercises the filesystem and power management. |
-| [net_demo](apps/net_demo/src/main.rs) | Attempts one 4G data call at startup and demonstrates TCP, HTTPS, SMS and network diagnostics. |
+| [bringup](examples/bringup/src/main.rs) | Starts the application and prints a heartbeat over USB serial once a second. |
+| [embassy_demo](examples/embassy_demo/src/main.rs) | Schedules async tasks with Embassy timers and reports application heap usage. |
+| [os_demo](examples/os_demo/src/main.rs) | Coordinates ThreadX tasks with mutexes and queues. |
+| [periph_demo](examples/periph_demo/src/main.rs) | Reads the ADC and RTC, tests bus loopback and exercises the filesystem and power management. |
+| [net_demo](examples/net_demo/src/main.rs) | Attempts one 4G data call at startup and demonstrates TCP, HTTPS, SMS and network diagnostics. |
 
 Select **Quectel USB REPL Port** (port 3, `MI_20`) at 115200 baud, 8N1, no flow control. Every example except `bringup` supports `PING`. **`BOOT` resets the module into download mode.** Keep it out of connectivity tests. See [serial commands and wiring](docs/tooling/demo_commands.md).
 
@@ -139,7 +139,7 @@ The [HAL roadmap](docs/hal/roadmap_and_gaps.md#qpy-gaps) explains the evidence, 
 
 ## Development and testing
 
-[ec200a-sys](crates/ec200a-sys/) binds the firmware ABI, [ec200a-rt](crates/ec200a-rt/) provides the runtime and [ec200a-hal](crates/ec200a-hal/) exposes peripherals and networking. All three are `no_std` and use no `alloc`. The [entry macro](crates/ec200a-macros/) runs on the host at compile time. Of the [examples](apps/), only `embassy_demo` installs an application allocator. The CLI and offline test tools live in [tools/](tools/README.md).
+[ec200a-sys](crates/ec200a-sys/) binds the firmware ABI, [ec200a-rt](crates/ec200a-rt/) provides the runtime and [ec200a-hal](crates/ec200a-hal/) exposes peripherals and networking. All three are `no_std` and use no `alloc`. The [entry macro](crates/ec200a-macros/) runs on the host at compile time. Of the [examples](examples/), only `embassy_demo` installs an application allocator. The CLI and offline test tools live in [tools/](tools/README.md).
 
 Install the `armv7r-none-eabi` Rust target and cache dependencies before running the [public checks](.github/workflows/ci.yml) offline. They require no vendor package or private dump. For the full CLI suite, append `-- --include-ignored` to the `cargo test` command. Those extra tests require local firmware, artifacts for all five examples, a matching dump and ELF, and `arm-none-eabi-gdb` and `arm-none-eabi-readelf` on `PATH`. See the [HAL guide](docs/hal/hal_api.md) and [repository conventions](AGENTS.md).
 

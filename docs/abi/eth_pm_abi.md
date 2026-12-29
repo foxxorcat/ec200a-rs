@@ -1,7 +1,7 @@
 # 以太网 RMII/YT8512H、低功耗 pm/autosleep 与 Flash 安全区 ABI 调研（BETA0002 / BETA0905）
 
 > **状态**：低功耗 pm 与 Flash 文件 API（FS_U/FS_B）已落盘为 FFI（`crates/ec200a-sys/src/addr.rs` +
-> `ffi.rs`）与 HAL（`ec200a_hal` 的 `pm`/`fs`），并由 `apps/periph_demo` 验证；
+> `ffi.rs`）与 HAL（`ec200a_hal` 的 `pm`/`fs`），并由 `examples/periph_demo` 验证；
 > [核] `ec200a_hal::net::eth` 已完成主机模拟与独立 ARM 镜像检查，见[操作边界](#eth-hal)。[未] 实板验证。
 >
 > * 底座：**BETA0002 / BETA0905**（FBF `EC200ACNHAR01A01M16_OCPU_QPY_BETA0905_fbf.bin` = 9,534,100 B）；

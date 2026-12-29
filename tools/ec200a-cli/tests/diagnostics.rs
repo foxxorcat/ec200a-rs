@@ -233,7 +233,7 @@ fn standalone_state_and_current_project() {
     assert_eq!(scripts.file_name().unwrap().len(), 64);
     assert!(!home.exists());
     for cmd in ["size", "build", "flash"] {
-        let mut args = vec![cmd, "--app", "bringup"];
+        let mut args = vec![cmd, "--example", "bringup"];
         if cmd == "flash" {
             args.push("--dry-run");
         }
@@ -280,6 +280,7 @@ fn standalone_state_and_current_project() {
         String::from_utf8_lossy(&out.stderr)
     );
     let size: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(size.get("example").is_none());
     assert_eq!(size["static_bytes"], 32);
     assert!(size["call_graph"]["deepest"].is_array());
     // An explicit root selects the checkout even from a standalone project.
@@ -316,7 +317,7 @@ fn release_stack_budgets() {
         let output = Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
             .args([
                 "size",
-                "--app",
+                "--example",
                 app,
                 "--call-graph",
                 "--top",
@@ -329,6 +330,7 @@ fn release_stack_budgets() {
             .unwrap();
         assert!(output.status.success(), "{app}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["example"], app);
         let graph = &report["call_graph"];
         let largest = report["frames"][0]["bytes"].as_u64().unwrap();
         assert!(largest > 0 && largest < 1024, "{app}: {largest} B");

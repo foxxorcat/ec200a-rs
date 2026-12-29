@@ -89,7 +89,7 @@ def run(project, cli):
     manifest.write_text(text, encoding='utf-8')
     shutil.copyfile(Path(__file__).with_name('industrial_node.rs'), project / 'src/main.rs')
     shutil.copyfile(Path(__file__).with_name('industrial_input.rs'), project / 'src/industrial_input.rs')
-    shutil.copyfile(ROOT / 'apps/net_demo/src/demo-roots.pem', project / 'src/demo-roots.pem')
+    shutil.copyfile(ROOT / 'examples/net_demo/src/demo-roots.pem', project / 'src/demo-roots.pem')
     subprocess.run(['cargo', 'generate-lockfile', '--offline'], cwd=project, check=True, env=env)
     lock = project / 'Cargo.lock'
     before = lock.read_bytes()

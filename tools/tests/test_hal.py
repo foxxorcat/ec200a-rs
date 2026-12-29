@@ -82,6 +82,14 @@ def reject(cmd, case, item, expected):
 
 
 def control_contracts():
+    metadata = subprocess.check_output(
+        ['cargo', 'metadata', '--format-version=1', '--offline', '--locked', '--no-deps'], cwd=ROOT)
+    packages = {p['name']: p['features'] for p in json.loads(metadata)['packages']}
+    for name in ('ec200a-hal', 'ec200a-rt'):
+        features = packages[name]
+        if features.keys() != {'default', 'embassy'} or features['default']:
+            raise ValueError(f'{name} must expose only default (sync) and embassy')
+
     # Runtime side effects are explicit calls in both modes. Only the async
     # API should depend on feature selection. Check each symbol independently.
     common = [

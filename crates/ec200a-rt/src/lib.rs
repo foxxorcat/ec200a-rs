@@ -328,7 +328,7 @@ pub fn stack_pointer() -> usize {
 ///
 /// Returns `(start, size)`.  `ec200a-rt` / `ec200a-hal` never allocate: the
 /// application decides how much of the region to hand to its own
-/// `#[global_allocator]` (e.g. `apps/embassy_demo` initialises an
+/// `#[global_allocator]` (e.g. `examples/embassy_demo` initialises an
 /// `embedded_alloc::LlffHeap` with this range).
 #[inline(always)]
 pub fn heap_region() -> (*mut u8, usize) {

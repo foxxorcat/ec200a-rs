@@ -79,7 +79,7 @@ pub fn run(a: Options, sdk: &crate::Sdk) -> Result<()> {
     }
     let root = &sdk.root;
     let project = a.source.resolve(sdk)?;
-    let app = project.name.as_str();
+    let label = project.label();
     let timeout = a.timeout;
     ensure!(
         !a.probe_console || timeout == 3,
@@ -98,7 +98,7 @@ pub fn run(a: Options, sdk: &crate::Sdk) -> Result<()> {
     let engine = if skip_engine {
         None
     } else {
-        Some(windows::engine(root, app, &a)?)
+        Some(windows::engine(root, &label, &a)?)
     };
     let stage = tempfile::Builder::new()
         .prefix("ec200a-flash-")
@@ -107,7 +107,7 @@ pub fn run(a: Options, sdk: &crate::Sdk) -> Result<()> {
             eprintln!("TEMP unavailable ({e}), staging in tools/scratch");
             scratch(root, "fw-")
         })?;
-    let blf = plan::stage(root, &project.dist, app, stage.path())
+    let blf = plan::stage(root, &project.dist, &project.name, stage.path())
         .context("checking package and erase plan")?;
     if skip_engine {
         probe_directory(&blf)?;
@@ -115,13 +115,13 @@ pub fn run(a: Options, sdk: &crate::Sdk) -> Result<()> {
     }
     #[cfg(windows)]
     if let Some((engine, builtin)) = engine {
-        return windows::finish(root, stage, &blf, &engine, builtin, &a, app);
+        return windows::finish(root, stage, &blf, &engine, builtin, &a, &label);
     }
-    dry_run_pass(stage, app)
+    dry_run_pass(stage, &label)
 }
 
-fn dry_run_pass(stage: tempfile::TempDir, app: &str) -> Result<()> {
+fn dry_run_pass(stage: tempfile::TempDir, label: &str) -> Result<()> {
     cleanup(stage)?;
-    println!("DRY RUN PASS app={app} (offline only)");
+    println!("DRY RUN PASS {label} (offline only)");
     Ok(())
 }

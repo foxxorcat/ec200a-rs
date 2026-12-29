@@ -6,11 +6,11 @@ members = [
     "crates/ec200a-macros",
     "crates/ec200a-rt",
     "crates/ec200a-hal",
-    "apps/bringup",
-    "apps/embassy_demo",
-    "apps/os_demo",
-    "apps/net_demo",
-    "apps/periph_demo",
+    "examples/bringup",
+    "examples/embassy_demo",
+    "examples/os_demo",
+    "examples/net_demo",
+    "examples/periph_demo",
 ]
 
 [workspace.package]

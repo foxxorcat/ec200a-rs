@@ -202,11 +202,11 @@ typedef struct Node {
 
 [核] `ec200a_hal::net::netmgr::netstat()` 返回 `Result<NetStats, Error>`，`firewall()` 返回 `Result<FirewallSnapshot, Error>`。对应的串口命令为 `NETSTAT` 和 `FW DUMP`。
 
-- [核] [地址与指纹](../../crates/ec200a-sys/src/addr.rs)、[HAL](../../crates/ec200a-hal/src/net/netmgr.rs)、[命令](../../apps/net_demo/src/netmgr.rs)。每次显式采样先核对 11 对地址和值，包括 resolver、装载指令、表与控制块字面量、三张网卡、汇总计数地址及三个驱动指针槽。失败返回 `BETA0905 fingerprint mismatch`，不采业务 RAM。指纹为防误用检查，不提供固件签名认证。
+- [核] [地址与指纹](../../crates/ec200a-sys/src/addr.rs)、[HAL](../../crates/ec200a-hal/src/net/netmgr.rs)、[命令](../../examples/net_demo/src/netmgr.rs)。每次显式采样先核对 11 对地址和值，包括 resolver、装载指令、表与控制块字面量、三张网卡、汇总计数地址及三个驱动指针槽。失败返回 `BETA0905 fingerprint mismatch`，不采业务 RAM。指纹为防误用检查，不提供固件签名认证。
 - [核] 只用对齐 volatile u32 读取固定地址，绝不跟随读到的指针。网卡核对标签和 input 指针，两者均零报 absent，异常时不解析。每个对象最多三轮双读。表按 112 个字完整复采，末尾重查控制字。读数不稳定报告 `unstable, retry`。不锁 OSLO、不关 IRQ、不用堆、不插入 waker 或阻塞调用。等样仍可能遇到写者暂停或先改后还原，没有全局瞬时一致性保证。
 - [核] [镜像检查 N16](../../tools/build/check_image.py) 独立核对链接后指纹、只读 LDR、HAL 调用边界、32 槽步距、表长和重复采样。只允许命令分派进入两个公开采样函数。与 `IRQ1`、`N14/N15` 同时运行。主机替身验证了端序、端口、超过 4 GiB 的进位、异常余数、指纹失败早退、槽类型和变化中的表。本板的命令输出见第 6 节。
-- [核] 串口 `0x06A5552A → 0x06A54946` 以请求长和可读长的较小值拷贝，环绕分两段，推进读位置后返回实际长度。原 shell 只分派有效前缀，未复现 `EVENTS` 被下一行重新执行。[分帧器](../../apps/net_demo/src/framing.rs) 现在在 await 前一次取走长度，跳过空 CR/LF，只消费本次返回范围，异常长度拒绝，非法或超过 255 B 的行丢弃至分隔符。仅保留 PING、STATUS、BOOT 在接收队列读空时的裸命令兼容。建议始终用 CR/LF。
-- [核] 主机测试覆盖 `EVENTS`、空行、两次 `SMS`、`NETSTAT` 和 `FW DUMP` 的每个分包位置及非法行。可用 `rustc --edition 2024 --test apps/net_demo/src/framing.rs -o tools/scratch/framing.exe` 后执行测试。两次完整命令都应生效，不能按相同文本去重。`EVENTS` 每次会重印最近历史，`SMS WATCH` 可独立打印到达通知。[未] 若仍见重复，记录 PC TX/RX 原始字节、方向与时间，区分重发、终端回显、历史及新通知。
+- [核] 串口 `0x06A5552A → 0x06A54946` 以请求长和可读长的较小值拷贝，环绕分两段，推进读位置后返回实际长度。原 shell 只分派有效前缀，未复现 `EVENTS` 被下一行重新执行。[分帧器](../../examples/net_demo/src/framing.rs) 现在在 await 前一次取走长度，跳过空 CR/LF，只消费本次返回范围，异常长度拒绝，非法或超过 255 B 的行丢弃至分隔符。仅保留 PING、STATUS、BOOT 在接收队列读空时的裸命令兼容。建议始终用 CR/LF。
+- [核] 主机测试覆盖 `EVENTS`、空行、两次 `SMS`、`NETSTAT` 和 `FW DUMP` 的每个分包位置及非法行。可用 `rustc --edition 2024 --test examples/net_demo/src/framing.rs -o tools/scratch/framing.exe` 后执行测试。两次完整命令都应生效，不能按相同文本去重。`EVENTS` 每次会重印最近历史，`SMS WATCH` 可独立打印到达通知。[未] 若仍见重复，记录 PC TX/RX 原始字节、方向与时间，区分重发、终端回显、历史及新通知。
 
 ## 6. 当前 RNDIS 实机验收单
 
@@ -234,7 +234,7 @@ typedef struct Node {
 
 ## 7. 单次 TCP 转发实验
 
-[核] [net_demo 的 PROXY](../../apps/net_demo/src/proxy.rs) 只接受串口命令 `PROXY <lan_port> <dst_ipv4:port>`。目标由本地操作员指定，TCP 客户端不能通过请求修改目标。不解析 HTTP，不终止 TLS，也不会改变普通 RNDIS 连接的路由。
+[核] [net_demo 的 PROXY](../../examples/net_demo/src/proxy.rs) 只接受串口命令 `PROXY <lan_port> <dst_ipv4:port>`。目标由本地操作员指定，TCP 客户端不能通过请求修改目标。不解析 HTTP，不终止 TLS，也不会改变普通 RNDIS 连接的路由。
 
 | 阶段 | 约束和退出条件 |
 |---|---|

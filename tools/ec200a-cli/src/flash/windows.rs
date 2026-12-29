@@ -36,7 +36,7 @@ fn stage_engine(blf: &Path, stage: &Path, engine: &Path, bundled: bool) -> Resul
     Ok(copy)
 }
 
-pub(super) fn engine(root: &Path, app: &str, a: &Options) -> Result<(PathBuf, bool)> {
+pub(super) fn engine(root: &Path, label: &str, a: &Options) -> Result<(PathBuf, bool)> {
     let timeout = a.timeout;
     let bundled = root.join("tools").join("swdconsole").join("SWDConsole.exe");
     let engine = if let Some(path) = &a.swd_console {
@@ -67,7 +67,7 @@ pub(super) fn engine(root: &Path, app: &str, a: &Options) -> Result<(PathBuf, bo
         "bundled SWDConsole hash mismatch"
     );
     println!(
-        "BETA0905 FULL BLF app={app} timeout={timeout}s\nEngine: {} SHA256={hash}",
+        "BETA0905 FULL BLF {label} timeout={timeout}s\nEngine: {} SHA256={hash}",
         engine.display()
     );
     Ok((engine, builtin))
@@ -79,7 +79,7 @@ pub(super) fn finish(
     engine: &Path,
     builtin: bool,
     a: &Options,
-    app: &str,
+    label: &str,
 ) -> Result<()> {
     let timeout = a.timeout;
     let exe = stage_engine(blf, stage.path(), engine, builtin).context("preparing SWDConsole")?;
@@ -89,7 +89,7 @@ pub(super) fn finish(
         blf.display()
     );
     if a.dry_run {
-        return dry_run_pass(stage, app);
+        return dry_run_pass(stage, label);
     }
     let result = download(root, &exe, blf, stage.path(), timeout, a);
     if let Err(e) = cleanup(stage) {

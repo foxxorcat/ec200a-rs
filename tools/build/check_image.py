@@ -23,7 +23,7 @@ Generic (any app):
   * IRQ1: reject OS scheduling calls and indirect callbacks with IRQ masked
   * optional `--expect-bin`: LZMA-alone app.bin header/decompress == raw
 
-App-specific (`--app bringup` | `embassy_demo`):
+Example-specific (`--example bringup` | `embassy_demo`):
   * bringup: `rust_main` gate read->1->dsb->open(3,115200,0), alive string,
     RX polling, BOOT compares, write_all + enter_download, no ql_power_reset.
   * embassy_demo: heap init (`LlffHeap` + `__heap_start/__heap_end` literals),
@@ -36,7 +36,7 @@ App-specific (`--app bringup` | `embassy_demo`):
     PING->PONG / MEM (heap stats) / BOOT->enter_download; no WFE/WFI spin.
 
 Usage:
-    python -B tools/build/check_image.py --app bringup --expect-bin dist/bringup/app.bin \
+    python -B tools/build/check_image.py --example bringup --expect-bin dist/bringup/app.bin \
         --elf target/armv7r-none-eabi/release/bringup \
         --raw dist/bringup/bringup.raw.bin --report dist/bringup/check.txt
 """
@@ -861,7 +861,7 @@ def generic_checks(img, ck, expect_bin, external=False):
 
 
 # ===========================================================================
-# App-specific checks
+# Example-specific checks
 # ===========================================================================
 
 def direct_targets(img, ins):
@@ -2242,7 +2242,7 @@ def checks_net_demo(img, ck):
     samples = [a2n.get(t, '').split('Thunk_')[-1] for _, _, t in Image.calls(runner)]
     heap = 'ql_rtos_get_free_heap_size'
     order = [n for n in samples if n in (heap, https) or '7Session3new' in n or '14AsyncTlsStream5drive' in n]
-    roots = (ROOT / 'apps/net_demo/src/demo-roots.pem').read_bytes().replace(b'\r\n', b'\n')
+    roots = (ROOT / 'examples/net_demo/src/demo-roots.pem').read_bytes().replace(b'\r\n', b'\n')
     roots_addr = saddr(b'-----BEGIN CERTIFICATE-----')
     # One literal for verified sync, one for async. Check the actual bundle
     # at that address independently of the source checkout's newline style.
@@ -2527,7 +2527,7 @@ def checks_net_demo(img, ck):
     if any(s not in raw for s in (b'PROXY <lan_port> <dst_ipv4:port>', b'PROXY listen=',
                                   b'peer rejected', b'PROXY connected peer=', b'PROXY END ')):
         errors.append('shell markers')
-    proxy = (ROOT / 'apps/net_demo/src/proxy.rs').read_text(encoding='utf-8')
+    proxy = (ROOT / 'examples/net_demo/src/proxy.rs').read_text(encoding='utf-8')
     order = [proxy.find(s) for s in ('AsyncTcpListener::bind(SocketAddrV4::new(USB, self.port))',
              'listener.listen(1)', 'listener.accept()', 'if *peer.ip() != PC',
              'return Err(("peer rejected", Error::InvalidArg))', 'AsyncTcpStream::connect(self.dst, 10_000)',
@@ -2538,7 +2538,7 @@ def checks_net_demo(img, ck):
         errors.append('one-shot source gate')
     # BETA0905 0x0663AC54 clears child->local_port at listener teardown.
     # A host TCP stack allows the opposite drop order. Guard both USB demos.
-    lan = (ROOT / 'apps/net_demo/src/lan.rs').read_text(encoding='utf-8')
+    lan = (ROOT / 'examples/net_demo/src/lan.rs').read_text(encoding='utf-8')
     if not (0 <= lan.find('client.write_all(') < lan.find('client.shutdown_write()')
             < lan.find('drop(client)') < lan.find('drop(listener)')):
         errors.append('LAN listener lifetime')
@@ -2562,28 +2562,29 @@ def checks_net_demo(img, ck):
 
 def main():
     ap = argparse.ArgumentParser(description='Assembly / ABI / image checks for EC200A apps')
-    ap.add_argument('--app', default='bringup', choices=['bringup', 'embassy_demo', 'os_demo', 'net_demo', 'periph_demo', 'external'])
+    ap.add_argument('--example', default='bringup', choices=['bringup', 'embassy_demo', 'os_demo', 'net_demo', 'periph_demo', 'external'])
     ap.add_argument('--elf', default=None)
     ap.add_argument('--raw', default=None)
     ap.add_argument('--expect-bin', default=None, help='LZMA-alone app.bin to validate against --raw')
     ap.add_argument('--report', default=None)
     args = ap.parse_args()
 
-    if args.app == 'external' and not (args.elf and args.raw and args.expect_bin):
+    if args.example == 'external' and not (args.elf and args.raw and args.expect_bin):
         ap.error('external checks require --elf, --raw and --expect-bin')
     ck = Checker(args.report)
     nm = find_tool('EC200A_NM', ['arm-none-eabi-nm', 'llvm-nm'])
     if not nm:
         raise SystemExit('ERROR: nm not found (set EC200A_NM or put arm-none-eabi-nm on PATH)')
-    elf = Path(args.elf) if args.elf else ROOT / 'target' / 'armv7r-none-eabi' / 'release' / args.app
-    raw_path = Path(args.raw) if args.raw else ROOT / 'dist' / args.app / (args.app + '.raw.bin')
+    elf = Path(args.elf) if args.elf else ROOT / 'target' / 'armv7r-none-eabi' / 'release' / args.example
+    raw_path = Path(args.raw) if args.raw else ROOT / 'dist' / args.example / (args.example + '.raw.bin')
     if not elf.exists():
-        raise SystemExit('ERROR: ELF not found: %s (run cargo build --release -p %s)' % (elf, args.app))
+        source = '--project <dir>' if args.example == 'external' else '--example ' + args.example
+        raise SystemExit('ERROR: ELF not found: %s (run cargo ec200a build %s)' % (elf, source))
     if not raw_path.exists():
         raise SystemExit('ERROR: raw image not found: %s' % raw_path)
     raw = raw_path.read_bytes()
     syms = load_symbols(nm, elf)
-    if args.app == 'external':
+    if args.example == 'external':
         required = {'rust_main', 'enter_download', 'ql_power_reset', 'ql_uart_write'}
         missing = sorted(required.difference(syms))
         if missing:
@@ -2591,26 +2592,26 @@ def main():
     img = Image(raw, syms)
 
     ck.emit('=' * 96)
-    ck.emit('check_image.py -- app=%s' % args.app)
+    ck.emit('check_image.py -- example=%s' % args.example)
     ck.emit('=' * 96)
     ck.emit('ELF : %s' % elf)
     ck.emit('raw : %s (%d bytes, sha256 %s)' % (raw_path, len(raw), sha256(raw)))
     ck.emit('nm  : %s' % nm)
     ck.emit('')
 
-    generic_checks(img, ck, args.expect_bin, external=args.app == 'external')
+    generic_checks(img, ck, args.expect_bin, external=args.example == 'external')
     check_irq_calls(img, ck)
-    if args.app == 'external':
+    if args.example == 'external':
         check_no_alloc_or_idle(img, ck, 'SDK1 external')
-    elif args.app == 'bringup':
+    elif args.example == 'bringup':
         checks_bringup(img, ck)
-    elif args.app == 'embassy_demo':
+    elif args.example == 'embassy_demo':
         checks_embassy_demo(img, ck)
-    elif args.app == 'os_demo':
+    elif args.example == 'os_demo':
         checks_os_demo(img, ck)
-    elif args.app == 'net_demo':
+    elif args.example == 'net_demo':
         checks_net_demo(img, ck)
-    elif args.app == 'periph_demo':
+    elif args.example == 'periph_demo':
         checks_periph_demo(img, ck)
 
     ck.emit('')

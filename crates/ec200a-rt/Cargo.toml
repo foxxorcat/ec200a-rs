@@ -13,7 +13,7 @@ ec200a-sys = { path = "../ec200a-sys" }
 # nesting-safe).  `restore-state-u32` selects RawRestoreState = u32 (saved CPSR).
 critical-section = { version = "1.2", features = ["restore-state-u32"] }
 # Optional ThreadX-backed embassy executor + time driver (feature `embassy`).
-# Off by default: apps/bringup does not pull any embassy code.
+# Off by default: examples/bringup does not pull any embassy code.
 embassy-executor = { version = "0.10", optional = true }
 embassy-time-driver = { version = "0.2.2", optional = true }
 

@@ -62,7 +62,7 @@ fn five_dry_runs() {
         "net_demo",
         "periph_demo",
     ] {
-        let output = run(cli().args(["flash", "--app", app, "--dry-run", "--monitor"]));
+        let output = run(cli().args(["flash", "--example", app, "--dry-run", "--monitor"]));
         markers(
             &output,
             &[
@@ -70,7 +70,7 @@ fn five_dry_runs() {
                 "EraseOnly #1 enable=1",
                 "FS_U / FS_B / WIFI / CALW",
                 "BLF directory probe OK",
-                &format!("DRY RUN PASS app={app}"),
+                &format!("DRY RUN PASS example={app}"),
             ],
         );
         assert_eq!(output.matches("[SHA256 OK]").count(), 3);
@@ -109,7 +109,7 @@ fn temp_fallback() {
         .env("TMPDIR", &file)
         .args([
             "flash",
-            "--app",
+            "--example",
             "net_demo",
             "--dry-run",
             "--no-flash-tools",
@@ -138,7 +138,7 @@ fn text_check(s: &str, app: &str, sp: &str, w: &str, r9: &str) {
         s,
         &[
             "Thread 1 (CRASH snapshot)",
-            &format!("apps/{app}/src/main.rs\" starts at address"),
+            &format!("examples/{app}/src/main.rs\" starts at address"),
             "rust_main",
             "detached]",
         ],
