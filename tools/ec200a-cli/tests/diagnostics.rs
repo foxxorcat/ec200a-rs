@@ -1,6 +1,74 @@
 //! Public CLI checks. Synthetic data only, no vendor packages or devices needed.
 use serde_json::Value;
-use std::{fs, path::Path, process::Command};
+use std::{
+    fs, io,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+    sync::RwLock,
+    thread,
+    time::Duration,
+};
+
+// Even an unrelated fork in this test process can inherit a writable executable
+// descriptor until exec. Keep all spawns out of the copy (including permissions).
+static EXECUTABLE: RwLock<()> = RwLock::new(());
+
+fn installed_cli(dir: &Path) -> PathBuf {
+    let exe = dir.join(format!("installed{}", std::env::consts::EXE_SUFFIX));
+    let _write = EXECUTABLE.write().unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_ec200a-cli"), &exe).unwrap();
+    exe
+}
+
+fn retry_busy<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    let mut retries = 0;
+    loop {
+        match spawn() {
+            Err(e) if e.kind() == io::ErrorKind::ExecutableFileBusy && retries < 20 => {
+                retries += 1;
+                thread::sleep(Duration::from_millis(10));
+            }
+            result => return result,
+        }
+    }
+}
+
+fn run_cli(cmd: &mut Command) -> Output {
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Drop the read lock before sleeping or waiting. Never rerun a started child.
+    let child = retry_busy(|| {
+        let _read = EXECUTABLE.read().unwrap();
+        cmd.spawn()
+    })
+    .unwrap_or_else(|e| panic!("failed to start {cmd:?}: {e}"));
+    child.wait_with_output().unwrap()
+}
+
+#[test]
+fn retry_only_busy_spawns_and_stop_at_the_limit() {
+    use io::ErrorKind::{ExecutableFileBusy, PermissionDenied};
+    let mut attempts = 0;
+    let result = retry_busy(|| {
+        attempts += 1;
+        match attempts {
+            1 => Err(ExecutableFileBusy.into()),
+            2 => Err(PermissionDenied.into()),
+            _ => Ok(()),
+        }
+    });
+    assert_eq!(result.unwrap_err().kind(), PermissionDenied);
+    assert_eq!(attempts, 2);
+
+    let mut attempts = 0;
+    let result = retry_busy::<()>(|| {
+        attempts += 1;
+        Err(ExecutableFileBusy.into())
+    });
+    assert_eq!(result.unwrap_err().kind(), ExecutableFileBusy);
+    assert_eq!(attempts, 21);
+}
 
 fn scratch() -> tempfile::TempDir {
     let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
@@ -27,14 +95,14 @@ fn doctor_reports_blockers_and_optional_tools_as_json() {
         fs::write(file, []).unwrap();
     }
     let missing = tmp.path().join("missing");
-    let result = Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
-        .current_dir(tmp.path())
-        .args(["doctor", "--json"])
-        .env("EC200A_PYTHON", &missing)
-        .env("EC200A_NM", &missing)
-        .env("EC200A_GDB", &missing)
-        .output()
-        .unwrap();
+    let result = run_cli(
+        Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
+            .current_dir(tmp.path())
+            .args(["doctor", "--json"])
+            .env("EC200A_PYTHON", &missing)
+            .env("EC200A_NM", &missing)
+            .env("EC200A_GDB", &missing),
+    );
     assert_eq!(result.status.code(), Some(1));
     let report: Value = serde_json::from_slice(&result.stdout).unwrap();
     assert_eq!(report["mode"], "repo");
@@ -101,14 +169,11 @@ fn size_measures_frames_padding_and_threshold_without_building() {
     cmd.current_dir(tmp.path())
         .args(["size", "--elf", "test.elf"])
         .env("EC200A_NM", tmp.path().join("missing"));
-    let out = cmd.output().unwrap();
+    let out = run_cli(&mut cmd);
     assert!(out.status.success());
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("WARN 0x07330008 Thumb") && text.contains("lower bounds"));
-    let out = cmd
-        .args(["--json", "--top", "1", "--stack-warn", "2060"])
-        .output()
-        .unwrap();
+    let out = run_cli(cmd.args(["--json", "--top", "1", "--stack-warn", "2060"]));
     assert!(out.status.success());
     let r: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert_eq!(r["static_bytes"], 32);
@@ -124,12 +189,12 @@ fn size_measures_frames_padding_and_threshold_without_building() {
     stripped[header + 3 * 40 + 4] = 0;
     fs::write(&path, stripped).unwrap();
     fs::remove_file(tmp.path().join("app.bin")).unwrap();
-    let out = cmd.output().unwrap();
+    let out = run_cli(&mut cmd);
     let r: Value = serde_json::from_slice(&out.stdout).unwrap();
     assert!(r["warning"].as_str().unwrap().contains("unstripped"));
     assert!(r["app_bin_bytes"].is_null());
     fs::write(&path, b"not an ELF").unwrap();
-    assert_eq!(cmd.output().unwrap().status.code(), Some(1));
+    assert_eq!(run_cli(&mut cmd).status.code(), Some(1));
 }
 
 #[test]
@@ -142,13 +207,13 @@ fn size_follows_interworking_calls_and_labels_missing_edges() {
     elf[62..66].copy_from_slice(&[0x98, 0x47, 0x70, 0x47]);
     fs::write(&path, &elf).unwrap();
     let cli = |args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
-            .args(["size", "--elf"])
-            .arg(&path)
-            .env("EC200A_NM", tmp.path().join("missing"))
-            .args(args)
-            .output()
-            .unwrap()
+        run_cli(
+            Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
+                .args(["size", "--elf"])
+                .arg(&path)
+                .env("EC200A_NM", tmp.path().join("missing"))
+                .args(args),
+        )
     };
     let out = cli(&["--call-graph", "--top", "1"]);
     assert!(out.status.success());
@@ -201,17 +266,16 @@ fn standalone_state_and_current_project() {
     let cwd = temp.path();
     let home = cwd.join("private state");
     let sdk = cwd.join("local");
-    // Outside a checkout, EC200A_HOME disables SDK discovery via the executable.
-    // Run Cargo's binary directly to avoid ETXTBSY on a freshly copied file.
+    let exe = installed_cli(cwd);
     let run = |dir: &Path, args: &[&str]| {
-        Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
-            .current_dir(dir)
-            .env("EC200A_HOME", &home)
-            .env("CARGO_NET_OFFLINE", "true")
-            .env_remove("CARGO_TARGET_DIR")
-            .args(args)
-            .output()
-            .unwrap()
+        run_cli(
+            Command::new(&exe)
+                .current_dir(dir)
+                .env("EC200A_HOME", &home)
+                .env("CARGO_NET_OFFLINE", "true")
+                .env_remove("CARGO_TARGET_DIR")
+                .args(args),
+        )
     };
     let out = run(cwd, &["doctor", "--json"]);
     assert_eq!(out.status.code(), Some(1));
@@ -310,20 +374,17 @@ fn release_stack_budgets() {
         "net_demo",
         "periph_demo",
     ] {
-        let output = Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
-            .args([
-                "size",
-                "--example",
-                app,
-                "--call-graph",
-                "--top",
-                "1",
-                "--stack-warn",
-                "1023",
-                "--json",
-            ])
-            .output()
-            .unwrap();
+        let output = run_cli(Command::new(env!("CARGO_BIN_EXE_ec200a-cli")).args([
+            "size",
+            "--example",
+            app,
+            "--call-graph",
+            "--top",
+            "1",
+            "--stack-warn",
+            "1023",
+            "--json",
+        ]));
         assert!(output.status.success(), "{app}");
         let report: Value = serde_json::from_slice(&output.stdout).unwrap();
         assert_eq!(report["example"], app);
