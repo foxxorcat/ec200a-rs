@@ -100,17 +100,29 @@ impl Progress {
 
     /// Returns None at capacity. Dropping a task never removes its obligation.
     pub fn register(&self) -> Option<Heartbeat<'_>> {
-        let old = self
-            .0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |state| {
-                let index = (state >> 16).trailing_ones();
-                (index < 16).then(|| state | (1 << (16 + index)))
-            })
-            .ok()?;
-        Some(Heartbeat {
-            progress: self,
-            bit: 1 << (old >> 16).trailing_ones(),
-        })
+        let mut state = self.0.load(Ordering::Acquire);
+        loop {
+            let index = (state >> 16).trailing_ones();
+            if index >= 16 {
+                return None;
+            }
+            let bit = 1 << index;
+            // Retry from the entire observed word so a racing beat or window close is preserved.
+            match self.0.compare_exchange_weak(
+                state,
+                state | (bit << 16),
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => {
+                    return Some(Heartbeat {
+                        progress: self,
+                        bit,
+                    });
+                }
+                Err(actual) => state = actual,
+            }
+        }
     }
 
     fn close_window(&self) -> (u16, u16) {

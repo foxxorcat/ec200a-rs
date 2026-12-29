@@ -80,7 +80,7 @@ pub fn check_app(img: &Image, b: &[u8]) -> Result<()> {
         "invalid program headers"
     );
     let mut executable = false;
-    for ph in b[off..off + count * 32].chunks_exact(32) {
+    for ph in b[off..off + count * 32].as_chunks::<32>().0 {
         let size = word(ph, 16) as usize;
         let flags = word(ph, 24);
         if word(ph, 0) != 1 || size == 0 || flags & 2 != 0 {

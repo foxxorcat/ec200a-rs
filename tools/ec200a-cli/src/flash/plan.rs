@@ -17,7 +17,11 @@ const APP_START: usize = 0x1966a0;
 const WINDOW: usize = 0x60000;
 const TABLE: usize = 0x1a814;
 fn xor32(bytes: &[u8]) -> u32 {
-    bytes.chunks_exact(4).fold(0, |x, b| x ^ word(b, 0))
+    bytes
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .fold(0, |x, &b| x ^ u32::from_le_bytes(b))
 }
 fn verify_fbf(mut expected: Vec<u8>, fbf: &[u8], app: &[u8]) -> Result<()> {
     ensure!(

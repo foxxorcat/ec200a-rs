@@ -117,8 +117,10 @@ impl Image {
         ensure!(header as u16 == 0x57e2, "invalid DDR EE magic");
         img.checksum = (header >> 16) as u16;
         let sum = body
-            .chunks_exact(2)
-            .fold(0u16, |v, p| v.wrapping_add(half(p, 0)));
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .fold(0u16, |v, &p| v.wrapping_add(u16::from_le_bytes(p)));
         ensure!(!sum == img.checksum, "EE_Hbuf checksum mismatch");
         ensure!(
             img.read(EE + 4, 764) == Some(body),

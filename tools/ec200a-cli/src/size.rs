@@ -124,23 +124,18 @@ fn measure(
         half(elf, 46) == 40 && count != 0,
         "missing ELF32 section table"
     );
-    let headers: Vec<_> = elf
+    let headers = elf
         .get(word(elf, 32) as usize..)
         .and_then(|b| b.get(..40 * count))
         .context("invalid section table")?
-        .chunks_exact(40)
-        .collect();
-    let section = |i: u32| {
-        headers
-            .get(i as usize)
-            .copied()
-            .context("invalid section index")
-    };
+        .as_chunks::<40>()
+        .0;
+    let section = |i: u32| headers.get(i as usize).context("invalid section index");
     let names = data(elf, section(half(elf, 50).into())?)?;
     let mut sections = Vec::new();
     let mut functions = BTreeMap::new();
     let mut inputs = graph::Inputs::default();
-    for &s in &headers {
+    for s in headers {
         let kind = word(s, 4);
         if word(s, 8) & 2 != 0 {
             // SHF_ALLOC includes .bss and all anchors kept in .rodata
@@ -163,7 +158,7 @@ fn measure(
             "invalid symbol table"
         );
         let labels = data(elf, section(word(s, 24))?)?;
-        for sym in symbols.chunks_exact(16) {
+        for sym in symbols.as_chunks::<16>().0 {
             let index = half(sym, 14);
             if graph && sym[12] & 15 == 0 && index != 0 && index < 0xff00 {
                 let name = string(labels, word(sym, 0))?;

@@ -440,19 +440,19 @@ python -B tools/tests/test_hal.py
 
 [核] 裸机没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py)基于 ARM 元数据编译[正向契约](../../tools/tests/hal_contracts.rs)，验证同步和异步入口、线程宏、控制接口及两版 Trait。47 项反例逐项核对错误，包括静态槽生命周期与跨线程约束 2 项、入口宏 9 项、线程捕获与所有权 3 项、默认模式拒绝异步套接字和串口 3 项，其余 30 项覆盖独占控制台与引脚复借、UART2 流控错接、SPI1 与 PCM 四脚互斥、监听器寿命、NV 容量、隐私标识、WDT 令牌及禁止的接口。
 
-[核] [线程测试](../../tools/tests/task_host.rs)用真实 `Task` 和模拟 FFI 验证并发争用、抢占、迟到回调、创建失败、参数校验与析构，共 4 项。另有[以太网测试](../../tools/tests/eth_host.rs) 5 项，交叉核对两份 CSV 的 13 个符号和 HAL 使用的 8 个入口，验证底座指纹、空对象拦截、MDIO 超时、网卡注册及路由选择、配置双份回读。主机用[外设模拟](../../tools/tests/hal_host.rs) 执行 50 个测试，含静态槽重复初始化、构造器重入、16 线程竞争和 [蜂窝模拟](../../tools/tests/modem_host.rs) 的身份分项错误、NITZ、短信和 USBNET 查询，以及流控脚设置与已开拒绝处理。还覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/tests/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
+[核] [线程测试](../../tools/tests/task_host.rs)用真实 `Task` 和模拟 FFI 验证并发争用、抢占、迟到回调、创建失败、参数校验与析构，共 4 项。另有[以太网测试](../../tools/tests/eth_host.rs) 5 项，交叉核对两份 CSV 的 13 个符号和 HAL 使用的 8 个入口，验证底座指纹、空对象拦截、MDIO 超时、网卡注册及路由选择、配置双份回读。主机用[外设模拟](../../tools/tests/hal_host.rs) 执行 52 个测试，含静态槽重复初始化、构造器重入、16 线程竞争和 [蜂窝模拟](../../tools/tests/modem_host.rs) 的身份分项错误、NITZ、短信（拒绝奇数长度的十六进制输入和截断的 UCS2 字符）和 USBNET 查询，以及流控脚设置与已开拒绝处理。还覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 的 17 个线程争用 16 个槽位、新任务注册时保留其他任务已上报的心跳、两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/tests/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
 
 [核] `test_hal.py` 读取 `cargo metadata --no-deps`，断言 HAL 和运行时都仅有空 `default` 与 `embassy`。[公开 CI](../../.github/workflows/ci.yml) 直接用 Cargo 对默认同步与全功能异步两种模式运行 Clippy 和单路 Rustdoc，均拒绝警告。
 
-[核] Windows Rust 1.97.1 下两种模式均通过。MinGW GNU ld 2.39 曾在部分主机脚本链接时报告 `corrupt .drectve at end of def file`，本次在隔离目录用 LLVM LLD 检查根工作区及两种模式。下表使用常规工具链按[构建规范](../../AGENTS.md)重建，比较 LZMA 压缩后的 `app.bin`。固件锁文件未变。五个示例都通过入口路径检查 S4。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每包 ZIP 检查 23 项、原包回环 22 项均通过。
+[核] Windows Rust 1.97.1 下两种模式均通过。MinGW GNU ld 2.39 曾在部分主机脚本链接时报告 `corrupt .drectve at end of def file`，本次在隔离目录用 LLVM LLD 检查根工作区及两种模式。下表使用常规工具链按[构建规范](../../AGENTS.md)重建，比较 LZMA 压缩后的 `app.bin`。根工作区和 CLI 锁文件均未变。五个示例都通过入口路径检查 S4。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每包 ZIP 检查 23 项、原包回环 22 项均通过。
 
-| 示例 | `d641e8d` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 当前 `app.bin` 的 SHA-256 |
+| 示例 | `fb43782` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 当前 `app.bin` 的 SHA-256 |
 |---|---:|---:|---:|---:|---|
 | bringup | 1,738 | 1,738 | 0 | 34 | `8dfc5fa4dc739b5e2048a3e147325346ab1daa37d2a0bbbce20a31132a8da8a2` |
 | embassy_demo | 8,355 | 8,355 | 0 | 43 | `da18f783ad29b318cf04993dd2398effa5d871dd6119dec9320023f0989ea715` |
 | os_demo | 6,221 | 6,221 | 0 | 37 | `49c6780cfd4aa1b07c61de1143c9b35ef07507e4b4d3ac78f6e782a0d7dba4ec` |
-| net_demo | 55,182 | 55,182 | 0 | 46 | `361e155f0eab28205a5ec38669344102106300801e013aab708578dda23dc0cb` |
-| periph_demo | 30,319 | 30,319 | 0 | 42 | `ccf222dc16582fb48ac045f38d022ab2c664c504f78d6960d0c8e1b068ded2e7` |
+| net_demo | 55,182 | 55,163 | -19 | 46 | `5fd1915f2020ba5b5bd2da94c1ef5b66135fb483c67ded73aa4415d023ead31e` |
+| periph_demo | 30,319 | 30,298 | -21 | 42 | `78d36a613f623b3f07d4e2cda4fef3543e5ef58d3418194e77d03f128e2da5c4` |
 
 [核] `net_demo` 与 `periph_demo` 的串口行构造器均在同一 256 B 缓冲上追加。`net_demo` 的 `net_bg_worker` 独占 3,576 B 静态工作区（含锁），复用 TLS、蜂窝快照和短信文本空间。结果直接写入 `JOB_BUSY` 独占的槽，清空短信暂存后再发布。NETSTAT 和 PROXY 复用 shell 任务快照。短信十六进制读取、PDU 解码与 NV 二次校验分帧，N15 逐边检查后台命令归属，N16 核对原地采样的指纹、地址和遍历边界。
 

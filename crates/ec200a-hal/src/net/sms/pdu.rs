@@ -22,9 +22,9 @@ impl Pdu {
             bytes: [0; 256],
             n: hex.len() / 2,
         };
-        for (byte, pair) in pdu.bytes.iter_mut().zip(hex.chunks_exact(2)) {
+        for (byte, &[high, low]) in pdu.bytes.iter_mut().zip(hex.as_chunks::<2>().0) {
             let nibble = |b: u8| char::from(b).to_digit(16).map(|d| d as u8).ok_or(Invalid);
-            *byte = (nibble(pair[0])? << 4) | nibble(pair[1])?;
+            *byte = (nibble(high)? << 4) | nibble(low)?;
         }
         Ok(pdu)
     }
@@ -118,11 +118,11 @@ impl Pdu {
                 return Err(Invalid);
             }
         } else {
-            if (n - header) % 2 != 0 {
+            if !(n - header).is_multiple_of(2) {
                 return Err(Invalid);
             }
-            for pair in ud[header..].chunks_exact(2) {
-                let scalar = u16::from_be_bytes([pair[0], pair[1]]);
+            for &pair in ud[header..].as_chunks::<2>().0 {
+                let scalar = u16::from_be_bytes(pair);
                 emit(char::from_u32(u32::from(scalar)).ok_or(Invalid)?)?;
             }
         }

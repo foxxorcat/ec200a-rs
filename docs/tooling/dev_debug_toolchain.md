@@ -67,8 +67,8 @@ cargo --offline ec200a flash --project ../my-board --build --dry-run
 | 直接依赖 | 主机端职责 |
 |---|---|
 | `clap` 4.6.10、`anyhow` 1.0.105 | derive 生成命令帮助，检查参数范围和互斥关系，保留 GDB 可重复的 `-ex` 写法和失败上下文 |
-| `zip` 9.9.0、`crc32fast` 1.5.6、`sha2` 0.11.2 | Store 和 Deflate 读取，成员 CRC32 与包、引擎、镜像和 CFI 指纹的 SHA-256。`zip` 关闭默认功能，仅选 `deflate-flate2-zlib-rs` |
-| `serde` 1.0.228、`serde_json` 1.0.154 | 由文件记录和校验结果序列化 `manifest.json`。保留成功与失败字段及 RTI 的 `expected: null` |
+| `zip` 9.9.0、`crc32fast` 1.5.6、`sha2` 0.11.3 | Store 和 Deflate 读取，成员 CRC32 与包、引擎、镜像和 CFI 指纹的 SHA-256。`zip` 关闭默认功能，仅选 `deflate-flate2-zlib-rs` |
+| `serde` 1.0.230、`serde_json` 1.0.154 | 由文件记录和校验结果序列化 `manifest.json`。保留成功与失败字段及 RTI 的 `expected: null` |
 | `serialport` 4.10.1、`windows-sys` 0.52.0 | 串口及超时、[SetupAPI 与 Toolhelp](../../tools/ec200a-cli/src/windows.rs) 实例及进程筛选、[ConPTY](../../tools/ec200a-cli/src/flash/conpty.rs) 与子进程。使用支持伪控制台的 Windows 10 1809 或更新版本 |
 | `libc` 0.2.192（Unix） | 复用锁文件已有包，用 `sigaction` 安装和恢复监控的 SIGINT 处理器。仅增加 CLI 的直接依赖关系 |
 | `anstyle-parse` 1.0.1（Windows） | 跨块解析 VT 输出，过滤 CSI、OSC 等控制序列，按 CR、LF 和光标定位拆行 |
@@ -117,12 +117,12 @@ cargo --offline ec200a size --elf dist/bringup/bringup.elf
 | bringup | 3,376 | 1,307,344 | 1,738 | 184 rust_main | main 144、Console::check_context 24、port3::write_all 24、push_bytes 16、entry0 8 |
 | embassy_demo | 16,856 | 1,293,864 | 8,355 | 296 heartbeat_task poll | heartbeat_task poll 144、dispatch 88、u64 Display 80、command_task poll 64、periph::Error Debug 64 |
 | os_demo | 13,448 | 1,297,272 | 6,221 | 452 command_task poll | print_stats 256、command_task poll 72、periph::Error Debug 64、Formatter::pad_integral 64、i32 引用 Debug 64 |
-| net_demo | 122,128 | 1,188,592 | 55,182 | 3,220 线程 trampoline | firewall 976、run_https 952、shell_task poll 936、nv_job 912、dispatch_line 闭包 856 |
-| periph_demo | 69,888 | 1,240,832 | 30,319 | 3,036 command_task poll | dispatch 闭包 888、print_crash_record 864、command_task poll 552、crash::record 448、poll_active PWM 392 |
+| net_demo | 122,128 | 1,188,592 | 55,163 | 3,220 线程 trampoline | firewall 976、run_https 952、shell_task poll 936、nv_job 912、dispatch_line 闭包 856 |
+| periph_demo | 69,872 | 1,240,848 | 30,298 | 3,036 command_task poll | dispatch 闭包 888、print_crash_record 864、command_task poll 552、crash::record 448、poll_active PWM 392 |
 | sync | 2,504 | 1,308,216 | 1,274 | 152 rust_main | serve 104、Console::check_context 24、port3::write_all 24、Port3 Write::write_all 16、entry0 8 |
 | embassy | 13,136 | 1,297,584 | 6,399 | 280 console poll | console poll 80、debug_tuple_field1_finish 72、pad_integral 64、u32 Display 64、i32 引用 Debug 64 |
 | bringup-eth | 41,512 | 1,269,208 | 20,245 | 988 rust_main | main 768、set_address 136、read_config 96、PmSnapshot Debug 88、DeviceText::read 88 |
-| industrial-node | 86,416 | 1,224,304 | 39,862 | 1,240 线程 trampoline | recover 584、journal 568、https 456、主任务 poll 456、net_reactor_entry 408 |
+| industrial-node | 86,400 | 1,224,320 | 39,839 | 1,240 线程 trampoline | recover 584、journal 568、https 456、主任务 poll 456、net_reactor_entry 408 |
 
 [核] 用同一分析器复测 `d38bc6b`。迁移后 `bringup` 最深链保持 184 B，`embassy_demo` 从 392 降至 296 B。`os_demo`、`net_demo`、`periph_demo` 分别从 444、3,212、3,028 B 增至 452、3,220、3,036 B。当前网络示例的最深可见链经过旧版双槽 NV 写入，含一次尾跳。
 
@@ -231,7 +231,7 @@ cargo test --offline --locked -- --include-ignored
 
 [核] 复现内置示例的发布镜像请使用 `cargo --offline ec200a build --example <name>`。Cargo 将工作区相对路径计入包标识，目录改名会改变符号名和 LTO 排序。Rust 1.97.1 下直接用 `cargo build --release -p <name>` 构建 `embassy_demo` 和 `periph_demo` 时观察到函数重排。CLI 对五个示例统一使用 `cargo rustc`，仅向最终二进制传 `-Cmetadata=ec200a:release`，保留调试信息。外部工程仍用 `cargo build`。更换工具链后需重新比对镜像。
 
-[核] 用 `ec200a-cli build` 重建五个示例并由 `five_dry_runs` 分别离线预检。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `34 / 43 / 37 / 46 / 42`，各含 `IRQ1` 和启动路径检查 `S4`。`periph_demo` 另通过 `IRQ2`，核对工作线程的关中断边界。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --all-targets --offline --locked` 通过。相对 `d641e8d`，五个 `app.bin` 逐字节一致。根锁文件未变，CLI 锁文件仅将已撤回的 `serde`、`serde_core` 和 `serde_derive` 1.0.229 调整为 1.0.228。[五个镜像的体积和 SHA-256](../hal/hal_api.md#如何验证)按同一工具链实测。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。
+[核] 用 `ec200a-cli build` 重建五个示例并由 `five_dry_runs` 分别离线预检。按 `bringup / embassy_demo / os_demo / net_demo / periph_demo` 顺序，镜像断言通过数为 `34 / 43 / 37 / 46 / 42`，各含 `IRQ1` 和启动路径检查 `S4`。`periph_demo` 另通过 `IRQ2`，核对工作线程的关中断边界。每包 23 项 ZIP 检查、22 项原包回环通过。根工作区 `cargo check --workspace --all-targets --offline --locked` 通过。相对 `fb43782`，`net_demo` 和 `periph_demo` 的 `app.bin` 分别减少 19 B 和 21 B，另外三个示例逐字节一致。两份锁文件均未变。[五个镜像的体积和 SHA-256](../hal/hal_api.md#如何验证)按同一工具链实测。MinGW 链接部分构建脚本和集成测试时报告 `corrupt .drectve at end of def file` 警告，链接及产物执行均正常。使用 LLVM LLD 在隔离目录复测 CLI 的 Clippy 和默认测试，均无警告。
 
 [核] 另在内存副本中依次移除五个镜像各自的主入口调用、破坏三个异步主任务的 `poll` 地址、断开两个 ThreadX 线程跳板到工作函数的分支。十个反例分别被 [S4、O2 或 N2](../../tools/build/check_image.py) 拒绝。另在 `periph_demo` 启动任务中逐个篡改三个捕获地址、重放字面量池基址及两个预期字值，六例均被 P11 拒绝。原始产物未改动。
 
@@ -280,13 +280,13 @@ SWDConsole -d FbfPackage   [-n multidownload device numbers] [-t timeout(seconds
 
 ### 1.2 三套地址与刷写集合
 
-[核] [打包脚本](../../tools/build/pack_zip.py)、[校验脚本](../../tools/build/verify_zip.py) 与 [内存地图 §2](../abi/memory_map.md) 对照现有 `dist/net_demo/*_net_demo.zip`。BETA0001 只提供 ZIP 布局，镜像取自 BETA0002。FBF 为 9,534,100 B，`FALCON_CP_MIFI_TX_lzma.bin` 为 6,111,232 B。应排除 BETA0606 底座和 `*_orig_roundtrip.zip`。本次样本 ZIP、FBF、独立 `app.bin` 的 SHA-256 前 16 位依次为 `405b56b4c19f9b6e`、`0bb5ecbca665fe2b`、`361e155f0eab2820`。
+[核] [打包脚本](../../tools/build/pack_zip.py)、[校验脚本](../../tools/build/verify_zip.py) 与 [内存地图 §2](../abi/memory_map.md) 对照现有 `dist/net_demo/*_net_demo.zip`。BETA0001 只提供 ZIP 布局，镜像取自 BETA0002。FBF 为 9,534,100 B，`FALCON_CP_MIFI_TX_lzma.bin` 为 6,111,232 B。应排除 BETA0606 底座和 `*_orig_roundtrip.zip`。本次样本 ZIP、FBF、独立 `app.bin` 的 SHA-256 前 16 位依次为 `1ac586b37551fb0c`、`9b7040d85b038795`、`5fd1915f2020ba5b`。
 
 | 层次 | [核] 布局与核对结果 |
 |---|---|
-| 解压后的 APP | `0x07330000` 装载，APP RAM 上限 `0x07470000`。本次 `net_demo.raw.bin` 为 112,048 B |
-| APP 压缩数据 | `app.bin` 为 55,182 B，13 B LZMA 头，按 [压缩脚本](../../tools/build/lzma_alone.py) 的 RAW LZMA1 参数解码。对五套现有产物均核对了 ELF 可装载各节、raw、解压结果、ZIP 内 APP 和 FBF APP 内容 |
-| FBF 文件 | 描述表 `0x1A814`，13 项，步长 `0x34`。第 5 项按 0 起算，地址 `0x1A918`，ID `0x41505000`，类型 `0x73`。块 `0x17C` 到下一块 `0x1DC`，文件偏移 `0x1966A0`，容量 `0x60000`。`0x1A930` 存补 `FF` 到 4 字节对齐后的大小，`0x1A948` 存小端 XOR32。本样本分别为 `0xD790` 和 `0x428BA864`，原版大小 `0x5F814` |
+| 解压后的 APP | `0x07330000` 装载，APP RAM 上限 `0x07470000`。本次 `net_demo.raw.bin` 为 112,044 B |
+| APP 压缩数据 | `app.bin` 为 55,163 B，13 B LZMA 头，按 [压缩脚本](../../tools/build/lzma_alone.py) 的 RAW LZMA1 参数解码。对五套现有产物均核对了 ELF 可装载各节、raw、解压结果、ZIP 内 APP 和 FBF APP 内容 |
+| FBF 文件 | 描述表 `0x1A814`，13 项，步长 `0x34`。第 5 项按 0 起算，地址 `0x1A918`，ID `0x41505000`，类型 `0x73`。块 `0x17C` 到下一块 `0x1DC`，文件偏移 `0x1966A0`，容量 `0x60000`。`0x1A930` 存补 `FF` 到 4 字节对齐后的大小，`0x1A948` 存小端 XOR32。本样本分别为 `0xD77C` 和 `0xB5164A76`，原版大小 `0x5F814` |
 | SPI NOR | APP 在 `[0x00E70000,0x00F00000)`，描述符擦除跨度 `0x90000`。紧随的 `[0x00F00000,0x00F10000)` 是擦除记录区，之后是 UPTE。前方 `0x8F0000..0xE6FFFF` 也有底座数据 |
 | TIM | FBF 块 `0x8E3` 的 TIMH 与同包 `ntim_ddr.bin` 逐字节相同。五包 TIM 文件 SHA-256 前 16 位均为 `785aa92cdf215953`。`+0x2D8` 的 rec7 前五字依次为 APP、UPTE、`0x00E70000`、`0x07330000`、`0x90000`。`+0x27C` 也能搜到 APP 字样，那里是上一项的 next ID。见 [启动 ABI](../abi/boot_abi.md) |
 
@@ -707,8 +707,8 @@ cargo --offline ec200a flash --example periph_demo --build --dry-run --timeout 1
 
 | 输入与通道 | 读回结果 | 独立检查本机 ELF 的 `info line rust_main` |
 |---|---|---|
-| SPI0，文件 + stdio | `SP=0x071846FC`，`R9=16`，`070E0200 200001D3 0733A8CC 0683D553`，FATAL 末尾 `0x37f3` | `net_demo`，`0x0733D59C`，`examples/net_demo/src/main.rs:1184` |
-| I2C，stdin + 回环 TCP | `SP=0x0716487C`，`R9=1`，`07127EC0 200001D3 0733A8CC 0683D553`，FATAL 末尾 `0xd85` | `periph_demo`，`0x0733AB68`，`examples/periph_demo/src/main.rs:1070` |
+| SPI0，文件 + stdio | `SP=0x071846FC`，`R9=16`，`070E0200 200001D3 0733A8CC 0683D553`，FATAL 末尾 `0x37f3` | `net_demo`，`0x0733D598`，`examples/net_demo/src/main.rs:1184` |
+| I2C，stdin + 回环 TCP | `SP=0x0716487C`，`R9=1`，`07127EC0 200001D3 0733A8CC 0683D553`，FATAL 末尾 `0xd85` | `periph_demo`，`0x0733AB64`，`examples/periph_demo/src/main.rs:1070` |
 
 [核] 对本机留存的 `dist/periph_demo-e19adff/periph_demo.elf` 单独执行 `info symbol`，R6 对应 `embassy_executor::raw::waker::VTABLE`，R7 对应 `periph_demo::command_task::POOL`。表内两套当前 ELF 只用于验证协议与 APP 的符号加载。故障 PC/LR 在 OSLO 内，显示 `??` 合理。`utilities.c:2167` 来自断言文本，两份节选各只有 16 B 栈，无法据此还原完整调用链。
 

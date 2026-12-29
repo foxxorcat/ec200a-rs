@@ -81,8 +81,10 @@ fn fixture_with_app(dir: &Path, kind: u16, pc: u32, bss: usize, raw: &[u8]) {
     ee[112..180].copy_from_slice(&words(&regs));
     ee[192] = 2;
     let sum = ee
-        .chunks_exact(2)
-        .map(|p| u16::from_le_bytes([p[0], p[1]]) as u32)
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&p| u32::from(u16::from_le_bytes(p)))
         .sum::<u32>();
     fs::write(dir.join("com_EE_Hbuf.bin"), &ee).unwrap();
     let mut dtcm = vec![0; 32768];

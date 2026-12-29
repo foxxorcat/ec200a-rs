@@ -152,7 +152,7 @@ fn print_snapshot(r: &crash::CrashRecord) {
             .s(b"\r\n")
             .send();
     }
-    for (i, row) in r.frame[..12].chunks_exact(4).enumerate() {
+    for (i, row) in r.frame[..12].as_chunks::<4>().0.iter().enumerate() {
         let mut line = Line::new();
         for (j, &word) in row.iter().enumerate() {
             let label: &[u8] = if j == 0 { b"R" } else { b" R" };
@@ -161,7 +161,7 @@ fn print_snapshot(r: &crash::CrashRecord) {
         line.s(b"\r\n").send();
     }
     if r.stack_valid == 1 {
-        for (i, row) in r.stack.chunks_exact(4).enumerate() {
+        for (i, row) in r.stack.as_chunks::<4>().0.iter().enumerate() {
             let mut line = Line::new();
             line.s(b"[SP+").x((i * 16) as u32, 2).s(b"]");
             for &word in row {

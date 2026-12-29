@@ -306,6 +306,23 @@ fn sms_arrivals_keep_ordinary_and_volte_indices_separate() {
 }
 
 #[test]
+fn sms_pdu_requires_complete_hex_and_ucs2_pairs() {
+    use sms::{DecodeError::Invalid, Pdu};
+    for hex in [&b""[..], b"ABC", b"0g", &[b'0'; 514]] {
+        assert!(matches!(Pdu::from_hex(hex), Err(Invalid)));
+    }
+    assert_eq!(
+        Pdu::from_hex(&[b'F'; 512]).unwrap().as_bytes(),
+        &[0xff; 256]
+    );
+    // SMS-SUBMIT with a one-byte empty UDH. Pairing starts after the header.
+    let valid = Pdu::from_hex(b"0041000081000803004f60").unwrap();
+    assert_eq!(valid.text(&mut [0; 3]), Ok("你"));
+    let odd = Pdu::from_hex(b"0041000081000804004f6000").unwrap();
+    assert_eq!(odd.text(&mut [0; 3]), Err(Invalid));
+}
+
+#[test]
 fn sms_send_chooses_one_segment_and_restores_mode_even_on_error() {
     let send = |text: &str| sms::send_text("+0", text, Encoding::for_text(text));
     assert_eq!(send(&"^".repeat(80)), Ok(()));

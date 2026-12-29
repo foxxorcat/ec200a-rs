@@ -478,7 +478,7 @@ fn lte_views_deduplicate_identities_without_losing_unknown_flags() {
     }
     raw[LTE + 1] = 10;
     let entries = &mut raw[LTE + 2..];
-    for (i, record) in entries.chunks_exact_mut(8).enumerate() {
+    for (i, record) in entries.as_chunks_mut::<8>().0.iter_mut().enumerate() {
         record.copy_from_slice(&[0, 123, 460, 1, 7, 10, 1800, (-80 - i as i32) as u32]);
     }
     entries[0] = 2; // Also appears later as serving. Serving wins.
@@ -1852,6 +1852,31 @@ fn progress_registration_is_bounded_and_slots_are_never_recycled() {
 }
 
 #[test]
+fn progress_registration_claims_each_bit_once_under_contention() {
+    let progress = wdt::Progress::new();
+    let start = std::sync::Barrier::new(17);
+    thread::scope(|scope| {
+        let workers: Vec<_> = (0..17)
+            .map(|_| {
+                scope.spawn(|| {
+                    start.wait();
+                    let mut heartbeat = progress.register()?;
+                    heartbeat.beat();
+                    Some(heartbeat.mask())
+                })
+            })
+            .collect();
+        let mut masks: Vec<_> = workers
+            .into_iter()
+            .filter_map(|t| t.join().unwrap())
+            .collect();
+        masks.sort_unstable();
+        assert_eq!(masks, (0..16).map(|i| 1u16 << i).collect::<Vec<_>>());
+    });
+    assert!(progress.register().is_none());
+}
+
+#[test]
 fn watchdog_rejects_stale_or_duplicate_heartbeats_and_latches_miss() {
     use wdt::{Progress, SupervisionError::Missing, Wdt};
     let progress = Progress::new();
@@ -1861,17 +1886,23 @@ fn watchdog_rejects_stale_or_duplicate_heartbeats_and_latches_miss() {
     let mut supervisor = Wdt::start(Peri::new(peripherals::Wdt), 60)
         .unwrap()
         .supervise(&progress);
-    for _ in 0..2 {
-        worker.beat();
-        reactor.beat();
-        reactor.beat();
-        assert_eq!(supervisor.finish_window(), Ok(()));
-    }
+    worker.beat();
+    let mut late = progress.register().unwrap(); // Preserve the worker's completed beat.
+    late.beat();
+    reactor.beat();
+    assert_eq!(supervisor.finish_window(), Ok(()));
+    worker.beat();
+    late.beat();
+    reactor.beat();
+    reactor.beat();
+    assert_eq!(supervisor.finish_window(), Ok(()));
+    late.beat();
     worker.beat();
     worker.beat();
     assert_eq!(reactor.mask(), 2);
     assert_eq!(supervisor.finish_window(), Err(Missing(reactor.mask())));
     worker.beat();
+    late.beat();
     reactor.beat();
     assert_eq!(supervisor.finish_window(), Err(Missing(reactor.mask())));
     drop(supervisor);
