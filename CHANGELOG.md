@@ -11,6 +11,12 @@
 - [核] 新增 `Modem::cell_info_into` 和 `netmgr::netstat_into`，小栈任务可复用大快照，保留按值返回的接口。
 - [核] `new` 与 `init` 的 [`--template`](docs/tooling/quickstart.md#templates) 支持 `sync`、`embassy` 和 `bringup-eth`。新增 [工业节点集成探针](tools/tests/industrial_node.rs)，通过[独立工程测试](tools/tests/test_industrial.py)组合故障记录、双槽配置、双任务监督、SPI 软件片选、蜂窝恢复、UDP、TLS 和以太网快照。[未] 尚未在目标板联调。
 - [核] HAL 提供设备与 SIM 标识的分项结果、短信到达索引、网络时间和 USB 共享查询。`Port3::open` 返回独占控制台，显式请求软下载时消耗该句柄。
+- [核] 新增 [`StaticCell<T>`](docs/hal/hal_api.md#一次性静态槽)，支持一次性取得静态工作区。`Console::available` 和 `try_read` 支持轮询，`console::write_all` 可供心跳与命令任务共享发送端。
+
+### 示例与诊断
+
+- [核] 五个内置应用和三套模板统一使用入口宏与安全控制台。四个零分配应用整包禁止 `unsafe`。`embassy_demo` 仅在 [堆初始化](apps/embassy_demo/src/alloc_setup.rs) 中保留一处，两个后台线程示例改用 `spawn_task!`。异常钩子写入前核对三处完整指令与重放字面量。
+- [核] 镜像检查新增 S4，跟踪宏生成的启动路径。`size --call-graph` 单列异步主任务的 `poll`，保留间接调用标记。[未] 新镜像尚未在板上复测串口、堆、线程和异常捕获。
 
 ### 栈占用
 

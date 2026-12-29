@@ -88,6 +88,8 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
      rc 记入诊断块 `+0x0c` 并返回（**无论 rc 是否为 0，都不复位**）。
 * 任务入口 `rust_task_stub`：Thumb `movw/movt r12,#rust_main; bx r12`（把 r0 原样传给 `rust_main`）。
 * [核] 运行时默认导出的[入口宏](../../crates/ec200a-macros/src/lib.rs)提供 `.keep` 和 `rust_main`。宏生成的 `extern "C" fn(usize) -> !` 忽略 r0，调用无参 Rust 函数。头、Thumb 桩、任务参数和交接校验仍由运行时提供。手写入口保持可用。
+* [核] 五个内置镜像都由宏导出 `rust_main`。[bringup](../../apps/bringup/src/main.rs) 与 [net_demo](../../apps/net_demo/src/main.rs) 直接用 `#[ec200a_rt::entry]`，后者先完成同步驻网和拨号，再启动 `Executor::run`。`embassy_demo`、`os_demo`、`periph_demo` 由 `#[embassy_executor::main(...)]` 生成同步外层，首轮调度才执行异步 `main`。应用不再自行定义 C 入口或链接锚点。
+* [核] [镜像检查 S4](../../tools/build/check_image.py) 从 ABI 符号沿真实跳转跟到 Rust 入口。启动执行器的镜像还要验证适配器与 `embassy::run`，异步主任务必须在启动闭包中同时找到对应 `poll` 地址和 `Executor::spawn` 分支。O2、N2/N3 核对 ThreadX 实际取得的宏跳板与工作函数间的直接分支。中断和下载路径沿用原检查。
 * 失败语义：`[app+8]` 返回后 `quec_open` 任务被删（`0x06854266` 末尾 `b.w 0x6A86522`），
   因此所有 USB 收发必须在**新建的 Rust 任务**里做；若建任务失败，仅记录错误码，OSLO/COM15 AT 口继续存活。
 
@@ -252,8 +254,7 @@ loader 从 flash `0xE70000` 读 **0x90000** 字节到 `0x07000000`，以 `inLen 
     store 与 wait 之间重检 `next_deadline` 并条件回跳 `continue`。
 * 唤醒语义：`__pender` 释放信号量 → `wait` 返回 → `poll()`；定时器到期 → `wait` 超时返回（≥1 个 OS tick，
   不会早醒；周期粒度 5 ms）→ `next_deadline()` 唤醒 waker → 再 `poll()`。
-* 失败语义：`init()` 失败时应用记录 `TASK_RC` 并 `Task::sleep_ms(1000)`（`ql_rtos_task_sleep_ms`）空转，
-  **不复位**（OSLO/AT 存活）。
+* [核] 适配器在 `init()` 失败时通过 `record_task_error` 保存返回码至 `0x07C7F10C`，再调用 `ql_rtos_task_sleep_ms(1000)` 循环等待，不复位。成功开口或开口失败均保留原 TX 门控和开口返回码。`bringup` 额外保存最近心跳的写入结果与序号。
 
 ### 6.6 Mutex / Queue / Event flag / Task 删除与优先级（IDA 核对）
 
@@ -330,7 +331,8 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   是独立的可变参数包装器，在 `0x06C52ADC` 的 256 B 缓冲区格式化后以模式 1 调用本入口。
   字符串只读内存地图 §3.1 的六个 OSLO 段、该缓冲区或 APP 安全范围，每项最多 112 B，
   读到段尾或上限就停止并加 `...`。输出形如 `ASSERT file.c:123 mode=1 expr=cond`。
-* 安装时校验原 10 B。Thumb 补丁借用 R12 进入 ARM，保存入口 SP，在屏蔽 IRQ/FIQ 后用独立的
+* [核] `periph_demo` 在启动任务显式调用 [`crash::install_crash_hook()`](../../crates/ec200a-rt/src/crash.rs)。先核对 CPSR 的 SVC/System 模式及 IRQ 开启，在单核临界区重新核对交接值、resolver 和 `0x0683DDC4/0x0683DDC8` 两个字面量。BETA0905 的 post-format、ASSERT 和异常 helper 必须分别匹配完整 10、10、8 B 原指令才写入。捕获点和字面量由 [ec200a-sys](../../crates/ec200a-sys/src/addr.rs) 统一定义，镜像检查 P11 使用独立期望值交叉核对。三处均为本镜像的补丁时直接返回 0，混合状态或指纹不合返回 −1，拒绝写入。改动范围仅为运行中的 RAM，保留区格式不变。[未] 当前镜像的安装、捕获与复位回读仍待实板验证。
+* ASSERT 的 Thumb 补丁借用 R12 进入 ARM，保存入口 SP，在屏蔽 IRQ/FIQ 后用独立的
   1 KiB、8 字节对齐栈保存 R0..R11、状态与 LR。软件帧 PC 固定为 `0x0680958C`，R12 和
   硬异常专用槽置零。入口 SP 必须按 4 字节对齐，完整 64 B 必须位于单个 OSLO RAM 窗口
   （见内存地图 §3.1）或 APP 的 `[__bss_start, __heap_end)`，才复制 16 个字。
@@ -357,16 +359,16 @@ OSA/ThreadX 原始状态 `0 → 0`；`1 → -1`；`2 → -6722`；`3/13/15/35 �
   REPL 稳定输出 `pure rust alive #<n>`（每秒递增）；发送 `BOOT` 后打印
   `"DL magic set, reset to download"` 并切换出下载口。
 * 版本防呆：在 BETA0606 镜像上（同址 `[0x06BF2F84]=0x04000092`）不建任务、不复位，OSLO/AT 存活。
-* `ec200a-cli build` 五个应用的 `check.txt` 均通过，`bringup` 33/33，`embassy_demo` 42/42，
-  `os_demo` 36/36，`net_demo` 45/45，`periph_demo` 41/41。各自的 `verify.txt` 23/23 和
-  `verify_orig_roundtrip.txt` 22/22 均通过。
+* [核] `ec200a-cli build` 五个应用的 `check.txt` 均通过，`bringup` 34/34，`embassy_demo` 43/43，
+  `os_demo` 37/37，`net_demo` 46/46，`periph_demo` 42/42。各自的 `verify.txt` 23/23 和
+  `verify_orig_roundtrip.txt` 22/22 均通过。[未] 以下已有实板记录对应迁移前的构建，不能替代[新镜像](../hal/hal_api.md#如何验证)的上板回归。
 * `embassy_demo` **真机验证通过**（`96d69b2` 构建：raw 13,016 B / heap 1,296,880 B）：`Timer::after_secs(1)`
   1000 ms 节拍精准（`elapsed_ms` 落在 `1000n..1000n+5`）、每次心跳 `alloc::format!` 动态分配无泄漏、
   1.24 MiB 堆健康（`MEM` 实测 `start=0x07333610 end=0x07470000 total=1296880 used=.. free=..`）；`PING`→`PONG`、
   `BOOT`→下载。
-  当前构建 raw 12,956 B / heap 1,296,976 B，`MEM` 预期 `start=0x073335B0 end=0x07470000 total=1296976`，待上机复核。
+  [核] 当前构建 raw 16,044 B / heap 1,293,864 B。[推] `MEM` 预期 `start=0x073341D8 end=0x07470000 total=1293864`，待上机复核。
 * `os_demo` **真机验证通过**（用户实测并发统计与后台 `block_on(Timer)` 正常）。
-  当前构建 raw 7,848 B、heap 1,302,096 B。预期 port 3 每秒
+  [核] 当前构建 raw 12,596 B，APP 剩余 1,297,272 B。[推] 预期 port 3 每秒
   `os stats: mutex_val=<n> queue_rx=<n> block_on_cnt=<n> queue_tx=<n> main_adds=<n> bg_adds=<n> pending=<n> last_rx=<n>`，
   其中 `mutex_val` ≈15/s（主线程 10/s + 后台线程 5/s）、`block_on_cnt` ≈5/s（`block_on(Timer::after_millis(200))`）、
   `block_on(Timer)` 每次后台阻塞 200 ms（主线程与后台线程互相争抢 `Mutex<u32>` 的锁）；`PING`→`PONG`、`STATS`→立即打印、
