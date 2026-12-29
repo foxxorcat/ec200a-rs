@@ -42,9 +42,10 @@ jobs:
       - name: ARM contracts, host mocks, bootstrap fixtures and links
         run: |
           python -B tools/tests/test_hal.py
+          python -B tools/tests/test_industrial.py --host-only
           python -B tools/tests/test_vendor_inputs.py
           python -B tools/tests/check_docs.py
-      - name: Native CLI without firmware, GDB or private captures
+      - name: Native CLI including doctor and size on synthetic fixtures
         working-directory: tools/ec200a-cli
         run: |
           cargo fmt --all --check
