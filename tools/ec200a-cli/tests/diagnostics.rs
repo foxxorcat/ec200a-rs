@@ -1,0 +1,125 @@
+//! Public CLI checks. Synthetic data only, no vendor packages or devices needed.
+use serde_json::Value;
+use std::{fs, path::Path, process::Command};
+
+fn scratch() -> tempfile::TempDir {
+    let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("target");
+    fs::create_dir_all(&target).unwrap();
+    tempfile::Builder::new()
+        .prefix("diagnostics-")
+        .tempdir_in(target)
+        .unwrap()
+}
+
+#[test]
+fn doctor_reports_blockers_and_optional_tools_as_json() {
+    let tmp = scratch();
+    // Use a miniature checkout so the same test sees no proprietary inputs
+    // even on a developer machine. No generated files in its SDK tree.
+    let exe = tmp
+        .path()
+        .join(format!("cli{}", std::env::consts::EXE_SUFFIX));
+    fs::copy(env!("CARGO_BIN_EXE_ec200a-cli"), &exe).unwrap();
+    for stub in ["tools/ec200a-cli/Cargo.toml", "tools/build/check_image.py"] {
+        let file = tmp.path().join(stub);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, []).unwrap();
+    }
+    let missing = tmp.path().join("missing");
+    let result = Command::new(exe)
+        .current_dir(tmp.path())
+        .args(["doctor", "--json"])
+        .env("EC200A_PYTHON", &missing)
+        .env("EC200A_NM", &missing)
+        .env("EC200A_GDB", &missing)
+        .output()
+        .unwrap();
+    assert_eq!(result.status.code(), Some(1));
+    let report: Value = serde_json::from_slice(&result.stdout).unwrap();
+    let checks = report["checks"].as_array().unwrap();
+    let find = |name: &str| checks.iter().find(|c| c["name"] == name).unwrap();
+    for key in ["python3", "nm", "capstone", "BETA0002"] {
+        assert_eq!(find(key)["status"], "FAIL");
+        assert!(find(key)["fix"].as_str().is_some_and(|s| !s.is_empty()));
+    }
+    assert_eq!(find("arm-none-eabi-gdb")["status"], "WARN");
+    assert_eq!(
+        find("SWDConsole.exe")["status"],
+        if cfg!(windows) { "WARN" } else { "SKIP" }
+    );
+    assert!(report["summary"]["fail"].as_u64().unwrap() >= 4);
+    assert!(!tmp.path().join("tools/scratch").exists());
+    assert!(!tmp.path().join("vendor").exists());
+}
+
+// ELF32 with one ARM and one Thumb-2 function. BSS is not stored in the ELF.
+fn image() -> Vec<u8> {
+    let base = 0x07330000u32;
+    let mut elf = vec![0; 52];
+    elf[..7].copy_from_slice(b"\x7fELF\x01\x01\x01");
+    elf[16..20].copy_from_slice(&[2, 0, 40, 0]);
+    elf[46..52].copy_from_slice(&[40, 0, 5, 0, 4, 0]);
+    let words =
+        |elf: &mut Vec<u8>, values: &[u32]| elf.extend(values.iter().flat_map(|w| w.to_le_bytes()));
+    words(&mut elf, &[0xe92d4ff0, 0xe24dd0c4]); // 36 + 196 B
+    elf.extend([0x30, 0xb5, 0xad, 0xf5, 0x00, 0x6d]); // 12 + 2048 B
+    elf.extend([0; 2]);
+    let labels = b"\0.text\0.bss\0.symtab\0.strtab\0arm\0thumb\0";
+    words(
+        &mut elf,
+        &[0, 0, 0, 0, 28, base, 8, 0x10012, 32, base + 9, 6, 0x10012],
+    );
+    elf.extend(labels);
+    let sections = elf.len() as u32;
+    elf[32..36].copy_from_slice(&sections.to_le_bytes());
+    words(&mut elf, &[0; 10]);
+    words(&mut elf, &[1, 1, 6, base, 52, 16, 0, 0, 4, 0]);
+    words(&mut elf, &[7, 8, 3, base + 16, 68, 12, 0, 0, 4, 0]);
+    words(&mut elf, &[12, 2, 0, 0, 68, 48, 4, 1, 4, 16]);
+    words(
+        &mut elf,
+        &[20, 3, 0, 0, 116, labels.len() as u32, 0, 0, 1, 0],
+    );
+    elf
+}
+
+#[test]
+fn size_measures_frames_padding_and_threshold_without_building() {
+    let tmp = scratch();
+    let path = tmp.path().join("test.elf");
+    fs::write(&path, image()).unwrap();
+    fs::write(tmp.path().join("app.bin"), [0; 5]).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_ec200a-cli"));
+    cmd.current_dir(tmp.path())
+        .args(["size", "--elf", "test.elf"])
+        .env("EC200A_NM", tmp.path().join("missing"));
+    let out = cmd.output().unwrap();
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(text.contains("WARN 0x07330008 Thumb") && text.contains("lower bounds"));
+    let out = cmd
+        .args(["--json", "--top", "1", "--stack-warn", "2060"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(r["static_bytes"], 32);
+    assert_eq!(r["remaining_bytes"], 1_310_720 - 32);
+    assert_eq!(r["app_bin_bytes"], 5);
+    assert_eq!(r["frames"].as_array().unwrap().len(), 1);
+    assert_eq!(r["frames"][0]["name"], "thumb");
+    assert_eq!(r["frames"][0]["bytes"], 2060);
+    assert_eq!(r["warning_count"], 0);
+    // Remove the symbol table and adjacent compressed image.
+    let mut stripped = image();
+    let header = usize::try_from(u32::from_le_bytes(stripped[32..36].try_into().unwrap())).unwrap();
+    stripped[header + 3 * 40 + 4] = 0;
+    fs::write(&path, stripped).unwrap();
+    fs::remove_file(tmp.path().join("app.bin")).unwrap();
+    let out = cmd.output().unwrap();
+    let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(r["warning"].as_str().unwrap().contains("unstripped"));
+    assert!(r["app_bin_bytes"].is_null());
+    fs::write(&path, b"not an ELF").unwrap();
+    assert_eq!(cmd.output().unwrap().status.code(), Some(1));
+}

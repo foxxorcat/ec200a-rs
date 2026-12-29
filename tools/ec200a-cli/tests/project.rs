@@ -91,7 +91,27 @@ fn external_project_offline() {
     check_image(&dist, "sync");
     // Use a relative manifest from the external CWD and reuse the output safely.
     fs::write(dist.join("keep.txt"), b"keep").unwrap();
-    invoke(&project, &["build", "--manifest-path", "Cargo.toml"], true);
+    let output = invoke(
+        &project,
+        &[
+            "size",
+            "--manifest-path",
+            "Cargo.toml",
+            "--build",
+            "--json",
+            "--top",
+            "5",
+        ],
+        true,
+    );
+    // A successful JSON build must keep the reports from the Python validators
+    // out of the result stream.
+    let size: serde_json::Value = serde_json::from_str(&output).unwrap();
+    assert_eq!(
+        size["app_bin_bytes"],
+        fs::metadata(dist.join("app.bin")).unwrap().len()
+    );
+    assert_eq!(size["frames"].as_array().unwrap().len(), 5);
     assert_eq!(fs::read(dist.join("keep.txt")).unwrap(), b"keep");
     let bytes = fs::read(dist.join("app.bin")).unwrap();
     let dry = [

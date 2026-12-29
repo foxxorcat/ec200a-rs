@@ -6,9 +6,10 @@ use std::{
     io::{Cursor, Read},
 };
 use zip::{CompressionMethod, ZipArchive};
-const TOP: &str = "QPY_OCPU_BETA0002_EC200A_CNHA_FW";
+pub(crate) const TOP: &str = "QPY_OCPU_BETA0002_EC200A_CNHA_FW";
 const PREFIX: &str = "EC200ACNHAR01A01M16_OCPU_QPY_BETA0905";
-const REFERENCE: &str = "98e13a8feb52ff34896277ff57b6d9cafad404cd3b3561faa56a68645961b4a0";
+pub(crate) const REFERENCE: &str =
+    "98e13a8feb52ff34896277ff57b6d9cafad404cd3b3561faa56a68645961b4a0";
 const FBF: &str = "eebbed2221d8cceb996d08b36200c4ffb57ed33beb62350e3312814d8c6bdcbc";
 const BLF: &str = "10ee8858631dc9e9207001c7e32e233a3167a7311737300534ba292b12c8cf0c";
 const APP_ORIG: &str = "fa5a4a01a2fbcfd44310493eee2ff25b6db9d08bbde17f1bdb9900c8b5858fb8";

@@ -19,7 +19,7 @@ use std::{
     thread,
     time::{Duration, Instant},
 };
-const ENGINE: &str = "13fc957a9d93305a51badafebbc52f7e414ba8997ddd67fc3c7b1545fa1388e3";
+pub(crate) const ENGINE: &str = "13fc957a9d93305a51badafebbc52f7e414ba8997ddd67fc3c7b1545fa1388e3";
 fn stage_engine(blf: &Path, stage: &Path, engine: &Path, bundled: bool) -> Result<PathBuf> {
     probe_directory(blf)?;
     // External overrides may need DLLs next to the executable.

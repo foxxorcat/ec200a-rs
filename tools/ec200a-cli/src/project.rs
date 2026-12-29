@@ -148,11 +148,19 @@ pub fn new(options: New) -> Result<()> {
     Ok(())
 }
 
+pub(crate) const APPS: [&str; 5] = [
+    "bringup",
+    "embassy_demo",
+    "os_demo",
+    "net_demo",
+    "periph_demo",
+];
+
 #[derive(clap::Args)]
 pub struct Source {
     /// Built-in SDK example.
-    #[arg(long, required_unless_present="manifest_path",conflicts_with="manifest_path",value_parser=["bringup", "embassy_demo", "os_demo", "net_demo", "periph_demo"])]
-    app: Option<String>,
+    #[arg(long, required_unless_present="manifest_path",conflicts_with="manifest_path",value_parser=APPS)]
+    pub(crate) app: Option<String>,
     /// Standalone project directory or Cargo.toml (single binary).
     #[arg(
         long,
@@ -160,7 +168,7 @@ pub struct Source {
         required_unless_present = "app",
         value_name = "PATH"
     )]
-    manifest_path: Option<PathBuf>,
+    pub(crate) manifest_path: Option<PathBuf>,
     /// Exact external output directory. Default: <project>/dist/<binary>.
     #[arg(
         long,
@@ -168,7 +176,7 @@ pub struct Source {
         conflicts_with = "app",
         value_name = "DIR"
     )]
-    out_dir: Option<PathBuf>,
+    pub(crate) out_dir: Option<PathBuf>,
 }
 
 #[derive(serde::Deserialize)]

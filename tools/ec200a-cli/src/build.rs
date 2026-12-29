@@ -12,7 +12,7 @@ use std::{
 };
 
 pub(super) const SCRIPTS: &str = "tools/build";
-const TARGET: &str = "armv7r-none-eabi";
+pub(super) const TARGET: &str = "armv7r-none-eabi";
 const PREFIX: &str = "EC200ACNHAR01A01M16_OCPU_QPY_BETA0905";
 
 #[derive(clap::Args)]
@@ -41,7 +41,7 @@ fn run(cmd: &mut Command) -> Result<()> {
     Ok(())
 }
 
-fn python(sdk: &Path) -> PathBuf {
+pub(super) fn python(sdk: &Path) -> PathBuf {
     if let Some(p) = env::var_os("EC200A_PYTHON").filter(|p| !p.is_empty()) {
         return p.into();
     }
@@ -58,8 +58,10 @@ fn python(sdk: &Path) -> PathBuf {
     }
 }
 
-fn rustc_print(what: &str, extra: &[&str]) -> Result<String> {
+pub(super) fn rustc_print(what: &str, extra: &[&str]) -> Result<String> {
     let output = Command::new("rustc")
+        .env("RUSTUP_AUTO_INSTALL", "0")
+        .env("RUSTUP_NO_UPDATE_CHECK", "1")
         .args(["--print", what])
         .args(extra)
         .output()?;
@@ -67,7 +69,7 @@ fn rustc_print(what: &str, extra: &[&str]) -> Result<String> {
     Ok(String::from_utf8(output.stdout)?.trim().to_owned())
 }
 
-fn tool(name: &str) -> Result<PathBuf> {
+pub(super) fn tool(name: &str) -> Result<PathBuf> {
     let key = format!("EC200A_{}", name.to_uppercase());
     if let Some(p) = env::var_os(&key).filter(|p| !p.is_empty()) {
         let path = PathBuf::from(p);
@@ -207,6 +209,26 @@ impl Project {
     }
 
     pub fn build(&self, sdk: &Path) -> Result<()> {
+        self.build_with_output(sdk, true)
+    }
+
+    pub(super) fn build_with_output(&self, sdk: &Path, verbose: bool) -> Result<()> {
+        // Keep stdout machine-readable for size --build --json. Capture the
+        // scripts' detailed reports, retaining full diagnostics on failure.
+        let run = |cmd: &mut Command| -> Result<()> {
+            if verbose {
+                return run(cmd);
+            }
+            let out = cmd.output().with_context(|| format!("launching {cmd:?}"))?;
+            ensure!(
+                out.status.success(),
+                "{cmd:?} returned {}\n{}{}",
+                out.status,
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            Ok(())
+        };
         let scripts = sdk.join(SCRIPTS);
         ensure!(
             sdk.join("vendor/QPY_OCPU_BETA0002_EC200A_CNHA_FW.zip")
@@ -324,7 +346,9 @@ impl Project {
             fs::rename(file.path(), self.dist.join(file.file_name()))?;
         }
         create(&self.dist.join("SHA256SUMS.txt"), sums.as_bytes())?;
-        println!("BUILD PASS  app={app}\n{}\n{sums}", self.dist.display());
+        if verbose {
+            println!("BUILD PASS  app={app}\n{}\n{sums}", self.dist.display());
+        }
         Ok(())
     }
 }

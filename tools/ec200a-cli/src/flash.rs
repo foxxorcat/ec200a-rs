@@ -1,5 +1,8 @@
 //! Offline package and erase checks shared by all hosts.
 mod plan;
+pub(crate) use plan::{REFERENCE, TOP};
+#[cfg(windows)]
+pub(crate) use windows::ENGINE;
 #[cfg(windows)]
 mod windows;
 use crate::{Path, PathBuf, fs, platform, root, scratch};

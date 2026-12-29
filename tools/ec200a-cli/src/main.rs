@@ -12,6 +12,7 @@ mod cfi;
 #[cfg(test)]
 #[path = "../tests/common/mod.rs"]
 mod common;
+mod doctor;
 mod dump;
 mod flash;
 mod gdb;
@@ -19,6 +20,7 @@ mod monitor;
 mod platform;
 mod project;
 mod rsp;
+mod size;
 #[cfg(test)]
 mod tests;
 mod ymodem;
@@ -32,6 +34,10 @@ enum Cli {
     New(project::New),
     /// Build, check, package and verify a firmware image without device access.
     Build(project::Source),
+    /// Check host tools and local SDK inputs without installing or opening devices.
+    Doctor(doctor::Options),
+    /// Measure static APP RAM usage and ARM/Thumb-2 function prologues.
+    Size(size::Options),
     /// Windows-only FULL vendor flash (boot, FS and calibration at risk). Use --dry-run for offline checks.
     Flash(flash::Options),
     /// Interactive serial terminal. Auto-select the unique 2C7C:6005 MI_20 REPL.
@@ -66,6 +72,8 @@ fn main() -> Result<()> {
             let sdk = root()?;
             a.resolve(&sdk)?.build(&sdk).context("build")
         }
+        Cli::Doctor(a) => doctor::run(a).context("doctor"),
+        Cli::Size(a) => size::run(a).context("size"),
         Cli::Flash(a) => flash::run(a).context("flash"),
         Cli::Monitor(a) => monitor::run(a).context("monitor"),
         Cli::Ramdump(a) => ymodem::run(a).context("ramdump"),

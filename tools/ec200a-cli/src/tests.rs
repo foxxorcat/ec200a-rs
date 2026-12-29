@@ -12,6 +12,13 @@ fn reject_ambiguous_flags_and_timeouts() {
         ))
     };
     for bad in [
+        "doctor --build",
+        "size",
+        "size --app bringup --project dir",
+        "size --app bringup --elf raw",
+        "size --elf raw --build",
+        "size --app bringup --out-dir foo",
+        "size --elf raw --top -1",
         "init --template bringup-eth",
         "init project --template typo",
         "new project --template typo",
