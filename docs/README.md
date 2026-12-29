@@ -13,7 +13,8 @@
 
 - [内存地图](abi/memory_map.md)、[启动交接和 RTOS](abi/boot_abi.md)、[USB port 3 与诊断记录](abi/usb_port3.md)按上电到应用接管的顺序说明运行条件。
 - [OSLO 能力](abi/oslo_capabilities.md)、[QuecPython 片内接口](abi/qpy_onchip_abi.md)、[以太网、低功耗与文件系统](abi/eth_pm_abi.md)记录各服务的调用前提与边界。
-- [音频、PCM 和 UART2 流控](abi/audio_pcm_abi.md)区分内部音频队列与外接总线，核对 SPI1 复用和 RTS/CTS 方向。
+- [音频、PCM 和 UART2 流控](abi/audio_pcm_abi.md)说明[录放接口](hal/hal_api.md#audio)的块长、迟到回调隔离、外接总线与引脚互斥。
+- [厂商 FOTA 与 APP 升级](abi/fota_abi.md)梳理包校验、升级参数分区和重启流程，列出数据保留与恢复待验项。
 - 接入 FFI 时同时核对[导出表说明](abi/oslo_exports.md)、[导出地址 CSV](abi/oslo_exports.csv) 和 [ql 符号 CSV](abi/ql_symbols.csv)。
 
 ## 网络
@@ -24,7 +25,7 @@
 ## 主机工具链
 
 - [更新日志与迁移](../CHANGELOG.md)列出公开版本与待发布变化。
-- [`doctor` 与 `size`](tooling/dev_debug_toolchain.md#diagnostics)用于离线检查环境、分析静态内存和单函数栈帧。另见[工业集成探针](tooling/dev_debug_toolchain.md#industrial)。
+- [`doctor` 与 `size`](tooling/dev_debug_toolchain.md#diagnostics)用于离线检查环境、分析静态内存和单函数栈帧。用 [`stacks`](tooling/dev_debug_toolchain.md#stacks) 对照已有转储中的 ThreadX 栈高水位。另见[工业集成探针](tooling/dev_debug_toolchain.md#industrial)。
 - [工具索引](../tools/README.md)列出构建脚本、离线测试和文档检查入口。
 - [5 分钟新建独立项目](tooling/quickstart.md)介绍 `cargo install --git` 独立安装和仓内 `cargo ec200a` 两条路径，均可一次建项、构建并预检，也可使用离线缓存。
 - [示例串口命令](tooling/demo_commands.md)列出五个示例的连接方法、网络命令、外设环回接线及可能写入数据或复位的操作。

@@ -18,6 +18,7 @@ ec200a-rs is a `no_std` Rust SDK for the **EC200A-CNHA** module (ASR1803S, ARMv7
 | Embassy | The executor runs on ThreadX. Tests on the board cover timer wakeups, cross-thread `block_on` and asynchronous I/O. |
 | GPIO and buses | [GPIO/EXTI, PWM0, SPI0 and UART1](docs/hal/pinout_periph.md#55-汇总接线表) passed loopback tests. I²C0 has blocking and async APIs. Timing and acknowledgements from an external device still need testing. |
 | Pin ownership | UART2 hardware flow control reserves TX, RX, RTS and CTS. [Pin tokens](docs/hal/hal_api.md#pin-ownership) prevent SPI1 and PCM from using the same four pads at once. Hardware handshaking and PCM timing still need board tests. |
+| PCM audio | The experimental [`audio` API](docs/hal/hal_api.md#audio) supports 8 and 16 kHz mono capture, playback and playback events. Tests are offline only. External codecs require the PCM pins and I²C0. |
 | Measurement and power | Board tests cover both ADC channels, RTC timing, watchdog resets and power management sleep votes. Deep sleep current remains unmeasured. |
 | 4G networking | Tested network registration, data calls, TCP, UDP (including recovery after an oversized datagram) and a TLS 1.2 client with certificate and hostname verification. |
 | Cellular services | Use [`net`](docs/hal/hal_api.md#modem-services) for device and SIM identifiers, network time, SMS notifications, single-message reads and sends, and USB network status. Changing USB sharing settings requires an explicit call. |
@@ -64,7 +65,7 @@ ec200a-cli flash --dry-run
 ec200a-cli size --call-graph --top 5
 ```
 
-From the SDK root, use `cargo --offline ec200a flash --project ../my-board --build --dry-run`. [`doctor` and `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) check local prerequisites and report memory use. Direct call chains give a lower bound on stack usage. Measure peak usage on the board.
+From the SDK root, use `cargo --offline ec200a flash --project ../my-board --build --dry-run`. [`doctor` and `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) check local prerequisites and report memory use. `size --call-graph` gives a static lower bound for direct calls. With a matching dump and ELF, use [`stacks`](docs/tooling/dev_debug_toolchain.md#stacks) to compare it with each ThreadX thread’s observed stack high-water mark.
 
 ### 3. Flash and open the serial monitor
 
@@ -127,8 +128,8 @@ Select **Quectel USB REPL Port** (port 3, `MI_20`) at 115200 baud, 8N1, no flow 
 
 **Planned as boards and applications require (TODO)**
 
-- Verify YT8512H power, clocking, packet transfer and routing alongside 4G on the target board. Test UART2 handshaking and SPI1 loopback. Before adding [Audio/PCM](docs/abi/audio_pcm_abi.md), verify the external audio path and when callbacks stop after closing a stream.
-- Extend call event handling, SIM detection and SMS storage selection. Review package licensing and power-loss recovery before considering vendor FOTA.
+- Verify YT8512H power, clocking, packet transfer and routing alongside 4G on the target board. Test UART2 handshaking and SPI1 loopback. Check [audio routing](docs/abi/audio_pcm_abi.md), PCM clocks, capture and playback data, and late events after close.
+- Extend call event handling, SIM detection and SMS storage selection. The SDK has no [vendor FOTA](docs/abi/fota_abi.md) API yet. APP-only installation, user data retention and recovery after power loss remain unverified.
 
 **Out of scope (Won't-Do)**
 

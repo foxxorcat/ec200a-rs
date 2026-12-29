@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+### 新增
+
+- [核] 实验性 [`ec200a_hal::audio`](docs/hal/hal_api.md#audio) 支持 8/16 kHz 单声道 PCM 整块录放、只读音量与路由查询。播放事件按代际隔离，`embassy` 可异步等待。每次启动最多注册 64 次播放回调。[未] 实板音频质量、外部时钟和关闭时序。
+- [核] [`ec200a-cli stacks`](docs/tooling/dev_debug_toolchain.md#stacks) 离线扫描 ThreadX 栈，区分可测水位、零余量风险与未知值。可用配对 ELF 标记应用线程，并与 `size --call-graph` 对照。
+
+### 文档
+
+- [核] [厂商 FOTA 核查](docs/abi/fota_abi.md) 区分 TRFU 描述项与升级参数区，修正 NOR 接口和保护范围。[未] 单 APP 更新、断电回滚和文件保留。未开放升级或裸擦写接口。
+
 ## [0.1.0]
 
 EC200A-CNHA（ASR1803S，ARMv7-R）的首个公开源码版本，适配 BETA0905，沿用原厂 OSLO 的 ThreadX 和蜂窝栈。非官方独立项目，与 Quectel 和 ASR 无关联。

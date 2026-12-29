@@ -18,6 +18,7 @@ ec200a-rs 是面向 **EC200A-CNHA（ASR1803S，ARMv7-R）** 的 `no_std` Rust �
 | Embassy 异步 | 在 ThreadX 上运行执行器，已验证定时唤醒、跨线程 `block_on` 和异步收发。 |
 | GPIO 与总线 | [GPIO/EXTI、PWM0、SPI0、UART1](docs/hal/pinout_periph.md#55-汇总接线表) 通过环回测试。I²C0 提供同步和异步接口，外接从机应答与时序待验证。 |
 | 引脚互斥 | UART2 硬件流控独占 TX、RX、RTS 和 CTS。SPI1 与 PCM 共用四脚，由[引脚令牌](docs/hal/hal_api.md#pin-ownership)约束。已通过编译测试，实板握手与 PCM 时序待验。 |
+| PCM 音频 | 实验性 [`audio` 接口](docs/hal/hal_api.md#audio)支持单声道 8/16 kHz 整块录放和播放事件。仅完成离线验证，外接编解码器需预留 PCM 与 I²C0。 |
 | 采样与电源 | 已测双通道 ADC、RTC 走时、软件看门狗（WDT）停喂复位及电源管理（PM）睡眠投票。深睡电流待测。 |
 | 4G 网络 | 已验证驻网、拨号、TCP、UDP 数据报收发与超长包清理，以及带证书和主机名校验的 TLS 1.2 客户端。 |
 | 蜂窝与短信 | [`net`](docs/hal/hal_api.md#modem-services) 提供设备与 SIM 标识、网络时间、短信到达通知、单条读发和 USB 网络状态。修改 USB 共享配置须显式调用。 |
@@ -64,7 +65,7 @@ ec200a-cli flash --dry-run
 ec200a-cli size --call-graph --top 5
 ```
 
-仓内开发时在 SDK 根目录运行 `cargo --offline ec200a flash --project ../my-board --build --dry-run`。[`doctor` 和 `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) 分别检查本地依赖和镜像内存。直接调用链给出静态栈深下界，实际峰值仍需测量。
+仓内开发时在 SDK 根目录运行 `cargo --offline ec200a flash --project ../my-board --build --dry-run`。[`doctor` 和 `size`](docs/tooling/dev_debug_toolchain.md#diagnostics) 分别检查本地依赖和镜像内存。`size --call-graph` 给出直接调用链的静态栈深下界。有配对的转储与 ELF 时，用 [`stacks`](docs/tooling/dev_debug_toolchain.md#stacks) 对照 ThreadX 各线程的栈高水位。
 
 ### 3. 烧录并进入串口监控
 
@@ -127,8 +128,8 @@ fn main() -> ! {
 
 **计划按需支持（TODO）**
 
-- 在目标板验证 YT8512H 的供电、时钟、收发和与 4G 共存时的路由。实测 UART2 流控与 SPI1 环回。接入 [Audio/PCM](docs/abi/audio_pcm_abi.md) 前需确认外部音频路由和关闭后回调何时结束。
-- 按应用需求补充通话事件、SIM 检测和短信存储选择。评估厂商 FOTA 前，先确认授权包范围和断电恢复方案。
+- 在目标板验证 YT8512H 的供电、时钟、收发和与 4G 共存时的路由。实测 UART2 流控与 SPI1 环回。核对[音频通路](docs/abi/audio_pcm_abi.md)、PCM 时钟、录放数据和关闭后的迟到事件。
+- 按应用需求补充通话事件、SIM 检测和短信存储选择。[厂商 FOTA](docs/abi/fota_abi.md) 尚未确认单 APP 安装、用户数据保留和断电恢复，暂不提供升级接口。
 
 **明确不做（Won't-Do）**
 

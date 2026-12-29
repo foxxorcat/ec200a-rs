@@ -65,6 +65,7 @@ crates/ec200a-hal/          硬件/OS/网络抽象（默认同步，异步仅需
                             download — 软进下载（0x07C7F048=0x444B4E4F + cache flush + reset）；
                             os — 零分配 OS 原语（Semaphore/Mutex<T>+MutexGuard/Queue<T: Copy>/Task/spawn_task!/
                               block_on/systicks；无 alloc、无 embassy-executor、无全局分配器）；
+                            audio — 8/16 kHz 单声道整块录放，静态回调按代际隔离。外接路径独占 PCM 与 I²C0。
                             sys — 系统诊断、显式复位与关机。console — 独占 Port3 和显式软下载
                             net（embedded-io 和 embassy-sync）— 4G 蜂窝管理 + lwIP Socket：
                               cellular（Modem/DataCall/SIM/驻网/显式 PDP/IPv4+DNS/wait_register/身份与信号/运营商/小区/NITZ）、
@@ -111,7 +112,7 @@ examples/periph_demo/       零分配强类型/异步外设验证（Peripherals:
                             环回各串 1 kΩ，GPIO28/PWM0(脚1)→GPIO29(脚2)、UART1 63/66、SPI0 38/39。
                             I2C 41/42 需外部 1.8 V 上拉
 tools/README.md             工具目录与离线检查命令
-tools/ec200a-cli/           Windows / Linux / macOS 独立主机包（真实下载仅 Windows），init / new / doctor / build / size / flash / monitor / ramdump / gdb，独立锁文件
+tools/ec200a-cli/           Windows / Linux / macOS 独立主机包（真实下载仅 Windows），init / new / doctor / build / size / flash / monitor / ramdump / stacks / gdb，独立锁文件
   src/build.rs              构建入口（Cargo → objcopy → LZMA → check → pack → verify → 回环）
                             内置示例用 --example，独立项目用 --project / --manifest-path 和可选 --out-dir
 tools/build/                CLI 调度的 Python 脚本
@@ -174,7 +175,7 @@ dist/<Example>/             构建产物（gitignore）
   属性写 `#[unsafe(no_mangle)]` / `#[unsafe(link_section = ...)]` / `#[unsafe(naked)]`。
 * **文档**　[分类总索引](docs/README.md)、[HAL 接口与迁移](docs/hal/hal_api.md)（Trait、错误和编译期借用边界）、
   [OSLO 能力与封装路线](docs/abi/oslo_capabilities.md)（475 项导出、内部调用前提、风险与验收边界）、
-  [开发与调试工具链](docs/tooling/dev_debug_toolchain.md)（刷机预检与擦写边界、JTAG、CP14、ThreadX 多线程 GDB 回放、原厂 YModem、自动复位留痕与 NV 持久性）、
+  [开发与调试工具链](docs/tooling/dev_debug_toolchain.md)（刷机预检与擦写边界、JTAG、CP14、ThreadX 栈高水位与多线程 GDB 回放、原厂 YModem、自动复位留痕与 NV 持久性）、
   `docs/abi/memory_map.md`（Flash/RAM/MPU、APP 安全上限 0x07470000 + heap 区、时间基准）、
   `docs/abi/boot_abi.md`（LOGO 解压、OSLO 交接、软进下载与 USB 枚举超时（≈0.9 s）、RTOS 信号量/mutex/queue/
   flag/task/时间基准/resolver/critical-section/embassy 运行时）、`docs/abi/usb_port3.md`（port 3、TX 门控、
@@ -183,6 +184,8 @@ dist/<Example>/             构建产物（gitignore）
   [网络防火墙与流量计数](docs/net/net_firewall_abi.md)（p5 低地址映射、规则表、NAT、驱动计数与 RNDIS 验收），
   [蜂窝诊断 ABI](docs/net/cellular_abi.md)（标识符、CSQ 和 36 B 信号快照），
   [TLS 客户端 ABI](docs/net/tls_abi.md)（BETA0905 对象跨度、BIO、CA 和连续连接验收），
+  [音频、PCM 与 UART2](docs/abi/audio_pcm_abi.md)（回调与持久化边界、共享引脚）、
+  [厂商 FOTA](docs/abi/fota_abi.md)（升级参数、分区与掉电风险）、
   `docs/abi/eth_pm_abi.md`（以太网 RMII/YT8512H 驱动与 PHY 选型（YT8522H 不可
   直换，优先 YT8512H 3.3 V）、低功耗 pm/autosleep/wakelock 与 DRX 前提、Flash FS_U/FS_B 文件 API 与
   `0x8F0000..0xE70000` 保留区/禁区；**FS/pm 已接 FFI**（`ql_fopen`/`ql_fclose`/`ql_fread`/`ql_fwrite`/
