@@ -298,6 +298,7 @@ async fn receive_one(listener: &mut AsyncTcpListener) -> Result<usize, Error> {
 | 用途 | [核] HAL 接口与边界 |
 |---|---|
 | 设备及 SIM | `Modem::identifiers()` 依次读取 `imei`、`iccid`、`imsi`，每项独立返回 `Result`。仅需一项时使用原有单项方法。`Identifier` 和 `Identifiers` 均不实现 `Debug` 或 `Display`。`as_bytes()` 显式取原文，示例的 `INFO` 仍输出完整标识，仅限可信终端。 |
+| LTE 信号 | `let s = modem.signal_strength()?;` 只取一次 #188 的 36 B 缓存。`s.lte_rssi_dbm()` 从字 4 提取 −111…−15 的值，若 `rsrp_dbm()` 或 `rsrq_db()` 无效、遇哨兵值或超界则返回 `None`。`sinr_raw()` 保留有符号原值。[推] RSSI 单位按 dBm 解释。[未] 数据新鲜度、跨字段一致性和物理校准。见[底座转换](../net/cellular_abi.md)。 |
 | 运营商和时间 | `operator_name()?.name()` 优先长名，为空则取短名。`nitz_time()?.checked_text()` 对空缓存返回 `Ok(None)`，非法 UTF-8 或控制字符报错。读取不设 RTC，文本有效不保证网络时间新鲜。 |
 | 到达通知 | `Event::sms_arrival()` 提取存储、来源和原始 `u16` 索引。`me_index()` 仅接受普通 `0x1003`、kind 0、ME 1 且索引非 `0xFFFF`。先核对 `sms::usage()?.read`，再显式 `sms::read(index)`。普通 ME 无需再减一。读取可能置已读，通知不触发读取或删除。 |
 | 短信收发 | `Storage::name()` 和 `Store::name()` 分别解释事件及 CPMS，未知值保留原码。`Encoding::for_text(text)` 沿用示例的 GSM-7 / UCS2 选择，`sms::send_text(number, text, encoding)` 仍校验单段限制。发送可能计费，提交成功不代表送达，失败勿自动重发。 |
@@ -412,6 +413,8 @@ fn check_local<'a, 'd>(fs: &'a mut Fs<'d>, len: u32, trusted_sha256: [u8; 32])
 | 高风险提交 | 业务确认后才能调用 `fota::commit_update(verified, fota::Confirm::PersistUpdate)`。再次完整回读后才进 #105。可能在认证完成前改变持久状态。`Error::Commit(rc)` 保留原始非零结果。只要调用过 #105，即使报错也禁止在本次启动经模块重写、清理或重试。 |
 | 复位与验收 | `Ok(receipt)` 只表示 #105 返回 0。应用独立确认 I/O 已排空后可显式调用 `receipt.reboot(ec200a_hal::sys::ShutdownReady::Drained)` 请求 #92。无自动复位。复位后 UPTE 持久化参数连续第 12 次失败可进入无返回等待。重启后必须独立核对底座、APP 构建标识、配置及业务健康。 |
 
+[核] [独立 A/B 探针](../../tools/tests/fota_ab_probe/README.md)用 `VER` 区分 `FOTA-TEST-A` 与 `FOTA-TEST-B`。`NV CHECK` 回读专用 `NvStoreV2<512>` 的槽、代次与哨兵。接收、提交和复位分别确认，暂存事务失败后本次启动仅接受只读指令。两份完整 ZIP 供官方差分工具作为源、目标输入，设备接收的应是另行授权且与源版本匹配的成品差分包。
+
 [核] 未开放 #101…#103 下载、#107 或裸 NOR 接口。可用自有传输层提供分块数据。[未] 尚无实板提交、安装、掉电恢复或回滚保证。参见[验收边界](roadmap_and_gaps.md#fota)。
 
 ### NV v2 和显式 Panic 转存
@@ -451,6 +454,7 @@ fn archive(fs: &mut Fs<'_>, work: &mut NvWorkspace<512>)
 
 ### 低功耗观测和投票
 
+- [核] `Pm::power_key_pressed(&self) -> Result<bool, SnapshotError>` 先检查 BETA0905 六个指纹字，再调用 [#98](../abi/oslo_inventory.md#电源键唤醒与时钟) 一次。失配或未知值返回 `Unsupported`。`true` 表示 PMIC 任务已报告按下，`false` 表示已松开或尚未报告。轮询可能漏过短按，不能定位 D2 唤醒源。接口不注册回调，不改变默认长按关机。
 - `Pm::snapshot(&self) -> Result<PmSnapshot, SnapshotError>` 严格先比对 BETA0905 的指令、地址字面量和 resolver。任一失配返回 `Unsupported`，不触碰 PM 数据。只读固定宽度标量，不遍历环表，不建 OS 对象。`sleep_lock_count` 为环节点数，`blockers` 只保留低七位，按 `PmSnapshot::BLOCKER_NAMES` 的位序解码。`system_sleep` 是系统许可，`shallow_returns` 和 `d2_returns` 是回绕计数。各字段为顺序读，不能当作事务一致的快照。
 - `Pm::autosleep_enable`、`Pm::sleep_lock`、自由函数和 `SleepLockGuard` 释放共用一把按需创建的 OS 任务互斥量。获取期间保护 create + set，释放期间保护 clear + delete。持票期间不占互斥量，可同时持多票。`SleepLock` 是兼容别名。需要检查失败时用 `guard.release()?`，否则 Drop 尽力释放。即使删除返回错误也不能重用句柄。
 - [推] 建议单一任务决定是否允许睡眠。准备阶段先禁睡、拿到首票再按需打开总闸，避免底座在 create 与 set 之间求值时看到空票。HAL 锁不能串行化外部直接调用 OSLO 的代码。仅凭释放成功不能断定进入 D2。
@@ -507,17 +511,21 @@ cargo doc -p ec200a-hal -p ec200a-rt -p ec200a-macros --all-features --no-deps -
 python -B tools/tests/test_hal.py
 ```
 
-[核] 裸机没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py)基于 ARM 元数据编译[正向契约](../../tools/tests/hal_contracts.rs)，验证同步和异步入口、线程宏、控制接口及两版 Trait。55 项反例逐项核对错误，包括静态槽生命周期与跨线程约束 2 项、入口宏 9 项、线程捕获与所有权 3 项、默认模式拒绝异步套接字、串口和音频事件等待 4 项，外接音频引脚与总线互斥、录放句柄禁止跨线程、无事件流禁止取事件和拒绝音量写入 7 项，其余 30 项覆盖独占控制台与引脚复借、UART2 流控错接、SPI1 与 PCM 四脚互斥、监听器寿命、NV 容量、隐私标识、WDT 令牌及禁止的接口。
+[核] 裸机没有 `libtest`，根 `cargo test` 仅验证配置。[测试入口](../../tools/tests/test_hal.py)基于 ARM 元数据编译[正向契约](../../tools/tests/hal_contracts.rs)，验证同步和异步入口、线程宏、控制接口及两版 Trait。62 项反例逐项核对错误，包括静态槽生命周期与跨线程约束 2 项、入口宏 9 项、线程捕获与所有权 3 项、默认模式拒绝异步套接字、串口和音频事件等待 4 项，外接音频引脚与总线互斥、录放句柄禁止跨线程、无事件流禁止取事件和拒绝音量写入 7 项，FOTA 凭证、独占和下载边界 5 项，拒绝注册按键回调和改写信号快照 2 项，其余 30 项覆盖独占控制台与引脚复借、UART2 流控错接、SPI1 与 PCM 四脚互斥、监听器寿命、NV 容量、隐私标识、WDT 令牌及禁止的接口。
 
 [核] [音频主机测试](../../tools/tests/audio_host.rs)共 11 项，交叉核对 6 个导出地址与入口指纹覆盖，并模拟双开、整块长度、复制模式、队列满空、回调重入、关闭后并发迟到、复用相同音轨地址、异步取消及入口耗尽。主机在事件名额耗尽前后各开关 128 次无事件播放，验证复用同址时仍拒收迟到事件。同步和 Embassy 各构建无事件和带事件两个临时 ARM 工程。前者 Release ELF 中 `audio::notify` 符号为 0，后者均保留 64 个不同地址的回调入口。四个工程均通过镜像 28 项（含 IRQ1、SDK1）、ZIP 23 项及原包回环 22 项。
 
-[核] [线程测试](../../tools/tests/task_host.rs)用真实 `Task` 和模拟 FFI 验证并发争用、抢占、迟到回调、创建失败、参数校验与析构，共 4 项。另有[以太网测试](../../tools/tests/eth_host.rs) 5 项，交叉核对两份 CSV 的 13 个符号和 HAL 使用的 8 个入口，验证底座指纹、空对象拦截、MDIO 超时、网卡注册及路由选择、配置双份回读。主机用[外设模拟](../../tools/tests/hal_host.rs) 执行 52 个测试，含静态槽重复初始化、构造器重入、16 线程竞争和 [蜂窝模拟](../../tools/tests/modem_host.rs) 的身份分项错误、NITZ、短信（拒绝奇数长度的十六进制输入和截断的 UCS2 字符）和 USBNET 查询，以及流控脚设置与已开拒绝处理。还覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 的 17 个线程争用 16 个槽位、新任务注册时保留其他任务已上报的心跳、两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/tests/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
+[核] [线程测试](../../tools/tests/task_host.rs)用真实 `Task` 和模拟 FFI 验证并发争用、抢占、迟到回调、创建失败、参数校验与析构，共 4 项。另有[以太网测试](../../tools/tests/eth_host.rs) 5 项，交叉核对两份 CSV 的 13 个符号和 HAL 使用的 8 个入口，验证底座指纹、空对象拦截、MDIO 超时、网卡注册及路由选择、配置双份回读。主机用[外设模拟](../../tools/tests/hal_host.rs) 执行 54 个测试，含按键六处指纹逐项失配、未知按键值、LTE RSSI 边界与无效样本、静态槽重复初始化、构造器重入、16 线程竞争和 [蜂窝模拟](../../tools/tests/modem_host.rs) 的身份分项错误、NITZ、短信（拒绝奇数长度的十六进制输入和截断的 UCS2 字符）和 USBNET 查询，以及流控脚设置与已开拒绝处理。还覆盖停拨假成功与退避耗尽、软件片选选通及异步取消、v2 双槽与两阶段摘要转存、APN 拷贝、UDP 对齐与残包清理、系统诊断和 LTE 去重，以及四线程 PM 事务、56 个探针逐项失配拒读、USB 断连和投票失败清理、PWM 双向停机与部分失败、命令分包及确认过期、WDT 的 17 个线程争用 16 个槽位、新任务注册时保留其他任务已上报的心跳、两窗喂狗后单点停滞、计数回绕、RTC 写前校验、串口超时和 EXTI 取消。EXTI 模拟器按单次触发屏蔽，普通 IRQ 与 Wakeup 均模拟了 32 次逐沿唤醒与重使能，另测同类等待循环、首次和再次使能期间到沿、截止边沿和失败清理。另有 [网络与代理模拟](../../tools/tests/proxy_host.rs)，覆盖 UDP 同步超时、异步取消恢复、槽位用尽、两版同步和异步字节流以及 11 轮代理场景。
 
-[核] `test_hal.py` 读取 `cargo metadata --no-deps`，断言 HAL 和运行时都仅有空 `default` 与 `embassy`。[公开 CI](../../.github/workflows/ci.yml) 直接用 Cargo 对默认同步与全功能异步两种模式运行 Clippy 和单路 Rustdoc，均拒绝警告。
+[核] 另用同步模板在仓外构建只读诊断探针，调用 `net::init()`、`Pm::power_key_pressed()` 和 `Modem::signal_strength()`，从返回值取 `lte_rssi_dbm()`。在 Windows Rust 1.97.1 下，Release ELF 同时保留 #98 和 #188，最大静态单帧 104 B。镜像、ZIP、原包回环分别通过 28、23、22 项。[未] 按键延迟与 RSSI 实网比对。
+
+[核] [FOTA 模拟](../../tools/tests/fota_host.rs)覆盖 10 项。`python -B tools/tests/test_fota_ab.py` 另跑 8 项协议模拟及 3 项[主机音频参考测试](../../tools/tests/fota_ab_probe/audio.rs)，再构建两份探针并逐项对比 ZIP。`--host-only` 仅跑这 11 项，无需厂商输入。
+
+[核] `test_hal.py` 逐行对照 [475 项 OSLO 清单](../abi/oslo_inventory.md)与导出 CSV，核对四类合计。另读取 `cargo metadata --no-deps`，断言 HAL 和运行时都仅有空 `default` 与 `embassy`。[公开 CI](../../.github/workflows/ci.yml) 直接用 Cargo 对默认同步与全功能异步两种模式运行 Clippy 和单路 Rustdoc，均拒绝警告。
 
 [核] Windows Rust 1.97.1 下两种模式均通过。MinGW GNU ld 2.39 曾在部分主机脚本链接时报告 `corrupt .drectve at end of def file`，本次在隔离目录用 LLVM LLD 检查根工作区及两种模式。下表使用常规工具链按[构建规范](../../AGENTS.md)重建，比较 LZMA 压缩后的 `app.bin`。根工作区和 CLI 锁文件均未变。五个示例都通过入口路径检查 S4。每套镜像均通过 IRQ1，`periph_demo` 另通过 IRQ2。每包 ZIP 检查 23 项、原包回环 22 项均通过。
 
-| 示例 | `b0b1f7e` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 当前 `app.bin` 的 SHA-256 |
+| 示例 | `c24870b` (B) | 当前 (B) | 增量 (B) | 镜像检查通过数 | 当前 `app.bin` 的 SHA-256 |
 |---|---:|---:|---:|---:|---|
 | bringup | 1,738 | 1,738 | 0 | 34 | `8dfc5fa4dc739b5e2048a3e147325346ab1daa37d2a0bbbce20a31132a8da8a2` |
 | embassy_demo | 8,355 | 8,355 | 0 | 43 | `da18f783ad29b318cf04993dd2398effa5d871dd6119dec9320023f0989ea715` |
