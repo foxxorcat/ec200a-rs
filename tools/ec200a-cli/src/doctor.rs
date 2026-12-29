@@ -135,20 +135,15 @@ fn target() -> Result<String> {
     ensure!(installed, "no libcore in {lib}");
     Ok(lib)
 }
+#[cfg(unix)]
 fn executable(p: &Path) -> bool {
-    if !p.is_file() {
-        return false;
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        p.metadata()
-            .is_ok_and(|m| m.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(windows)]
-    {
-        true
-    }
+    use std::os::unix::fs::PermissionsExt;
+    p.metadata()
+        .is_ok_and(|m| m.is_file() && m.permissions().mode() & 0o111 != 0)
+}
+#[cfg(not(unix))]
+fn executable(p: &Path) -> bool {
+    p.is_file()
 }
 fn debugger() -> Result<String> {
     let name = env::var_os("EC200A_GDB")
