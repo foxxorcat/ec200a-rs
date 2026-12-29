@@ -76,7 +76,6 @@ macro_rules! seedable {
 }
 seedable!(rand_core);
 
-#[cfg(any(feature = "rand-core-06", feature = "rand-core-09"))]
 macro_rules! legacy {
     ($rc:ident $(, $extra:item)?) => {
         seedable!($rc);
@@ -88,9 +87,7 @@ macro_rules! legacy {
         }
     };
 }
-#[cfg(feature = "rand-core-09")]
 legacy!(rand_core_09);
-#[cfg(feature = "rand-core-06")]
 legacy!(
     rand_core_06,
     fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), rand_core_06::Error> {

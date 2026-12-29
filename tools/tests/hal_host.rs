@@ -693,6 +693,12 @@ mod ffi {
     pub unsafe fn ql_get_battery_vol() -> u32 {
         unreachable!()
     }
+    pub unsafe fn ql_power_reset() {
+        panic!("unexpected reset");
+    }
+    pub unsafe fn ql_power_down(_: u32) {
+        panic!("unexpected power down");
+    }
     pub unsafe fn ql_get_powerup_reason() -> i32 {
         2
     }
@@ -1860,7 +1866,7 @@ fn adc_wrap_and_rtc_validation_keep_read_path_separate() {
 }
 
 #[test]
-fn confirmed_stop_backoff_and_exhaustion_without_power_control() {
+fn confirmed_stop_backoff_and_exhaustion() {
     use ffi::{DIALS, PDP, STOPS_PDP};
     use net::{
         cellular::{Modem, RadioMode, RecoveryError, RecoveryPolicy},

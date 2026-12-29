@@ -21,19 +21,16 @@ pub enum Template {
 
 impl Template {
     fn manifest(self, name: &str, rt: &str, hal: &str) -> String {
-        let (rt_features, hal_features, extra) = match self {
-            Self::Sync => ("", "", ""),
+        let (features, extra) = match self {
+            Self::Sync | Self::BringupEth => ("", ""),
             Self::Embassy => (
                 r#", features = ["embassy"]"#,
-                r#", "embassy""#,
                 "embassy-executor = \"=0.10.0\"\n",
             ),
-            Self::BringupEth => ("", r#", "eth""#, ""),
         };
         include_str!("../template/Cargo.toml.in")
             .replace("@NAME@", name)
-            .replace("@RT_FEATURES@", rt_features)
-            .replace("@HAL_FEATURES@", hal_features)
+            .replace("@FEATURES@", features)
             .replace("@EXTRA@", extra)
             .replace("@RT@", rt)
             .replace("@HAL@", hal)
@@ -296,9 +293,16 @@ mod tests {
             let cargo = template.manifest("sample", "rt", "hal");
             assert!(!cargo.contains('@'));
             assert_eq!(cargo.contains("embassy-executor = \"=0.10.0\""), executor);
-            assert_eq!(cargo.matches("\"embassy\"").count(), 2 * executor as usize);
-            assert_eq!(cargo.contains("\"eth\""), ethernet);
-            assert!(!cargo.contains("power-control") && !cargo.contains("cellular-control"));
+            assert!(!cargo.contains("[features]"));
+            assert_eq!(cargo.matches("features = ").count(), 2 * executor as usize);
+            for name in ["rt", "hal"] {
+                let expected = if executor {
+                    r#", features = ["embassy"]"#
+                } else {
+                    ""
+                };
+                assert!(cargo.contains(&format!("ec200a-{name} = {{ path = {name}{expected} }}")));
+            }
             let out = crate::scratch(&crate::root().unwrap(), "template-").unwrap();
             template.write_sources(out.path()).unwrap();
             assert!(out.path().join("main.rs").is_file());

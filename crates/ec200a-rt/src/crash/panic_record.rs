@@ -130,6 +130,16 @@ pub enum PersistError<E> {
     Changed,
 }
 
+/// Read the validated pending bit without copying the summary, writing NV or
+/// acknowledging the generation. `None` means another user holds the RAM slot.
+pub fn has_pending() -> Option<bool> {
+    critical_section::with(|_| {
+        let _lease = access()?;
+        // SAFETY: the lease excludes other users throughout validation.
+        Some(pending(unsafe { &*RECORD }))
+    })
+}
+
 /// Task context, IRQ enabled. Return the fully verified journal readback from
 /// `save`. No retained-RAM lease or interrupt mask spans this callback.
 /// E.g. `persist_pending(|b| journal.save_if_changed(work, b).map(|r| r.data))`.

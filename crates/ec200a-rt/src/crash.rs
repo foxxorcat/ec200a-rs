@@ -1,4 +1,4 @@
-//! Optional OSLO fatal-output black box (feature `crash`).
+//! OSLO fatal-output black box. Registration is explicit.
 //!
 //! `0x0676E490` is in the read-only OSLO code region.  The selected capture
 //! point is the writable post-formatter at `0x0683DAFA` (region 4,
@@ -26,7 +26,6 @@ const FRAME: *const u32 = 0x06C0_5124 as *const u32;
 const RECORD: *mut CrashRecord = 0x07C7_F200 as *mut CrashRecord;
 include!("crash/record.rs");
 
-#[cfg(feature = "panic-record")]
 pub mod panic_record;
 
 // Reset by entry0. A retained record from an earlier boot is never appended to.
@@ -51,7 +50,6 @@ fn flush_record() {
 /// across a UART write or another capture.
 pub fn record() -> Option<CrashRecord> {
     critical_section::with(|_| {
-        #[cfg(feature = "panic-record")]
         let _access = panic_record::access()?;
         let snapshot = unsafe { read_volatile(RECORD) };
         valid(&snapshot).then_some(snapshot)
@@ -60,10 +58,9 @@ pub fn record() -> Option<CrashRecord> {
 
 /// Invalidate the retained record and confirm the magic word after DSB.
 /// A new capture sees an invalid header and starts again at generation one.
-/// With panic-record, a pending panic or a busy capture refuses clearing.
+/// A pending panic or a busy capture refuses clearing.
 pub fn clear() -> bool {
     critical_section::with(|_| unsafe {
-        #[cfg(feature = "panic-record")]
         let Some(_access) = panic_record::writer() else {
             return false;
         };
@@ -77,7 +74,6 @@ pub fn clear() -> bool {
 /// Write a TEST record unless a pending Rust panic or busy capture prevents it.
 pub fn write_test() {
     critical_section::with(|_| unsafe {
-        #[cfg(feature = "panic-record")]
         let Some(_access) = panic_record::writer() else {
             return;
         };
@@ -186,7 +182,6 @@ impl CrashRecord {
 /// Saved block on the private stack: R0..R11, saved CPSR, entry LR.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn crash_capture_assert(saved: &[u32; 14], sp: u32) {
-    #[cfg(feature = "panic-record")]
     let Some(_access) = panic_record::writer() else {
         return;
     };
@@ -205,7 +200,6 @@ unsafe extern "C" fn crash_capture_assert(saved: &[u32; 14], sp: u32) {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn crash_capture_exception() {
     critical_section::with(|_| unsafe {
-        #[cfg(feature = "panic-record")]
         let Some(_access) = panic_record::writer() else {
             return;
         };
@@ -227,7 +221,6 @@ pub unsafe extern "C" fn crash_capture_str(s: *const u8) {
         return;
     }
     critical_section::with(|_| unsafe {
-        #[cfg(feature = "panic-record")]
         let Some(_access) = panic_record::writer() else {
             return;
         };

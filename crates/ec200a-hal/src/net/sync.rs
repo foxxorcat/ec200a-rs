@@ -376,3 +376,22 @@ impl Drop for UdpSocket {
 pub fn resolve_v4(host: &str) -> Result<Ipv4Addr, Error> {
     lwip::resolve_v4_raw(host)
 }
+
+mod compat_io06 {
+    use crate::io06::*;
+    use crate::net::{Error, sync::TcpStream};
+    impl old::Error for Error {
+        fn kind(&self) -> old::ErrorKind {
+            kind(self)
+        }
+    }
+    error_types!(TcpStream<'_>);
+    sync_io!(read TcpStream<'_>; write TcpStream<'_>);
+
+    #[cfg(feature = "embassy")]
+    use crate::net::async_io::AsyncTcpStream;
+    #[cfg(feature = "embassy")]
+    error_types!(AsyncTcpStream<'_>);
+    #[cfg(feature = "embassy")]
+    async_io!(read AsyncTcpStream<'_>; write AsyncTcpStream<'_>);
+}

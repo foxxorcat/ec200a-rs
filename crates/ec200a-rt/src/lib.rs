@@ -33,7 +33,6 @@
 
 pub use ec200a_macros::entry;
 
-#[cfg(feature = "crash")]
 pub mod crash;
 #[cfg(feature = "embassy")]
 pub mod embassy;
@@ -278,8 +277,6 @@ pub unsafe extern "C" fn entry8_body() -> u32 {
             TASK_RC = -1;
             return 0;
         }
-        #[cfg(feature = "panic-record")]
-        CAPTURE_READY.store(true, core::sync::atomic::Ordering::Release);
         diag::write(diag::OFF_MAGIC, diag::DIAG_MAGIC);
         diag::write(diag::OFF_GUARD, bits);
         diag::write(diag::OFF_RESOLVER, resolver);
@@ -398,12 +395,21 @@ unsafe fn _critical_section_1_0_release(restore_state: u32) {
 // ===========================================================================
 
 // No retained RAM access during early entry or on an incompatible base.
-#[cfg(feature = "panic-record")]
+/// Arm the retained-RAM panic recorder for this boot after the OSLO handoff.
+/// Call once from the application task. This never writes NV or installs the
+/// separate OSLO fatal-output callback. Incompatible bases remain disarmed.
+pub fn enable_panic_record() {
+    // SAFETY: the OSLO resolver slot is mapped throughout the application task.
+    let resolver = unsafe { read_volatile(addr::RESOLVER_SLOT_ADDR as *const u32) };
+    if guard_bits(handoff_r0(), resolver) == 3 {
+        CAPTURE_READY.store(true, core::sync::atomic::Ordering::Release);
+    }
+}
+
 static CAPTURE_READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
-    #[cfg(feature = "panic-record")]
     if CAPTURE_READY.load(core::sync::atomic::Ordering::Acquire) {
         crash::panic_record::capture(_info.location());
     }

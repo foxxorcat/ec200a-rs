@@ -558,3 +558,34 @@ impl<'d> embedded_io_async::Write for UartTx<'d, Async> {
         UartTx::<'d, Async>::flush(self).await
     }
 }
+
+mod compat_io06 {
+    use crate::io06::*;
+    use crate::{
+        periph::{Blocking, Error},
+        port3::Port3,
+        uart::{TimedUart, Uart, UartRx, UartTx},
+    };
+    impl old::Error for Error {
+        fn kind(&self) -> old::ErrorKind {
+            kind(self)
+        }
+    }
+    error_types!(
+        Port3<'_>,
+        TimedUart<'_, '_>,
+        Uart<'_, Blocking>,
+        UartRx<'_, Blocking>,
+        UartTx<'_, Blocking>
+    );
+    sync_io!(read Port3<'_>, TimedUart<'_, '_>, Uart<'_, Blocking>, UartRx<'_, Blocking>;
+             write Port3<'_>, TimedUart<'_, '_>, Uart<'_, Blocking>, UartTx<'_, Blocking>);
+
+    #[cfg(feature = "embassy")]
+    use crate::periph::Async;
+    #[cfg(feature = "embassy")]
+    error_types!(Uart<'_, Async>, UartRx<'_, Async>, UartTx<'_, Async>);
+    #[cfg(feature = "embassy")]
+    async_io!(read Port3<'_>, Uart<'_, Async>, UartRx<'_, Async>;
+              write Port3<'_>, Uart<'_, Async>, UartTx<'_, Async>);
+}

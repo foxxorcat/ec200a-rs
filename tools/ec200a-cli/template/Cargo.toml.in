@@ -15,13 +15,9 @@ path = "src/main.rs"
 test = false
 bench = false
 
-[features]
-# Resolve optional networking in the initial offline lock, without enabling it.
-net = ["ec200a-hal/net"]
-
 [dependencies]
-@EXTRA@ec200a-rt = { path = @RT@@RT_FEATURES@ }
-ec200a-hal = { path = @HAL@, features = ["periph"@HAL_FEATURES@] }
+@EXTRA@ec200a-rt = { path = @RT@@FEATURES@ }
+ec200a-hal = { path = @HAL@@FEATURES@ }
 
 [profile.release]
 opt-level = "z"

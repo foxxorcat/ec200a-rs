@@ -78,28 +78,25 @@ def reject(cmd, case, item, expected):
 
 
 def control_contracts():
-    # Compile each symbol separately so a missing module or a wrong error code
-    # cannot mask a privilege leak. Also test net + power without cellular.
-    for features in [(), ('power-control',), ('cellular-control',), ('net',),
-                     ('net', 'power-control'), ('eth',)]:
+    # Runtime side effects are explicit calls in both modes. Only the async
+    # API should depend on feature selection. Check each symbol independently.
+    common = [
+        'sys::reboot', 'sys::power_down', 'port3::Port3::open', 'console::Console::enter_download',
+        'net::sms::read', 'net::sms::send_text', 'net::events::Event::sms_arrival',
+        'net::cellular::Modem::identifiers', 'net::cellular::Modem::nitz_time',
+        'net::eth::snapshot', 'net::eth::EthNetif::take', 'net::sync::UdpSocket::bind',
+        *('net::usbnet::UsbNet::' + name for name in ('snapshot', 'set_worktype', 'open', 'close')),
+        *('net::cellular::Modem::' + name for name in ('stop_data_call_confirmed', 'recover_ipv4',
+                                                       'radio_state', 'set_cfun')),
+    ]
+    for features in [(), ('embassy',)]:
         cmd = arm_compiler(*features)
-        checks = [('sys::' + name, None if 'power-control' in features else 'E0425')
-                  for name in ('reboot', 'power_down')]
-        if features in [(), ('net',)]:
-            checks.extend(('net::' + name, None if features else 'E0433')
-                          for name in ('sms::read', 'sms::send_text', 'events::Event::sms_arrival',
-                                       'cellular::Modem::identifiers', 'cellular::Modem::nitz_time',
-                                       'usbnet::UsbNet::snapshot'))
-        if any(name in features for name in ('cellular-control', 'net', 'eth')):
-            checks.extend(('net::usbnet::UsbNet::' + name,
-                           None if 'cellular-control' in features else 'E0599')
-                          for name in ('set_worktype', 'open', 'close'))
-            checks.extend(('net::eth::' + name, None if 'eth' in features else 'E0433')
-                          for name in ('snapshot', 'EthNetif::take'))
-            checks.extend(('net::cellular::Modem::' + name,
-                           None if 'cellular-control' in features else 'E0599')
-                          for name in ('stop_data_call_confirmed', 'recover_ipv4',
-                                       'radio_state', 'set_cfun'))
+        checks = [(path, None) for path in common]
+        checks.extend((path, None if features else code) for path, code in [
+            ('net::async_io::AsyncUdpSocket::bind', 'E0433'),
+            ('uart::Uart::new_async::<ec200a_hal::peripherals::Uart1>', 'E0599'),
+            ('port3::Port3::enable_async', 'E0599'),
+        ])
         for path, expected in checks:
             src = f'#![no_std]\npub fn check() {{ let _ = ec200a_hal::{path}; }}'
             proc = subprocess.run([*cmd, '--error-format=json', '-'], input=src.encode(),
@@ -118,6 +115,7 @@ def contracts():
     subprocess.run(cmd, check=True, cwd=ROOT)
     for case, expected in [('drop_async_listener', 'E0505'), ('drop_sync_listener', 'E0505'),
                            ('release_port3', 'E0505'), ('reuse_uart_rx', 'E0499'),
+                           ('bare_download', 'E0599'), ('reuse_console', 'E0499'),
                            ('reuse_rts', 'E0499'), ('reuse_cts', 'E0499'),
                            ('wrong_cts', 'E0308'), ('pinless_flow', 'E0599'),
                            ('reuse_pcm_spi', 'E0499'), ('reuse_spi_pcm', 'E0499'),
@@ -149,11 +147,7 @@ def main():
                                 'embedded_hal', 'embedded_hal_async', 'rand_pcg',
                                 'rand_core', 'rand_core_06', 'rand_core_09')
     exe = OUT / ('hal_host.exe' if sys.platform == 'win32' else 'hal_host')
-    subprocess.run(['rustc', '--edition=2024', '--test', '--cfg', 'feature="periph"',
-                    '--cfg', 'feature="cellular-control"',
-                    '--cfg', 'feature="embassy"', '--cfg', 'feature="rng"', '--cfg', 'feature="pwm"',
-                    '--cfg', 'feature="eh02"', '--cfg', 'feature="eio06"',
-                    '--cfg', 'feature="rand-core-06"', '--cfg', 'feature="rand-core-09"',
+    subprocess.run(['rustc', '--edition=2024', '--test', '--cfg', 'feature="embassy"',
                     *deps, HERE / 'hal_host.rs', '-o', exe],
                    cwd=ROOT, check=True)
     subprocess.run([exe, '--test-threads=1'], cwd=ROOT, check=True, timeout=30)

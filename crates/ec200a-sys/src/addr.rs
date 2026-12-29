@@ -268,7 +268,7 @@ pub const QL_RTOS_FLAG_RELEASE: usize = 0x06A5_3F2F;
 pub const QL_RTOS_FLAG_DELETE: usize = 0x06A5_3F43;
 
 /// `void ql_power_reset(void)` — resets the module about 1 s later.
-/// Used by soft download and explicit HAL reboot with `power-control`.
+/// Used by soft download and the explicit HAL reboot API.
 pub const QL_POWER_RESET: usize = 0x06AB_64A3;
 /// BETA0905 #91, mode 1 is the normal shutdown path.
 pub const QL_POWER_DOWN: usize = 0x06AB_6451;

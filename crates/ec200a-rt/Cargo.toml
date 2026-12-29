@@ -18,10 +18,6 @@ embassy-time-driver = { version = "0.2.2", optional = true }
 
 [features]
 default = []
-# Optional OSLO fatal-output black box (no effect unless explicitly enabled).
-crash = []
-# Explicit Rust panic recording within the same retained CRSH slot.
-panic-record = ["crash"]
 # ThreadX-backed embassy runtime:
 #   * embassy-executor raw::Executor with __pender -> ql_rtos_semaphore_release,
 #     main loop waits in ql_rtos_semaphore_wait for the next time-driver deadline
@@ -37,7 +33,7 @@ embassy = [
 
 # The target is bare-metal (no `libtest` / `std`): disable the test harness target so
 # `cargo check --all-targets` / rust-analyzer do not try to build `libtest`
-# ("can't find crate for `test`").  Logic is verified by tools/check_image.py.
+# ("can't find crate for `test`").  Logic is verified by tools/build/check_image.py.
 [lib]
 test = false
 doctest = false

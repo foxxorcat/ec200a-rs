@@ -49,6 +49,7 @@ fn transfer_once_preserves_layout_and_generation() {
     let mut journal = fs.panic_journal();
     capture(Some(Location::caller()));
     let first = saved();
+    assert_eq!(panic_record::has_pending(), Some(true));
     assert!(valid(&first));
     assert_eq!(first.frame, [0; 19]);
     assert_eq!(first.stack_valid, 0);
@@ -71,6 +72,7 @@ fn transfer_once_preserves_layout_and_generation() {
     assert_eq!(journal.load(&mut work).unwrap().unwrap().data, first.text);
     assert!(valid(&saved()));
     assert_eq!(saved().text[248], 1);
+    assert_eq!(panic_record::has_pending(), Some(false));
     assert_eq!(persist_pending::<()>(|_| unreachable!()), Ok(None));
     capture(None);
     assert_eq!(saved().generation, 2);
@@ -117,6 +119,7 @@ fn reentry_crc_and_retained_generation_exhaustion() {
     let _test = reset();
     {
         let _busy = panic_record::access().unwrap();
+        assert_eq!(panic_record::has_pending(), None);
         capture(None);
         assert_eq!(saved().magic, 0);
     }
@@ -126,6 +129,7 @@ fn reentry_crc_and_retained_generation_exhaustion() {
         finish_record(&mut *RECORD);
     }
     assert!(valid(&saved()));
+    assert_eq!(panic_record::has_pending(), Some(false));
     assert_eq!(persist_pending::<()>(|_| unreachable!()), Ok(None));
     unsafe {
         (*RECORD).generation = u32::MAX;

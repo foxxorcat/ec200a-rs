@@ -586,7 +586,6 @@ impl AsyncTcpStream<'_> {
     }
 
     /// Suspend a TLS BIO retry using the existing socket's reactor slot.
-    #[cfg(feature = "tls")]
     pub(super) async fn wait_ready(
         &mut self,
         for_write: bool,

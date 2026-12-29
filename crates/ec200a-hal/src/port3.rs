@@ -112,10 +112,9 @@ pub unsafe fn rx_len() -> i32 {
 // Owned Port3 token and callback-driven async RX
 // ---------------------------------------------------------------------------
 
-#[cfg(feature = "periph")]
 use crate::{periph::Error, peripherals::Peri, uart};
 
-#[cfg(all(feature = "periph", feature = "embassy"))]
+#[cfg(feature = "embassy")]
 extern "C" fn port3_rx_cb(_port: u32, _readable_len: *const u32) {
     uart::rx_event(PORT);
 }
@@ -124,14 +123,12 @@ extern "C" fn port3_rx_cb(_port: u32, _readable_len: *const u32) {
 /// REPL. Dropping this token does not close it. Keep raw RX users separate.
 /// Writes report actual OSLO queue progress, not USB delivery. No HAL buffer
 /// remains after `write`, so `flush` cannot wait for the host to consume data.
-#[cfg(feature = "periph")]
 pub struct Port3<'d> {
     token: Peri<'d, crate::peripherals::Port3>,
     #[cfg(feature = "embassy")]
     registered: bool,
 }
 
-#[cfg(feature = "periph")]
 impl<'d> Port3<'d> {
     pub fn new(token: Peri<'d, crate::peripherals::Port3>) -> Self {
         Self {
@@ -204,19 +201,16 @@ impl<'d> Port3<'d> {
     }
 }
 
-#[cfg(feature = "periph")]
 impl embedded_io::ErrorType for Port3<'_> {
     type Error = Error;
 }
 
-#[cfg(feature = "periph")]
 impl embedded_io::Read for Port3<'_> {
     fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         Port3::read(self, buf)
     }
 }
 
-#[cfg(feature = "periph")]
 impl embedded_io::Write for Port3<'_> {
     fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         Port3::write(self, buf)
@@ -226,7 +220,7 @@ impl embedded_io::Write for Port3<'_> {
     }
 }
 
-#[cfg(all(feature = "periph", feature = "embassy"))]
+#[cfg(feature = "embassy")]
 impl embedded_io_async::Read for Port3<'_> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         if buf.is_empty() {
@@ -237,7 +231,7 @@ impl embedded_io_async::Read for Port3<'_> {
     }
 }
 
-#[cfg(all(feature = "periph", feature = "embassy"))]
+#[cfg(feature = "embassy")]
 impl embedded_io_async::Write for Port3<'_> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Error> {
         self.write_async(buf).await

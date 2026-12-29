@@ -1,11 +1,11 @@
 //! Implement both generations on the same objects. Delegate to 0.7 so EOF,
 //! backpressure, wakeups and flush never diverge between trait versions.
-use embedded_io_06 as old;
+pub(crate) use embedded_io_06 as old;
 #[cfg(feature = "embassy")]
-use embedded_io_async_06 as old_async;
+pub(crate) use embedded_io_async_06 as old_async;
 
-fn kind(error: &impl embedded_io::Error) -> old::ErrorKind {
-    use embedded_io::ErrorKind as New;
+pub(crate) fn kind(error: &impl embedded_io::Error) -> old::ErrorKind {
+    pub(crate) use embedded_io::ErrorKind as New;
     use old::ErrorKind as Old;
     match error.kind() {
         New::WriteZero => Old::WriteZero,
@@ -60,54 +60,6 @@ macro_rules! async_io {
     };
 }
 
-#[cfg(feature = "periph")]
-mod serial {
-    use super::*;
-    use crate::{
-        periph::{Blocking, Error},
-        port3::Port3,
-        uart::{TimedUart, Uart, UartRx, UartTx},
-    };
-    impl old::Error for Error {
-        fn kind(&self) -> old::ErrorKind {
-            kind(self)
-        }
-    }
-    error_types!(
-        Port3<'_>,
-        TimedUart<'_, '_>,
-        Uart<'_, Blocking>,
-        UartRx<'_, Blocking>,
-        UartTx<'_, Blocking>
-    );
-    sync_io!(read Port3<'_>, TimedUart<'_, '_>, Uart<'_, Blocking>, UartRx<'_, Blocking>;
-             write Port3<'_>, TimedUart<'_, '_>, Uart<'_, Blocking>, UartTx<'_, Blocking>);
-
-    #[cfg(feature = "embassy")]
-    use crate::periph::Async;
-    #[cfg(feature = "embassy")]
-    error_types!(Uart<'_, Async>, UartRx<'_, Async>, UartTx<'_, Async>);
-    #[cfg(feature = "embassy")]
-    async_io!(read Port3<'_>, Uart<'_, Async>, UartRx<'_, Async>;
-              write Port3<'_>, Uart<'_, Async>, UartTx<'_, Async>);
-}
-
-#[cfg(feature = "net")]
-mod tcp {
-    use super::*;
-    use crate::net::{Error, sync::TcpStream};
-    impl old::Error for Error {
-        fn kind(&self) -> old::ErrorKind {
-            kind(self)
-        }
-    }
-    error_types!(TcpStream<'_>);
-    sync_io!(read TcpStream<'_>; write TcpStream<'_>);
-
-    #[cfg(feature = "embassy")]
-    use crate::net::async_io::AsyncTcpStream;
-    #[cfg(feature = "embassy")]
-    error_types!(AsyncTcpStream<'_>);
-    #[cfg(feature = "embassy")]
-    async_io!(read AsyncTcpStream<'_>; write AsyncTcpStream<'_>);
-}
+#[cfg(feature = "embassy")]
+pub(crate) use async_io;
+pub(crate) use {error_types, sync_io};

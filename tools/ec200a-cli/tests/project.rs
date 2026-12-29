@@ -133,7 +133,18 @@ fn external_project_offline() {
     assert!(report.contains("DRY RUN PASS app=board-demo"));
     assert_eq!(fs::read(base.join("custom output/app.bin")).unwrap(), bytes);
     // Valid images from another checkout of the same name must not be used.
-    invoke(base, &["new", "other", "--name", "board-demo"], true);
+    invoke(
+        base,
+        &[
+            "new",
+            "other",
+            "--name",
+            "board-demo",
+            "--template",
+            "embassy",
+        ],
+        true,
+    );
     let other = base.join("other");
     let wrong = invoke(
         &other,
@@ -158,29 +169,11 @@ fn external_project_offline() {
     assert!(invoke(&project, &dry, false).contains("SHA-256"));
     // Build the second independent project with the same executor version
     // as the SDK. No changes to either of the SDK lockfiles.
-    let manifest = other.join("Cargo.toml");
-    let text = fs::read_to_string(&manifest)
-        .unwrap()
-        .replace(
-            "[dependencies]",
-            "[dependencies]\nembassy-executor = \"=0.10.0\"",
-        )
-        .replace("ec200a-rt = {", "ec200a-rt = { features = [\"embassy\"],")
-        .replace("[\"periph\"]", "[\"periph\", \"embassy\"]");
-    fs::write(manifest, text).unwrap();
     fs::write(
         other.join("src/main.rs"),
         include_bytes!("../../tests/embassy_entry.rs"),
     )
     .unwrap();
-    assert!(
-        Command::new("cargo")
-            .current_dir(&other)
-            .args(["generate-lockfile", "--offline"])
-            .status()
-            .unwrap()
-            .success()
-    );
     let report = invoke(
         &other,
         &["flash", "--project", ".", "--build", "--dry-run"],
@@ -189,13 +182,7 @@ fn external_project_offline() {
     assert!(report.contains("DRY RUN PASS app=board-demo"));
     assert!(!report.contains("Starting SWDConsole"));
     check_image(&other.join("dist/board-demo"), "embassy + ThreadX");
-    // Keep the optional RMII path independent of the async executor. The
-    // original template already locks net dependencies. No hardware access.
-    let manifest = project.join("Cargo.toml");
-    let text = fs::read_to_string(&manifest)
-        .unwrap()
-        .replace(r#"["periph"]"#, r#"["periph", "eth"]"#);
-    fs::write(manifest, text).unwrap();
+    // Exercise RMII with the original sync manifest, without extra features.
     fs::write(
         project.join("src/main.rs"),
         include_bytes!("../../tests/eth_entry.rs"),

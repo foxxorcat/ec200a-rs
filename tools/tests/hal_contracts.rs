@@ -414,3 +414,17 @@ pub fn modem_services(
     let _ = sms::Encoding::for_text("test");
     Ok(())
 }
+
+pub fn console_contract(mut p: Peripherals) -> Result<(), ec200a_hal::periph::Error> {
+    let mut console = Port3::open(p.port3.reborrow())?;
+    #[cfg(reuse_console)]
+    let _other = Port3::open(p.port3.reborrow())?;
+    console.enable_async()?;
+    let _: &mut Port3<'_> = &mut console;
+    console.enter_download()
+}
+
+#[cfg(bare_download)]
+pub fn bare_port(port: Port3<'_>) {
+    port.enter_download();
+}

@@ -7,56 +7,34 @@ description = "EC200A hardware-abstraction + zero-alloc OS/network layer: port 3
 
 [dependencies]
 ec200a-sys = { path = "../ec200a-sys" }
-# --- feature `periph`: on-chip peripheral traits (embedded-hal v1.0) + embedded-io ---
-embedded-hal = { version = "1.0", optional = true }
-# --- feature `net`: sync byte-stream traits + sockets (no_std, no alloc) ---
-embedded-io = { version = "0.7", optional = true }
-# --- feature `embassy`: async traits/timer + wakers (still no alloc) ---
+embedded-hal = { version = "1.0" }
+embedded-io = { version = "0.7" }
 embedded-io-async = { version = "0.7", optional = true }
 embedded-hal-async = { version = "1.0", optional = true }
-embassy-sync = { version = "0.8", optional = true }
+embassy-sync = { version = "0.8" }
 # The final binary selects the embassy-time tick rate (apps/net_demo enables
 # tick-hz-1_000, matching ec200a-rt's time driver).
 embassy-time = { version = "0.5", optional = true }
 
-# Legacy traits are opt-in. The 0.2 digital v2 traits need unproven.
-embedded-hal-02 = { package = "embedded-hal", version = "0.2.7", features = ["unproven"], default-features = false, optional = true }
-embedded-io-06 = { package = "embedded-io", version = "0.6", default-features = false, optional = true }
+# The 0.2 digital v2 traits need unproven.
+embedded-hal-02 = { package = "embedded-hal", version = "0.2.7", features = ["unproven"], default-features = false }
+embedded-io-06 = { package = "embedded-io", version = "0.6", default-features = false }
 embedded-io-async-06 = { package = "embedded-io-async", version = "0.6", default-features = false, optional = true }
 
 # Deterministic, instance-local software RNG. Never enable getrandom/std.
-rand_core = { version = "0.10", default-features = false, optional = true }
-rand_pcg = { version = "0.10", default-features = false, optional = true }
-rand-core-06 = { package = "rand_core", version = "0.6", default-features = false, optional = true }
-rand-core-09 = { package = "rand_core", version = "0.9", default-features = false, optional = true }
+rand_core = { version = "0.10", default-features = false }
+rand_pcg = { version = "0.10", default-features = false }
+rand-core-06 = { package = "rand_core", version = "0.6", default-features = false }
+rand-core-09 = { package = "rand_core", version = "0.9", default-features = false }
 
 [features]
 default = []
-# Separate opt-ins for whole-module power and shared cellular link control.
-power-control = []
-cellular-control = ["net"]
-# Experimental BETA0905 RMII diagnostics and explicit network control.
-eth = ["net"]
-pwm = ["periph"]
-eh02 = ["periph", "dep:embedded-hal-02"]
-eio06 = ["dep:embedded-io-06", "dep:embedded-io-async-06"]
-rng = ["dep:rand_core", "dep:rand_pcg"]
-rand-core-06 = ["rng", "dep:rand-core-06"]
-rand-core-09 = ["rng", "dep:rand-core-09"]
-# On-chip peripherals + FS + PM (`ec200a_hal::{gpio,uart,spi,i2c,fs,pm}`):
-# embedded-hal v1.0 traits + embedded-io byte streams; still zero-alloc.
-periph = ["dep:embedded-hal", "dep:embedded-io"]
-# 4G cellular management + lwIP sockets (`ec200a_hal::net`), sync API.
-# The fixed event ring also needs CriticalSectionRawMutex for sync consumers.
-net = ["dep:embedded-io", "dep:embassy-sync"]
-# OSLO TLS 1.2 client. No Rust allocator, OSLO owns its record buffers.
-tls = ["net"]
-# embassy async sockets (`ec200a_hal::net::async_io` when `net` is also on).
-embassy = ["dep:embedded-io-async", "dep:embedded-hal-async", "dep:embassy-sync", "dep:embassy-time"]
+# Blocking APIs are always available. Release LTO discards unused drivers.
+embassy = ["dep:embedded-io-async", "dep:embedded-io-async-06", "dep:embedded-hal-async", "dep:embassy-time"]
 
 # The target is bare-metal (no `libtest` / `std`): disable the test harness target so
 # `cargo check --all-targets` / rust-analyzer do not try to build `libtest`
-# ("can't find crate for `test`").  Logic is verified by tools/check_image.py.
+# ("can't find crate for `test`").  Logic is verified by tools/build/check_image.py.
 [lib]
 test = false
 doctest = false
