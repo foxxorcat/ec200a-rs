@@ -1,5 +1,7 @@
-//! BETA0905 APP layout and single-function stack estimates. Uses only the
+//! BETA0905 APP layout and static stack estimates. Uses only the
 //! linked ELF. nm -C is optional and used solely for human-readable names.
+mod branch;
+mod graph;
 mod prologue;
 use crate::{build, half, project, word};
 use anyhow::{Context, Result, ensure};
@@ -33,12 +35,18 @@ pub struct Options {
     /// Rebuild and verify using the normal offline build pipeline first.
     #[arg(long)]
     build: bool,
-    /// Number of largest frames to list. Zero prints totals only.
+    /// Number of largest frames and global chains. Zero keeps totals and requested entries.
     #[arg(long, default_value_t = 20)]
     top: usize,
     /// Warn on frames strictly larger than this many bytes, across all functions.
     #[arg(long, default_value_t = 1024, value_name = "BYTES")]
     stack_warn: u64,
+    /// Show direct static call chains, including likely thread entries and top N paths.
+    #[arg(long)]
+    call_graph: bool,
+    /// Limit the graph to one exact symbol or hexadecimal function address.
+    #[arg(long, requires = "call_graph", value_name = "SYMBOL")]
+    entry: Option<String>,
     /// Print one JSON object.
     #[arg(long)]
     json: bool,
@@ -72,6 +80,8 @@ struct Report {
     warning_count: usize,
     functions: usize,
     frames: Vec<Frame>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    call_graph: Option<graph::Graph>,
     note: &'static str,
     warning: Option<&'static str>,
 }
@@ -92,7 +102,14 @@ fn data<'a>(elf: &'a [u8], section: &[u8]) -> Result<&'a [u8]> {
         .context("section outside ELF")
 }
 
-fn measure(elf: &[u8], stack_warn: u64, top: usize) -> Result<Report> {
+fn measure(
+    elf: &[u8],
+    path: &Path,
+    stack_warn: u64,
+    top: usize,
+    graph: bool,
+    entry: Option<&str>,
+) -> Result<Report> {
     ensure!(
         elf.len() >= 52
             && &elf[..7] == b"\x7fELF\x01\x01\x01"
@@ -120,6 +137,7 @@ fn measure(elf: &[u8], stack_warn: u64, top: usize) -> Result<Report> {
     let names = data(elf, section(half(elf, 50).into())?)?;
     let mut sections = Vec::new();
     let mut functions = BTreeMap::new();
+    let mut inputs = graph::Inputs::default();
     for &s in &headers {
         let kind = word(s, 4);
         if word(s, 8) & 2 != 0 {
@@ -145,6 +163,14 @@ fn measure(elf: &[u8], stack_warn: u64, top: usize) -> Result<Report> {
         let labels = data(elf, section(word(s, 24))?)?;
         for sym in symbols.chunks_exact(16) {
             let index = half(sym, 14);
+            if graph && sym[12] & 15 == 0 && index != 0 && index < 0xff00 {
+                let name = string(labels, word(sym, 0))?;
+                if let Some("$a" | "$d" | "$t") = name.split('.').next() {
+                    inputs
+                        .mapping
+                        .insert(word(sym, 4), name.as_bytes()[1] as char);
+                }
+            }
             if sym[12] & 15 != 2 || index == 0 || index >= 0xff00 {
                 continue;
             } // defined STT_FUNC
@@ -158,17 +184,25 @@ fn measure(elf: &[u8], stack_warn: u64, top: usize) -> Result<Report> {
                 .checked_sub(word(text, 12))
                 .context("symbol before code")?;
             let len = word(sym, 8) as usize;
-            let code = data(elf, text)?
+            let rest = data(elf, text)?
                 .get(offset as usize..)
-                .and_then(|b| b.get(..len))
                 .context("function outside code")?;
-            if code.is_empty() {
-                continue;
-            } // e.g. OSLO veneers without symbol extents
+            let code = rest.get(..len).context("function outside code")?;
             let thumb = addr & 1 != 0;
+            if code.is_empty() {
+                if graph && let Some(dst) = branch::veneer(rest, thumb) {
+                    inputs.veneers.insert(address, dst);
+                }
+                continue;
+            }
+            let name = string(labels, word(sym, 0))?;
+            if graph {
+                inputs.code.entry(address).or_insert(code);
+                inputs.names.insert(name.clone(), address);
+            }
             let bytes = prologue::bytes(code, thumb);
             functions.entry(address).or_insert(Frame {
-                name: string(labels, word(sym, 0))?,
+                name,
                 address,
                 thumb,
                 bytes,
@@ -196,7 +230,16 @@ fn measure(elf: &[u8], stack_warn: u64, top: usize) -> Result<Report> {
     frames.sort_by_key(|f| (std::cmp::Reverse(f.bytes), f.address));
     let warning_count = frames.iter().filter(|f| f.warn).count();
     let functions = frames.len();
+    let call_graph = if graph {
+        let _ = demangle(path, &mut frames);
+        Some(graph::Graph::build(inputs, &frames, entry, top)?)
+    } else {
+        None
+    };
     frames.truncate(top);
+    if !graph && !frames.is_empty() {
+        let _ = demangle(path, &mut frames);
+    }
     Ok(Report {
         base: BASE,
         limit: LIMIT,
@@ -209,6 +252,7 @@ fn measure(elf: &[u8], stack_warn: u64, top: usize) -> Result<Report> {
         warning_count,
         functions,
         frames,
+        call_graph,
         note: NOTE,
         warning: (functions == 0).then_some("No sized function symbols. Use the unstripped ELF."),
     })
@@ -220,14 +264,17 @@ fn demangle(path: &Path, frames: &mut [Frame]) -> Result<()> {
         .arg(path)
         .output()?;
     if out.status.success() {
+        let mut by_address: BTreeMap<_, _> = frames
+            .iter_mut()
+            .filter(|f| f.name.starts_with('_'))
+            .map(|f| (f.address, f))
+            .collect();
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             let mut fields = line.trim().splitn(3, ' ');
             if let (Some(hex), Some("T" | "t"), Some(name)) =
                 (fields.next(), fields.next(), fields.next())
                 && let Ok(addr) = u32::from_str_radix(hex, 16)
-                && let Some(f) = frames
-                    .iter_mut()
-                    .find(|f| f.address == addr && f.name.starts_with('_'))
+                && let Some(f) = by_address.get_mut(&addr)
                 && !name.starts_with("__text_")
             {
                 f.name = name.to_owned();
@@ -256,10 +303,14 @@ pub fn run(a: Options) -> Result<()> {
     };
     let elf = fs::read(&path)
         .with_context(|| format!("reading {} (build the project first)", path.display()))?;
-    let mut report = measure(&elf, a.stack_warn, a.top)?;
-    if !report.frames.is_empty() {
-        let _ = demangle(&path, &mut report.frames);
-    }
+    let mut report = measure(
+        &elf,
+        &path,
+        a.stack_warn,
+        a.top,
+        a.call_graph,
+        a.entry.as_deref(),
+    )?;
     let bin = path.with_file_name("app.bin");
     if bin.is_file() {
         report.app_bin_bytes = Some(bin.metadata()?.len());
@@ -312,5 +363,8 @@ pub fn run(a: Options) -> Result<()> {
         );
     }
     println!("{NOTE}");
+    if let Some(graph) = &report.call_graph {
+        graph.print();
+    }
     Ok(())
 }

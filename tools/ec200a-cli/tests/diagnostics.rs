@@ -123,3 +123,109 @@ fn size_measures_frames_padding_and_threshold_without_building() {
     fs::write(&path, b"not an ELF").unwrap();
     assert_eq!(cmd.output().unwrap().status.code(), Some(1));
 }
+
+#[test]
+fn size_follows_interworking_calls_and_labels_missing_edges() {
+    let tmp = scratch();
+    let path = tmp.path().join("chain.elf");
+    let mut elf = image();
+    // PUSH 36, BLX from +4 to Thumb +8. PUSH 12, BLX r3, BX lr.
+    elf[56..60].copy_from_slice(&0xfaffffffu32.to_le_bytes());
+    elf[62..66].copy_from_slice(&[0x98, 0x47, 0x70, 0x47]);
+    fs::write(&path, &elf).unwrap();
+    let cli = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
+            .args(["size", "--elf"])
+            .arg(&path)
+            .env("EC200A_NM", tmp.path().join("missing"))
+            .args(args)
+            .output()
+            .unwrap()
+    };
+    let out = cli(&["--call-graph", "--top", "1"]);
+    assert!(out.status.success());
+    assert!(
+        String::from_utf8_lossy(&out.stdout)
+            .contains("arm (36 B) -> thumb (12 B) = 48 B +indirect")
+    );
+    let graph = |entry: &str| {
+        let out = cli(&["--call-graph", "--json", "--top", "0", "--entry", entry]);
+        assert!(out.status.success());
+        let r: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(r["frames"].as_array().unwrap().len(), 0);
+        r["call_graph"]["entries"][0].clone()
+    };
+    let chain = graph("arm");
+    assert_eq!(chain["total_bytes"], 48);
+    assert_eq!(chain["path"][1]["call_site"], 0x07330004);
+    assert_eq!(chain["path"][1]["via"], "call");
+    assert_eq!(chain["flags"][0], "+indirect");
+    assert_eq!(graph("0x07330008")["total_bytes"], 12);
+    assert!(!cli(&["--entry", "arm"]).status.success());
+    assert!(!cli(&["--call-graph", "--entry", "absent"]).status.success());
+    // Repoint the branch to the caller, a firmware address, and an unknown APP address.
+    for (target, flag) in [
+        (0x07330000u32, "+cycle"),
+        (0x06ab59a4, "+ffi"),
+        (0x07330080, "+unresolved"),
+    ] {
+        let bl = 0xeb000000 | ((target.wrapping_sub(0x0733000c) >> 2) & 0xffffff);
+        elf[56..60].copy_from_slice(&bl.to_le_bytes());
+        fs::write(&path, &elf).unwrap();
+        let c = graph("arm");
+        assert_eq!(c["flags"][0], flag);
+        assert_eq!(c["total_bytes"], 36);
+    }
+}
+
+// Guard the release LTO result, not a source-level estimate. Keep this out
+// of public CI because the five dist builds need the local vendor archive.
+#[test]
+#[ignore = "requires five release dist builds"]
+fn release_stack_budgets() {
+    for app in [
+        "bringup",
+        "embassy_demo",
+        "os_demo",
+        "net_demo",
+        "periph_demo",
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
+            .args([
+                "size",
+                "--app",
+                app,
+                "--call-graph",
+                "--top",
+                "1",
+                "--stack-warn",
+                "1023",
+                "--json",
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{app}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let graph = &report["call_graph"];
+        let largest = report["frames"][0]["bytes"].as_u64().unwrap();
+        assert!(largest > 0 && largest < 1024, "{app}: {largest} B");
+        assert_eq!(report["warning_count"], 0, "{app}");
+        assert!(graph["deepest"][0]["total_bytes"].as_u64().unwrap() >= largest);
+        let entries = graph["entries"].as_array().unwrap();
+        assert!(entries.iter().any(|e| e["path"][0]["name"] == "rust_main"));
+        if app == "net_demo" {
+            let worker = entries
+                .iter()
+                .find(|e| e["path"][0]["name"] == "net_bg_worker")
+                .unwrap();
+            assert!(
+                worker["flags"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|v| v == "+ffi")
+            );
+            assert!(worker["path"].as_array().unwrap().len() > 1);
+        }
+    }
+}

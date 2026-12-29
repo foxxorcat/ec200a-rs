@@ -36,7 +36,7 @@ enum Cli {
     Build(project::Source),
     /// Check host tools and local SDK inputs without installing or opening devices.
     Doctor(doctor::Options),
-    /// Measure static APP RAM usage and ARM/Thumb-2 function prologues.
+    /// Measure static APP RAM, ARM/Thumb-2 stack frames and optional direct call paths.
     Size(size::Options),
     /// Windows-only FULL vendor flash (boot, FS and calibration at risk). Use --dry-run for offline checks.
     Flash(flash::Options),

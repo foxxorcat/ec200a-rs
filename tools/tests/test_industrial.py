@@ -54,6 +54,14 @@ def check_symbols(report, elf, size):
         raise ValueError('size disagrees with linker or compressed image')
     if len(size['frames']) != 5 or not size['frames'][0]['bytes'] or size['warning_count']:
         raise ValueError(f'unexpected or oversized industrial frames {size["frames"]}')
+    graph = size['call_graph']
+    entries = {item['path'][0]['name']: item for item in graph['entries']}
+    worker, = [v for k, v in entries.items() if '__ec200a_trampoline' in k]
+    if ('rust_main' not in entries or '+ffi' not in worker['flags']
+            or worker['total_bytes'] <= worker['path'][0]['bytes']
+            or graph['deepest'][0]['total_bytes'] < worker['total_bytes']):
+        raise ValueError('incomplete industrial worker graph')
+    print(f'worker static chain {worker["total_bytes"]} B {worker["flags"]}')
     print(f'static scratch {scratch} B in .bss, largest frame {size["frames"][0]["bytes"]} B')
 
 
@@ -93,7 +101,7 @@ def run(project, cli):
         raise RuntimeError(build)
     dist = project / 'dist' / NAME
     size = json.loads(subprocess.check_output(
-        [*cli, 'size', '--project', project, '--json', '--top', '5', '--stack-warn', '1024'],
+        [*cli, 'size', '--project', project, '--json', '--call-graph', '--top', '5', '--stack-warn', '1024'],
         cwd=ROOT, env=env))
     for report, count in [('check', 28), ('verify', 23), ('verify_orig_roundtrip', 22)]:
         data = (dist / (report + '.txt')).read_text(encoding='utf-8')
