@@ -214,7 +214,10 @@ RX 实时输出，CR、LF、CRLF 统一显示为换行，时间戳为 UTC 时分
 
 [核] [主机模拟](../../tools/ec200a-cli/tests/bringup.rs)直接编译模板的命令解析和睡眠流程，覆盖超长行、确认超时、tick 回绕、拔线条件和失败后恢复。测流只释放本任务的临时票。独立 VBAT 供电时，收到提示后 10 秒内拔除 USB，约 60 秒静默窗口结束后恢复禁睡，重新连接再查 `PM` 的 `last_sleep_d2_delta`。[未] EMAC 等其他阻塞位仍可能阻止 D2。须用仪表测量，不能只看计数。
 
-**公开回归。** [GitHub Actions](../../.github/workflows/ci.yml) 覆盖 `main` 推送、目标为 `main` 的 PR、`v*` 标签和手动触发。分支或 PR 的重复运行会取消前次任务，标签运行独立保留。工作流只读仓库，Ubuntu 和 Windows 按主机与两份锁文件分开缓存 Cargo 索引和压缩包。
+**公开回归。** [GitHub Actions](../../.github/workflows/ci.yml) 覆盖 `main` 推送、目标为 `main` 的 PR、`v*` 标签和手动触发。分支或 PR 的重复运行会取消前次任务，标签运行独立保留。工作流只读仓库。
+
+- 分支推送比较推送前后两个提交，PR 比较共同祖先与 PR 头。仅改动 `*.md` 或 `docs/` 下的 PNG、JPG、SVG 和 TXT 文件时，只在 Ubuntu 上运行 `check_docs.py`，并逐行比对中英文 README 与同步模板的代码预览。改名同时检查旧路径和新路径。
+- 代码、工作流、锁文件、ABI 测试数据（如 `docs/abi/oslo_exports.csv`）及混合改动、无法确定差异或空差异、标签与手动触发均走以下全量检查。Ubuntu 和 Windows 按主机与两份锁文件分开缓存 Cargo 索引和压缩包。
 
 - 两平台使用稳定版 Rust、`armv7r-none-eabi`、`llvm-tools`、Clippy、rustfmt 和 x64 Python 3.12。根工作区检查格式、锁定依赖、所有目标的 check 与 Clippy（`-D warnings`）以及工作区测试。两种 SDK 配置另跑 HAL、RT、Macros 的 Clippy 和单路 `rustdoc --no-deps`，均拒绝警告。
 - 运行 ARM 契约与 HAL 主机模拟、工业命令解析（`--host-only`）、合成厂商输入与文档链接检查。预先 `cargo fetch --locked` 供脚本内部离线调用。

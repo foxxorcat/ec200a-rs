@@ -17,7 +17,74 @@ concurrency:
   cancel-in-progress: ${{ github.ref_type != 'tag' }}
 
 jobs:
+  scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.paths.outputs.docs_only }}
+    steps:
+      # Tags and manual runs always take the full matrix.
+      - uses: actions/checkout@v6
+        if: github.event_name != 'workflow_dispatch' && github.ref_type != 'tag'
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Classify the complete push or PR diff
+        id: paths
+        shell: python
+        env:
+          BEFORE: ${{ github.event.before }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          import os
+          import subprocess
+
+          env = os.environ
+          if env['GITHUB_EVENT_NAME'] == 'workflow_dispatch' or env['GITHUB_REF_TYPE'] == 'tag':
+              raise SystemExit(0)
+
+          pr = env['GITHUB_EVENT_NAME'] == 'pull_request'
+          base, head = (env['BASE'], env['HEAD']) if pr else (env['BEFORE'], env['GITHUB_SHA'])
+          # Missing history, a new branch or an empty diff must not skip the SDK.
+          if not base or not head or base == '0' * 40:
+              raise SystemExit(0)
+          revisions = [base + '...' + head] if pr else [base, head]
+          result = subprocess.run(
+              ['git', 'diff', '--name-only', '--no-renames', '-z', *revisions, '--'],
+              stdout=subprocess.PIPE,
+          )
+          paths = result.stdout.split(b'\0')[:-1]
+
+          # Keep code and ABI test fixtures such as docs/abi/oslo_exports.csv in the matrix.
+          def document(path):
+              return path.endswith(b'.md') or (
+                  path.startswith(b'docs/') and path.endswith((b'.png', b'.jpg', b'.svg', b'.txt'))
+              )
+
+          if result.returncode == 0 and paths and all(map(document, paths)):
+              with open(env['GITHUB_OUTPUT'], 'a', encoding='utf-8') as out:
+                  print('docs_only=true', file=out)
+      - name: Check documentation links and anchors
+        if: steps.paths.outputs.docs_only == 'true'
+        run: python -B tools/tests/check_docs.py
+      - name: Compare both README previews with the sync template
+        if: steps.paths.outputs.docs_only == 'true'
+        shell: python
+        run: |
+          from pathlib import Path
+
+          source = Path('tools/ec200a-cli/template/main.rs').read_text(encoding='utf-8')
+          preview, separator, _ = source.partition('\nfn serve(')
+          if not separator:
+              raise SystemExit('Missing sync template preview boundary')
+          for name in ('README.md', 'README_EN.md'):
+              if f'```rust\n{preview}```' not in Path(name).read_text(encoding='utf-8'):
+                  raise SystemExit(f'{name} template preview differs')
+
   sdk:
+    needs: scope
+    if: needs.scope.outputs.docs_only != 'true'
     strategy:
       fail-fast: false
       matrix:

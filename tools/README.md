@@ -22,7 +22,7 @@ cargo --offline ec200a flash --example bringup --dry-run
 
 ## 离线检查
 
-[公开 CI](../.github/workflows/ci.yml) 在 Ubuntu 和 Windows 上检查 SDK 与主机 CLI。工作流按两份锁文件分开缓存依赖。根工作区和 CLI 都检查格式、所有目标的 Clippy 和默认测试。另跑工作区 check、同步与 Embassy 两模式 Clippy 和单路 Rustdoc、HAL 契约和模拟、工业节点解析、合成厂商输入与文档检查。CLI 默认测试含独立目录、脚本缓存、模板、双语预览和合成 ELF 调用图及合成 ThreadX 栈转储，无需原厂包、Capstone、GDB、私有 Dump 或 `dist/`。下述外部工程和私有回放测试需先备齐本地材料，在 `tools/ec200a-cli/` 运行 `cargo test --offline --locked -- --include-ignored`。
+[公开 CI](../.github/workflows/ci.yml) 对仅涉及 Markdown 或 `docs/` 下 PNG、JPG、SVG、TXT 的分支推送和 PR，只在 Ubuntu 检查文档链接、锚点和双语 README 预览。其余改动（含 ABI 表格数据）、无法判定的差异、`v*` 标签和手动运行均在 Ubuntu 和 Windows 上检查 SDK 与主机 CLI。全量检查按两份锁文件分开缓存依赖。根工作区和 CLI 都检查格式、所有目标的 Clippy 和默认测试。另跑工作区 check、同步与 Embassy 两模式 Clippy 和单路 Rustdoc、HAL 契约和模拟、工业节点解析、合成厂商输入与文档检查。CLI 默认测试含独立目录、脚本缓存、模板、双语预览和合成 ELF 调用图及合成 ThreadX 栈转储，无需原厂包、Capstone、GDB、私有 Dump 或 `dist/`。下述外部工程和私有回放测试需先备齐本地材料，在 `tools/ec200a-cli/` 运行 `cargo test --offline --locked -- --include-ignored`。
 
 ```text
 python -B tools/tests/test_hal.py
