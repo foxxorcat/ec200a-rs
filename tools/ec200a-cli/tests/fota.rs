@@ -30,7 +30,8 @@ fn fixture() -> (tempfile::TempDir, Vec<u8>, Value) {
 
 fn cli(dir: &Path, command: &str) -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ec200a-cli"));
-    cmd.current_dir(dir)
+    cmd.env_remove("EC200A_OUTPUT")
+        .current_dir(dir)
         .env("EC200A_HOME", dir.join("absent"))
         .env_remove("EC200A_FOTA_TOOL")
         .stdin(Stdio::null())

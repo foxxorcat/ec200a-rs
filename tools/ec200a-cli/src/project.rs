@@ -146,7 +146,7 @@ fn validate(name: &str) -> Result<()> {
     Ok(())
 }
 
-pub fn new(options: New, sdk: &Sdk) -> Result<()> {
+pub fn new(options: New, sdk: &Sdk) -> Result<serde_json::Value> {
     let dir = absolute(options.dir)?;
     let name = options
         .name
@@ -190,24 +190,30 @@ pub fn new(options: New, sdk: &Sdk) -> Result<()> {
         &["fetch", "--locked", "--target", crate::build::TARGET],
     ] {
         let mut cargo = Command::new("cargo");
-        cargo.current_dir(tmp).args(args);
+        cargo.current_dir(tmp).args(args).arg("--color=never");
         if offline {
             cargo.arg("--offline");
         }
-        ensure!(
-            cargo.status()?.success(),
-            "could not {} for the template (check the SDK source and Cargo caches)",
-            args[0]
-        );
+        crate::output::prepare(args[0], &mut cargo)?;
     }
     fs::rename(tmp, &dir).with_context(|| format!("creating {}", dir.display()))?;
     let _ = stage.keep();
-    println!(
-        "Created {name} in {}\nNext: ec200a-cli flash --project \"{}\" --build --dry-run",
-        dir.display(),
-        dir.display()
-    );
-    Ok(())
+    if !crate::output::json() {
+        println!(
+            "Created {name} in {}\nNext: ec200a-cli flash --project \"{}\" --build --dry-run",
+            dir.display(),
+            dir.display()
+        );
+    }
+    let template = clap::ValueEnum::to_possible_value(&options.template).unwrap();
+    Ok(serde_json::json!({
+        "ok": true,
+        "name": name,
+        "project_path": dir.to_string_lossy(),
+        "manifest_path": dir.join("Cargo.toml").to_string_lossy(),
+        "offline": offline,
+        "template": template.get_name(),
+    }))
 }
 
 pub(crate) const EXAMPLES: [&str; 5] = [
@@ -279,6 +285,7 @@ impl Source {
             .current_dir(dir)
             .args([
                 "metadata",
+                "--color=never",
                 "--format-version",
                 "1",
                 "--no-deps",
@@ -288,11 +295,14 @@ impl Source {
             ])
             .arg(&path)
             .output()?;
-        ensure!(
-            result.status.success(),
-            "cargo metadata: {}",
-            String::from_utf8_lossy(&result.stderr)
-        );
+        if !result.status.success() {
+            let error = anyhow::anyhow!(
+                "cargo metadata returned {}\n{}",
+                result.status,
+                String::from_utf8_lossy(&result.stderr)
+            );
+            return Err(crate::output::Failure::from_error("metadata", &error).into());
+        }
         let meta: Metadata = serde_json::from_slice(&result.stdout)?;
         let [pkg] = meta.packages.as_slice() else {
             anyhow::bail!("expected a standalone Cargo package");

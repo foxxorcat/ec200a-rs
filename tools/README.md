@@ -9,6 +9,10 @@ cargo --offline ec200a size --example bringup --top 5
 cargo --offline ec200a flash --example bringup --dry-run
 ```
 
+`build` 默认只显示镜像、静态 RAM、最大单帧、三项审计和 ZIP 路径。需要完整过程时加 `-v`。
+AI 代理可用 `EC200A_OUTPUT=json`，也可逐次运行 `cargo --offline ec200a build --example bringup --json` 与
+`cargo --offline ec200a size --example bringup --top 1 --json`。只解析 stdout，另查退出码。构建失败时按 `log_path` 查阅本机 `build.log`。详见[输出协议](../docs/tooling/dev_debug_toolchain.md#cli-output)。
+
 [`doctor`](ec200a-cli/src/doctor.rs) 只读检查工具链和本地输入。[`size`](ec200a-cli/src/size.rs) 分析 ARM ELF 静态 RAM 和单帧下界，搭配 `--call-graph` 跟踪直接调用链。两者可加 `--json`，详见[诊断说明](../docs/tooling/dev_debug_toolchain.md#diagnostics)。用 [`stacks --dump <dir> --elf <file>`](../docs/tooling/dev_debug_toolchain.md#stacks) 离线核对同一镜像的 ThreadX 栈高水位，私有转储和报告仅供本地使用。
 
 | 目录 | 职责 |

@@ -32,7 +32,7 @@ fn stage_engine(blf: &Path, stage: &Path, engine: &Path, bundled: bool) -> Resul
         sha256(&fs::read(&copy)?) == ENGINE,
         "Staged SWDConsole hash mismatch"
     );
-    println!("Staged SWDConsole SHA256 OK: {}", copy.display());
+    detail!("Staged SWDConsole SHA256 OK: {}", copy.display());
     Ok(copy)
 }
 
@@ -66,7 +66,7 @@ pub(super) fn engine(root: &Path, label: &str, a: &Options) -> Result<(PathBuf, 
         !builtin || hash == ENGINE,
         "bundled SWDConsole hash mismatch"
     );
-    println!(
+    detail!(
         "BETA0905 FULL BLF {label} timeout={timeout}s\nEngine: {} SHA256={hash}",
         engine.display()
     );
@@ -83,7 +83,7 @@ pub(super) fn finish(
 ) -> Result<()> {
     let timeout = a.timeout;
     let exe = stage_engine(blf, stage.path(), engine, builtin).context("preparing SWDConsole")?;
-    println!(
+    detail!(
         "Command: \"{}\" -f \"{}\" -n 1 -t {timeout}",
         exe.display(),
         blf.display()
@@ -91,12 +91,15 @@ pub(super) fn finish(
     if a.dry_run {
         return dry_run_pass(stage, label);
     }
+    if crate::output::json() {
+        eprintln!("{}", super::plan::WARNING);
+    }
     let result = download(root, &exe, blf, stage.path(), timeout, a);
     if let Err(e) = cleanup(stage) {
         result.with_context(|| format!("cleanup also failed: {e:#}"))?;
         return Err(e);
     }
-    println!("Flash staging directory removed");
+    event!("Flash staging directory removed");
     result?;
     wait_repl(a.ping, a.monitor).context("checking REPL after download")
 }
@@ -244,7 +247,7 @@ fn download(
 ) -> Result<()> {
     let skip = options.skip_boot;
     platform::check_download_tools().context("checking for conflicting download tools")?;
-    println!("Download tool process check passed");
+    event!("Download tool process check passed");
     let before =
         Inventory::from(platform::devices().context("enumerating USB devices before download")?);
     let target = if options.probe_console {
@@ -252,13 +255,13 @@ fn download(
             before.download.is_empty(),
             "download or Dump device present during probe"
         );
-        println!("ConPTY probe: no download device, serial disabled");
+        event!("ConPTY probe: no download device, serial disabled");
         None
     } else {
         let target = before
             .target(skip, options.repl_port.as_deref())
             .context("selecting a unique download target")?;
-        println!("Single target: {target}");
+        event!("Single target: {target}");
         (!skip).then_some(target)
     };
     let mut serial = target
@@ -272,11 +275,16 @@ fn download(
         .suffix(".vt")
         .tempfile_in(scratch)?
         .keep()?;
-    println!("Raw ConPTY log: {}", path.display());
-    println!("Starting SWDConsole with ConPTY");
+    event!("Raw ConPTY log: {}", path.display());
+    event!("Starting SWDConsole with ConPTY");
     let start = Instant::now();
     let limit = Duration::from_secs(timeout.min(15).into());
     let mut progress = Progress::default();
+    let mut progress_out: Box<dyn Write> = if crate::output::json() {
+        Box::new(io::sink())
+    } else {
+        Box::new(io::stdout())
+    };
     let code = conpty::vendor(exe, blf, stage, timeout, raw, |child, event| {
         let elapsed = start.elapsed();
         if target.is_some() && !progress.attempted && elapsed >= limit {
@@ -297,7 +305,7 @@ fn download(
             }
         };
         let _ = writeln!(
-            io::stdout(),
+            progress_out,
             "[+{} ms] {}",
             elapsed.as_millis(),
             line.trim_end()
@@ -307,7 +315,7 @@ fn download(
         }
         let Some(target) = target else {
             let _ = writeln!(
-                io::stdout(),
+                progress_out,
                 "Probe observed ordered ready markers at +{} ms, no BOOT",
                 elapsed.as_millis()
             );
@@ -336,16 +344,16 @@ fn download(
         if let Err(e) = send() {
             progress.fail(format!("{e:#}"));
         } else {
-            let _ = writeln!(io::stdout(), "Sent one BOOT to {target}");
+            let _ = writeln!(progress_out, "Sent one BOOT to {target}");
         }
     })
     .with_context(|| format!("running SWDConsole with ConPTY at {}", exe.display()))?;
-    println!(
+    event!(
         "ConPTY EOF, reader joined at +{} ms",
         start.elapsed().as_millis()
     );
     let code = Some(code);
-    println!("SWDConsole exit={code:?}, completed={}", progress.completed);
+    event!("SWDConsole exit={code:?}, completed={}", progress.completed);
     ensure!(
         progress.confirmed(skip, code) && !options.probe_console,
         "Download unconfirmed. No retry. {}",
@@ -367,7 +375,7 @@ fn wait_repl(ping: bool, monitor: bool) -> Result<()> {
             "multiple targets after download"
         );
         if let Ok(port) = inv.target(false, None) {
-            println!("REPL enumerated: {port}");
+            event!("REPL enumerated: {port}");
             if !ping && !monitor {
                 return Ok(());
             }
@@ -379,7 +387,7 @@ fn wait_repl(ping: bool, monitor: bool) -> Result<()> {
                     .context("clearing REPL input before PING")?;
                 let start = Instant::now();
                 let attempts = ping_repl(&mut f, || start.elapsed(), &mut pending)?;
-                println!(
+                event!(
                     "PING PASS attempts={attempts} elapsed={} ms",
                     start.elapsed().as_millis()
                 );

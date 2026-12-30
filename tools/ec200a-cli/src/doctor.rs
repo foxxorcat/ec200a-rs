@@ -10,13 +10,6 @@ use std::{
     process::Command,
 };
 
-#[derive(clap::Args)]
-pub struct Options {
-    /// Print one JSON object. Build blockers still return a nonzero exit code.
-    #[arg(long)]
-    json: bool,
-}
-
 #[derive(Serialize)]
 struct Check {
     name: &'static str,
@@ -340,10 +333,10 @@ fn inspect(sdk: &crate::Sdk) -> Report {
     r
 }
 
-pub fn run(a: Options, sdk: &crate::Sdk) -> Result<()> {
+pub fn run(sdk: &crate::Sdk) -> Result<std::process::ExitCode> {
     let report = inspect(sdk);
     let s = &report.summary;
-    if a.json {
+    if crate::output::json() {
         println!("{}", serde_json::to_string(&report)?);
     } else {
         println!("mode: {}", report.mode);
@@ -362,8 +355,11 @@ pub fn run(a: Options, sdk: &crate::Sdk) -> Result<()> {
             s.pass, s.warn, s.fail, s.skip
         );
     }
-    ensure!(s.fail == 0, "{} build prerequisite(s) failed", s.fail);
-    Ok(())
+    Ok(if s.fail == 0 {
+        std::process::ExitCode::SUCCESS
+    } else {
+        std::process::ExitCode::FAILURE
+    })
 }
 
 #[cfg(test)]

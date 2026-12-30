@@ -77,6 +77,32 @@ cargo --offline ec200a flash --project ../my-board --build --dry-run
 
 变更和旧工程迁移见[更新日志](../../CHANGELOG.md)。
 
+<a id="cli-output"></a>
+
+#### 代理与脚本的输出协议
+
+[核] `build` 和 `flash --build` 默认汇总镜像与审计，保留 `BUILD PASS`、预检的 `DRY RUN PASS` 和全包擦除警告。`flash --dry-run` 单独运行时仍列出分区计划。`-v` / `--verbose` 实时显示子进程输出。构建调用 Cargo 时显式关闭颜色。
+
+```text
+cargo --offline ec200a build --example bringup --json
+cargo --offline ec200a size --example bringup --call-graph --top 1 --json
+cargo --offline ec200a flash --example bringup --build --dry-run --json
+ec200a-cli init --offline --cache-dir ./cache --json
+```
+
+[核] `EC200A_OUTPUT` 接受 `compact`、`json` 或 `verbose`，未设置或留空时默认 `compact`。显式 `--json` 与 `-v` 互斥，任一均覆盖环境变量。未知值报错。AI 代理应分开捕获 stdout 和 stderr，stdout 整体解析为一个 JSON 文档，并独立检查退出码。仓内 `cargo ec200a` 的外层 Cargo 仍可能向 stderr 输出启动信息。
+
+| 命令 | JSON 字段与判读 |
+| --- | --- |
+| `build` | `ok`、`target`、`app_bin_path`、`app_bin_bytes`、`app_bin_sha256`、`zip_path`、`elapsed_ms`。`checks` 下的 `check_image`、`verify_zip`、`roundtrip` 各含 `passed`、`total`、`failed`。`static_bytes` 与 `max_frame_bytes` 无法测量时为 `null` |
+| `size` | `sections`、`static_bytes`、`remaining_bytes` 及 `max_frame_bytes`。`top_frames` 与兼容字段 `frames` 相同。`over_threshold` 包含所有严格超过 `--stack-warn` 的函数。`--call-graph` 增加 `call_graph.max_chain_bytes` 与 `max_chain_flags`，按指定入口或全局最深链统计，`--top 0` 仍保留这些汇总。`+indirect`、`+ffi` 提示存在未计入的间接调用或 OSLO 路径，链深只表示静态下界 |
+| `flash` | `status`、`dry_run`、`target`、路径、`engine_checked`、请求参数和全包擦除警告。附加 `--build` 时 `build` 含完整构建结果。`--json` 不改变烧录行为，离线预检必须加 `--dry-run`。实际下载时 `--monitor` 不能与 JSON 同用 |
+| `init` / `new` | `init` 报告 `sdk_root`、模式、离线与工具准备参数。创建项目时 `project` 含 `new` 的路径、名称和模板，`preflight` 含离线构建与预检结果。仅准备 SDK 时二者为 `null` |
+
+[核] 失败返回非零。错误文档含 `ok=false`、`stage`、`error`、`failed_checks`、`stderr_tail` 和 `log_path`。构建子进程输出合并记录，失败项单列，尾部剔除通过项和终端控制序列后最多保留 40 行。确认输出目录归属后，构建失败将各阶段原始输出写入该目录的 `build.log`。参数错误、尚未取得安全输出目录或日志无法写入时 `log_path` 为 `null`。日志可能含本机路径，请勿提交。
+
+[核] `doctor`、`stacks`、`fota diff` 和 `fota inspect` 的既有报告字段保留。`doctor` 遇到阻断项仍输出同一份报告并返回非零，按 `summary.fail` 判断。交互命令 `monitor`、`ramdump`、`gdb`、`fota serve`、`fota push` 保留原协议，忽略环境变量的 JSON 偏好，显式 `--json` 在执行前报错。
+
 <a id="diagnostics"></a>
 
 #### 离线诊断与内存分析

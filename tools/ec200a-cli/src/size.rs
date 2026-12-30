@@ -64,9 +64,6 @@ pub struct Options {
     /// Limit the graph to one exact symbol or hexadecimal function address.
     #[arg(long, requires = "call_graph", value_name = "SYMBOL")]
     entry: Option<String>,
-    /// Print one JSON object.
-    #[arg(long)]
-    json: bool,
 }
 
 #[derive(Serialize)]
@@ -76,7 +73,7 @@ struct Section {
     bytes: u32,
     nobits: bool,
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 struct Frame {
     name: String,
     address: u32,
@@ -86,6 +83,10 @@ struct Frame {
 }
 #[derive(Serialize)]
 struct Report {
+    ok: bool,
+    max_frame_bytes: Option<u64>,
+    over_threshold: Vec<Frame>,
+    top_frames: Vec<Frame>,
     #[serde(skip_serializing_if = "Option::is_none")]
     example: Option<String>,
     base: u32,
@@ -250,11 +251,18 @@ fn measure(
     } else {
         None
     };
-    frames.truncate(top);
+    let max_frame_bytes = frames.first().map(|f| f.bytes);
+    frames.truncate(top.max(warning_count));
     if !graph && !frames.is_empty() {
         let _ = demangle(path, &mut frames);
     }
+    let over_threshold = frames[..warning_count].to_vec();
+    frames.truncate(top);
     Ok(Report {
+        ok: true,
+        max_frame_bytes,
+        over_threshold,
+        top_frames: frames.clone(),
         example: None,
         base: BASE,
         limit: LIMIT,
@@ -299,6 +307,11 @@ fn demangle(path: &Path, frames: &mut [Frame]) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn summary(path: &Path) -> Result<(u32, Option<u64>)> {
+    let report = measure(&fs::read(path)?, path, u64::MAX, 0, false, None)?;
+    Ok((report.static_bytes, report.max_frame_bytes))
+}
+
 pub fn run(a: Options, sdk_root: Option<&Path>) -> Result<()> {
     let path = if let Some(elf) = a.elf {
         std::path::absolute(elf)?
@@ -311,7 +324,7 @@ pub fn run(a: Options, sdk_root: Option<&Path>) -> Result<()> {
         }
         .resolve(&sdk)?;
         if a.build {
-            p.build_with_output(&sdk, !a.json)?;
+            p.build(&sdk)?;
         }
         p.check_output()?;
         p.dist.join(format!("{}.elf", p.name))
@@ -331,7 +344,7 @@ pub fn run(a: Options, sdk_root: Option<&Path>) -> Result<()> {
     if bin.is_file() {
         report.app_bin_bytes = Some(bin.metadata()?.len());
     }
-    if a.json {
+    if crate::output::json() {
         println!("{}", serde_json::to_string(&report)?);
         return Ok(());
     }

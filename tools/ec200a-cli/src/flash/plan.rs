@@ -6,6 +6,7 @@ use std::{
     io::{Cursor, Read},
 };
 use zip::{CompressionMethod, ZipArchive};
+pub(super) const WARNING: &str = "WARNING: FULL vendor BLF, including boot erase. FS_U / FS_B / WIFI / CALW may be overwritten. BLF/FBF flags differ, actual writes unverified.";
 pub(crate) const TOP: &str = "QPY_OCPU_BETA0002_EC200A_CNHA_FW";
 pub(crate) const PREFIX: &str = "EC200ACNHAR01A01M16_OCPU_QPY_BETA0905";
 pub(crate) const REFERENCE: &str =
@@ -69,7 +70,7 @@ fn images(dist: &Path, app: &str) -> Result<[Vec<u8>; 3]> {
             hashes.get(name.as_str()) == Some(&hash),
             "missing or mismatched SHA-256: {name}"
         );
-        println!("[SHA256 OK] {hash} {:>9} B  {name}", bytes.len());
+        detail!("[SHA256 OK] {hash} {:>9} B  {name}", bytes.len());
         Ok(bytes)
     };
     for file in ["check.txt", "verify.txt", "verify_orig_roundtrip.txt"] {
@@ -242,8 +243,8 @@ fn describe(blf: &Path, fbf: &[u8]) -> Result<()> {
             "invalid FBF entry {i}"
         );
     }
-    println!("BLF: {}", blf.display());
-    println!(
+    detail!("BLF: {}", blf.display());
+    detail!(
         "FBF: 13 descriptors OK. Erase_All_Flash={}",
         fields["Erase_All_Flash"]
     );
@@ -251,14 +252,14 @@ fn describe(blf: &Path, fbf: &[u8]) -> Result<()> {
         let f = |k: &str| fields[format!("{i}_Eraseonly_Area_{k}").as_str()];
         let a = number(f("FlashStartAddress"))?;
         let n = number(f("Size"))?;
-        println!(
+        detail!(
             "EraseOnly #{i} enable={} partition={} [0x{a:08X},0x{:08X}) size=0x{n:X}",
             f("Enable"),
             f("Partition"),
             a + n
         );
     }
-    println!("Image  BLF/FBF enable  Flash base   BLF erase   FBF erase   FBF bytes");
+    detail!("Image  BLF/FBF enable  Flash base   BLF erase   FBF erase   FBF bytes");
     for i in 1..=number(fields["Number_of_Images"])? {
         let f = |k: &str| fields[format!("{i}_Image_{k}").as_str()];
         let name = f("ID_Name");
@@ -283,11 +284,9 @@ fn describe(blf: &Path, fbf: &[u8]) -> Result<()> {
             } else {
                 ("-".to_owned(), "-           -".to_owned())
             };
-        println!("{name:6}    {flag}/{other}         0x{addr:08X}   {erase:11} {details}");
+        detail!("{name:6}    {flag}/{other}         0x{addr:08X}   {erase:11} {details}");
     }
-    println!(
-        "WARNING: FULL vendor BLF, including boot erase. FS_U / FS_B / WIFI / CALW may be overwritten. BLF/FBF flags differ, actual writes unverified."
-    );
+    event!("{WARNING}");
     Ok(())
 }
 

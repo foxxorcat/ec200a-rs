@@ -106,7 +106,6 @@ fn official_command_shape_and_validated_output_only() {
         new: root.join("new.zip"),
         out: root.join("out"),
         tool: Some(exe.clone()),
-        json: true,
     };
     let called = root.join("called");
     let pkg = root.join("out/package.bin");

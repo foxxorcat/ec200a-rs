@@ -6,6 +6,7 @@
 
 ### 新增
 
+- [核] [CLI 输出](docs/tooling/dev_debug_toolchain.md#cli-output)支持 `EC200A_OUTPUT`。`build` 和 `flash --build` 默认汇总审计，`-v` 恢复实时日志。`build`、`flash`、`init`、`new` 支持单文档 JSON，`size` 补齐最大单帧、超阈值函数和静态调用链下界。构建失败按阶段报告并在已确认归属的产物目录保存 `build.log`。
 - [核] [`ec200a-cli fota`](docs/tooling/dev_debug_toolchain.md#fota-cli) 支持同底座 QFlash 包检查、本机官方工具差分、清单核验、只读 HTTP 和 A/B 探针 Port3 推送。`doctor` 增加可选差分工具路径检查。`flash` 区分下载器明确报错与退出码为 0 但缺少成功标记的情况。Windows 离线复现两份原样本，模拟推送与回环 HTTP 验证通过。[未] 新 CLI 的实机推送。
 - [核] [`os_diag` 和 `pm::boot_reason()`](docs/hal/hal_api.md#runtime-health) 支持当前 ThreadX 任务摘要、系统任务计数、当前线程栈水位、OSLO 共享堆占用及峰值、整机开机或复位原因。未知栈水位保留 `None`。通过主机模拟、既有转储回放与独立 ARM 镜像检查。[核] [旧板实测](docs/abi/oslo_capabilities.md#soak-tls) 20 轮 HTTPS 均通过认证并返回 HTTP 200，工作线程填充峰值 3,556 B。静置约 5 分钟，OSLO 空闲堆较基线少 1,440 B。[未] 差额归属、长期回收和中断延迟。
 - [核] [`Pm::power_key_pressed`](docs/hal/hal_api.md#低功耗观测和投票) 在检查底座指纹后读取按键缓存，保留默认长按行为。[`SignalStrength::lte_rssi_dbm`](docs/hal/hal_api.md#modem-services) 从同一份 LTE 样本提取 RSSI，测量字段无效时返回 `None`。

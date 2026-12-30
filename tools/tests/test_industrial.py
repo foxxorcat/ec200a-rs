@@ -68,7 +68,7 @@ def check_symbols(report, elf, size):
 def run(project, cli):
     if project == ROOT or ROOT in project.parents or project.exists() or project.is_symlink():
         raise ValueError('use a new project directory outside the SDK')
-    env = dict(os.environ, CARGO_NET_OFFLINE='true', RUSTUP_NO_UPDATE_CHECK='1')
+    env = dict(os.environ, EC200A_OUTPUT='compact', CARGO_NET_OFFLINE='true', RUSTUP_NO_UPDATE_CHECK='1')
 
     def invoke(*args):
         proc = subprocess.run([*cli, *args], cwd=ROOT, env=env, stdout=subprocess.PIPE,

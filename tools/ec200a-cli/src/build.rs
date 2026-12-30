@@ -1,11 +1,19 @@
 //! Host-only SDK orchestration. No shell, USB, serial or vendor process.
 use crate::{
-    Sdk, create, platform,
+    Sdk, create, flash,
+    output::{self, Log, prepare as setup},
+    platform,
     project::{self, Project},
-    sha256,
+    sha256, size,
 };
-use anyhow::{Context, Result, bail, ensure};
-use std::{env, fs, path::PathBuf, process::Command};
+use anyhow::{Result, bail, ensure};
+use serde::Serialize;
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+    process::Command,
+    time::Instant,
+};
 
 pub(super) const TARGET: &str = "armv7r-none-eabi";
 const PREFIX: &str = "EC200ACNHAR01A01M16_OCPU_QPY_BETA0905";
@@ -30,12 +38,6 @@ pub struct Init {
     /// Skip QPYcom and the Windows-only SWDConsole (automatic on Unix).
     #[arg(long)]
     no_flash_tools: bool,
-}
-
-fn run(cmd: &mut Command) -> Result<()> {
-    let status = cmd.status().with_context(|| format!("launching {cmd:?}"))?;
-    ensure!(status.success(), "{cmd:?} returned {status}");
-    Ok(())
 }
 
 pub(super) fn python(sdk: &Sdk) -> PathBuf {
@@ -110,6 +112,7 @@ pub fn init(a: Init, sdk: &Sdk) -> Result<()> {
     }
     let mut prepare = Command::new(python(sdk));
     prepare
+        .env("PYTHONUNBUFFERED", "1")
         .arg("-B")
         .arg(sdk.prepare_scripts()?.join("vendor_inputs.py"))
         .arg("--setup-python");
@@ -123,21 +126,27 @@ pub fn init(a: Init, sdk: &Sdk) -> Result<()> {
     if a.offline {
         prepare.arg("--offline");
     }
-    if let Some(dir) = a.cache_dir {
+    if let Some(dir) = &a.cache_dir {
         ensure!(dir.is_dir(), "cache directory not found: {}", dir.display());
         prepare.arg("--cache-dir").arg(dir);
     }
-    run(&mut prepare)?;
+    setup("vendor_inputs", &mut prepare)?;
     let target_dir = PathBuf::from(rustc_print("target-libdir", &["--target", TARGET])?);
     if !target_dir.is_dir() && !a.offline {
-        run(Command::new("rustup").args(["target", "add", TARGET]))?;
+        setup(
+            "rustup",
+            Command::new("rustup").args(["target", "add", TARGET]),
+        )?;
     }
     ensure!(
         target_dir.is_dir(),
         "missing Rust target {TARGET}: install it with rustup target add {TARGET}"
     );
     if !a.offline && (tool("nm").is_err() || tool("objcopy").is_err()) {
-        run(Command::new("rustup").args(["component", "add", "llvm-tools"]))?;
+        setup(
+            "rustup",
+            Command::new("rustup").args(["component", "add", "llvm-tools"]),
+        )?;
     }
     tool("objcopy")?;
     tool("nm")?;
@@ -145,16 +154,25 @@ pub fn init(a: Init, sdk: &Sdk) -> Result<()> {
         let mut fetch = Command::new("cargo");
         fetch
             .current_dir(local)
-            .args(["fetch", "--locked", "--target", TARGET]);
+            .args(["fetch", "--color=never", "--locked", "--target", TARGET]);
         if a.offline {
             fetch.arg("--offline");
         }
-        run(&mut fetch)?;
+        setup("fetch", &mut fetch)?;
     }
+    let mut report = serde_json::json!({
+        "ok": true,
+        "sdk_root": sdk.root.to_string_lossy(),
+        "offline": a.offline,
+        "cache_dir": a.cache_dir.as_ref().map(|p|p.to_string_lossy()),
+        "no_flash_tools": no_flash_tools,
+        "status": "ready",
+        "mode": if sdk.repo { "repo" } else { "standalone" },
+        "project": null,
+        "preflight": null,
+    });
     if let Some(path) = a.dir {
-        // Fixed arguments: initialization must never dispatch a live flash.
-        let exe = env::current_exe()?;
-        project::new(
+        report["project"] = project::new(
             project::New {
                 dir: path.clone(),
                 name: a.name,
@@ -164,21 +182,59 @@ pub fn init(a: Init, sdk: &Sdk) -> Result<()> {
             },
             sdk,
         )?;
-        let mut check = Command::new(&exe);
-        check
-            .env("CARGO_NET_OFFLINE", "true")
-            .args(["flash", "--build", "--dry-run", "--project"])
-            .arg(path);
-        if sdk.repo {
-            check.arg("--sdk-root").arg(&sdk.root);
-        }
-        if no_flash_tools {
-            check.arg("--no-flash-tools");
-        }
-        run(&mut check)?;
+        report["preflight"] = flash::preflight(path, no_flash_tools, sdk)?;
     }
-    println!("SDK ready: {}", sdk.root.display());
-    Ok(())
+    if !output::json() {
+        println!("SDK ready: {}", sdk.root.display());
+    }
+    output::publish(&report)
+}
+
+#[derive(Serialize)]
+struct Checks {
+    passed: usize,
+    total: usize,
+    failed: Vec<String>,
+}
+impl Checks {
+    fn read(path: &Path) -> Result<Self> {
+        let text = fs::read_to_string(path)?;
+        let passed = text.lines().filter(|l| l.starts_with("[PASS]")).count();
+        let failed: Vec<_> = text
+            .lines()
+            .filter(|l| l.starts_with("[FAIL]"))
+            .map(str::to_owned)
+            .collect();
+        ensure!(
+            passed > 0 && failed.is_empty(),
+            "invalid or failed check report {}",
+            path.display()
+        );
+        Ok(Self {
+            passed,
+            total: passed + failed.len(),
+            failed,
+        })
+    }
+}
+impl std::fmt::Display for Checks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.passed, self.total)
+    }
+}
+
+#[derive(Serialize)]
+pub struct Report {
+    ok: bool,
+    target: String,
+    app_bin_path: PathBuf,
+    app_bin_bytes: u64,
+    app_bin_sha256: String,
+    static_bytes: Option<u32>,
+    max_frame_bytes: Option<u64>,
+    zip_path: PathBuf,
+    checks: std::collections::BTreeMap<&'static str, Checks>,
+    elapsed_ms: u128,
 }
 
 impl Project {
@@ -217,27 +273,7 @@ impl Project {
         Ok(())
     }
 
-    pub fn build(&self, sdk: &Sdk) -> Result<()> {
-        self.build_with_output(sdk, true)
-    }
-
-    pub(super) fn build_with_output(&self, sdk: &Sdk, verbose: bool) -> Result<()> {
-        // Keep stdout machine-readable for size --build --json. Capture the
-        // scripts' detailed reports, retaining full diagnostics on failure.
-        let run = |cmd: &mut Command| -> Result<()> {
-            if verbose {
-                return run(cmd);
-            }
-            let out = cmd.output().with_context(|| format!("launching {cmd:?}"))?;
-            ensure!(
-                out.status.success(),
-                "{cmd:?} returned {}\n{}{}",
-                out.status,
-                String::from_utf8_lossy(&out.stdout),
-                String::from_utf8_lossy(&out.stderr)
-            );
-            Ok(())
-        };
+    fn prepare(&self, sdk: &Sdk) -> Result<PathBuf> {
         let scripts = sdk.prepare_scripts()?;
         ensure!(
             sdk.root
@@ -245,6 +281,23 @@ impl Project {
                 .is_file(),
             "missing firmware inputs: run ec200a-cli init"
         );
+        self.prepare_output()?;
+        Ok(scripts)
+    }
+
+    pub fn build(&self, sdk: &Sdk) -> Result<Report> {
+        let start = Instant::now();
+        // Do not write a log until the output directory belongs to this project.
+        let scripts = self
+            .prepare(sdk)
+            .map_err(|e| output::Failure::from_error("prepare", &e))?;
+        let mut log = Log::default();
+        log.stage("prepare");
+        self.pipeline(sdk, &scripts, &mut log, start)
+            .map_err(|e| log.failure(e, Some(&self.dist)))
+    }
+
+    fn pipeline(&self, sdk: &Sdk, scripts: &Path, log: &mut Log, start: Instant) -> Result<Report> {
         let app = self.name.as_str();
         let mut cargo = Command::new("cargo");
         // Cargo's package identity includes the workspace-relative path. Give
@@ -258,6 +311,7 @@ impl Project {
         cargo
             .args([
                 command,
+                "--color=never",
                 "--offline",
                 "--locked",
                 "--release",
@@ -295,12 +349,12 @@ impl Project {
             let mut py = Command::new(&python);
             py.env("PYTHONIOENCODING", "utf-8")
                 .env("EC200A_NM", &nm)
+                .env("PYTHONUNBUFFERED", "1")
                 .arg("-B")
                 .arg(scripts.join(file));
             py
         };
-        self.prepare_output()?;
-        run(&mut cargo)?;
+        log.run("cargo", &mut cargo)?;
         // Write only to a private staging directory. Publish checksums last.
         let stage = tempfile::Builder::new()
             .prefix(".building-")
@@ -309,21 +363,29 @@ impl Project {
         let elf = self.target.join(TARGET).join("release").join(app);
         let raw = dir.join(format!("{app}.raw.bin"));
         let bin = dir.join("app.bin");
-        run(Command::new(objcopy)
-            .args(["-O", "binary"])
-            .arg(&elf)
-            .arg(&raw))?;
+        log.run(
+            "objcopy",
+            Command::new(objcopy)
+                .args(["-O", "binary"])
+                .arg(&elf)
+                .arg(&raw),
+        )?;
         fs::copy(&elf, dir.join(format!("{app}.elf")))?;
-        run(script("lzma_alone.py").arg(&raw).arg(&bin))?;
-        run(script("check_image.py")
-            .args(["--example", profile, "--elf"])
-            .arg(&elf)
-            .arg("--raw")
-            .arg(&raw)
-            .arg("--expect-bin")
-            .arg(&bin)
-            .arg("--report")
-            .arg(dir.join("check.txt")))?;
+        log.run("lzma", script("lzma_alone.py").arg(&raw).arg(&bin))?;
+        log.run(
+            "check_image",
+            script("check_image.py")
+                .args(["--example", profile, "--elf"])
+                .arg(&elf)
+                .arg("--raw")
+                .arg(&raw)
+                .arg("--expect-bin")
+                .arg(&bin)
+                .arg("--report")
+                .arg(dir.join("check.txt")),
+        )?;
+        let mut checks = std::collections::BTreeMap::new();
+        checks.insert("check_image", Checks::read(&dir.join("check.txt"))?);
         let mut artifacts = vec![raw, bin.clone()];
         for roundtrip in [false, true] {
             let (suffix, report) = if roundtrip {
@@ -341,23 +403,41 @@ impl Project {
                 pack.arg("--image").arg(&bin);
                 verify.arg("--expect-app").arg(&bin);
             }
-            run(pack
-                .arg("--out")
-                .arg(&zip)
-                .arg("--fbf-out")
-                .arg(&fbf)
-                .arg("--report")
-                .arg(dir.join(format!("layout{report}.txt"))))?;
-            run(verify
-                .arg("--zip")
-                .arg(&zip)
-                .arg("--report")
-                .arg(dir.join(format!("verify{report}.txt"))))?;
+            log.run(
+                if roundtrip {
+                    "pack_roundtrip"
+                } else {
+                    "pack_zip"
+                },
+                pack.arg("--out")
+                    .arg(&zip)
+                    .arg("--fbf-out")
+                    .arg(&fbf)
+                    .arg("--report")
+                    .arg(dir.join(format!("layout{report}.txt"))),
+            )?;
+            let step = if roundtrip { "roundtrip" } else { "verify_zip" };
+            let path = dir.join(format!("verify{report}.txt"));
+            log.run(
+                step,
+                verify.arg("--zip").arg(&zip).arg("--report").arg(&path),
+            )?;
+            checks.insert(step, Checks::read(&path)?);
             artifacts.extend([zip, fbf]);
         }
+        log.stage("publish");
+        let stats = size::summary(&elf).ok();
+        let static_bytes = stats.map(|(ram, _)| ram);
+        let max_frame_bytes = stats.and_then(|(_, frame)| frame);
+        let app_bin_bytes = bin.metadata()?.len();
+        let mut app_bin_sha256 = String::new();
+        let zip_path = self.dist.join(format!("{PREFIX}_{app}.zip"));
         let mut sums = String::new();
         for file in artifacts {
             let hash = sha256(&fs::read(&file)?);
+            if file == bin {
+                app_bin_sha256.clone_from(&hash);
+            }
             sums.push_str(&format!(
                 "{hash}  {}\n",
                 file.file_name().unwrap().to_string_lossy()
@@ -371,13 +451,34 @@ impl Project {
             fs::rename(file.path(), self.dist.join(file.file_name()))?;
         }
         create(&self.dist.join("SHA256SUMS.txt"), sums.as_bytes())?;
-        if verbose {
+        if !output::json() {
+            println!("BUILD PASS  {}", self.label());
+            println!("app.bin {app_bin_bytes} B  SHA-256 {app_bin_sha256}");
+            if let Some(ram) = static_bytes {
+                let frame =
+                    max_frame_bytes.map_or_else(|| "unknown".to_owned(), |n| format!("{n} B"));
+                println!("Static RAM {ram} B | max frame {frame}");
+            }
             println!(
-                "BUILD PASS  {}\n{}\n{sums}",
-                self.label(),
-                self.dist.display()
+                "check_image {} | verify_zip {} | roundtrip {}",
+                checks["check_image"], checks["verify_zip"], checks["roundtrip"]
             );
+            println!("ZIP {}", zip_path.display());
+            if output::verbose() {
+                println!("{sums}");
+            }
         }
-        Ok(())
+        Ok(Report {
+            ok: true,
+            target: self.name.clone(),
+            app_bin_path: self.dist.join("app.bin"),
+            app_bin_bytes,
+            app_bin_sha256,
+            static_bytes,
+            max_frame_bytes,
+            zip_path,
+            checks,
+            elapsed_ms: start.elapsed().as_millis(),
+        })
     }
 }

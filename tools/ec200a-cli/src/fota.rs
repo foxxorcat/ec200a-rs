@@ -21,9 +21,6 @@ pub enum Command {
     Inspect {
         #[command(flatten)]
         input: Input,
-        /// Print one JSON object.
-        #[arg(long)]
-        json: bool,
     },
     /// Serve only /package.bin and /manifest.json over plain HTTP (GET/HEAD).
     Serve {
@@ -197,7 +194,7 @@ impl Package {
 pub fn run(command: Command) -> Result<()> {
     match command {
         Command::Diff(options) => diff::run(options),
-        Command::Inspect { input, json } => Package::load(input)?.report(json),
+        Command::Inspect { input } => Package::load(input)?.report(crate::output::json()),
         Command::Serve { input, bind } => serve::run(Package::load(input)?, bind),
         Command::Push(options) => push::run(options),
     }

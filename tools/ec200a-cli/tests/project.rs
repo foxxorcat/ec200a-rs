@@ -3,6 +3,7 @@ use std::{fs, path::Path, process::Command};
 
 fn invoke(dir: &Path, args: &[&str], success: bool) -> String {
     let r = Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
+        .env_remove("EC200A_OUTPUT")
         .current_dir(dir)
         .env_remove("CARGO_TARGET_DIR")
         .env("CARGO_NET_OFFLINE", "true")
@@ -16,6 +17,13 @@ fn invoke(dir: &Path, args: &[&str], success: bool) -> String {
         .args(args)
         .output()
         .unwrap();
+    if args.contains(&"--json") {
+        assert_eq!(r.status.success(), success, "{args:?} {r:?}");
+        assert!(!r.stdout.contains(&0x1b));
+        let value: serde_json::Value = serde_json::from_slice(&r.stdout).unwrap();
+        assert_eq!(value["ok"], success);
+        return String::from_utf8(r.stdout).unwrap();
+    }
     let out = format!(
         "{}\n{}",
         String::from_utf8_lossy(&r.stdout),
@@ -81,6 +89,9 @@ fn external_project_offline() {
     let first = invoke(base, &init, true);
     assert!(first.contains("DRY RUN PASS app=board-demo"));
     assert!(!first.contains("Starting SWDConsole"));
+    let json = |dir: &Path, args: &[&str], ok: bool| -> serde_json::Value {
+        serde_json::from_str(&invoke(dir, args, ok)).unwrap()
+    };
     let manifest = fs::read(project.join("Cargo.toml")).unwrap();
     invoke(base, &init, false);
     assert_eq!(manifest, fs::read(project.join("Cargo.toml")).unwrap());
@@ -156,8 +167,12 @@ fn external_project_offline() {
         "../custom output",
         "--dry-run",
     ];
-    let report = invoke(&project, &custom, true);
-    assert!(report.contains("DRY RUN PASS app=board-demo"));
+    let mut args = custom.to_vec();
+    args.push("--json");
+    let report = json(&project, &args, true);
+    assert_eq!(report["dry_run"], true);
+    assert_eq!(report["build"]["app_bin_bytes"], bytes.len());
+    assert_eq!(report["status"], "dry_run_pass");
     assert_eq!(fs::read(base.join("custom output/app.bin")).unwrap(), bytes);
     // Valid images from another checkout of the same name must not be used.
     invoke(
@@ -194,6 +209,8 @@ fn external_project_offline() {
     assert_eq!(fs::read(base.join("custom output/app.bin")).unwrap(), bytes);
     fs::write(dist.join("app.bin"), b"damaged").unwrap();
     assert!(invoke(&project, &dry, false).contains("SHA-256"));
+    let failed = json(&project, &["flash", "--dry-run", "--json"], false);
+    assert!(failed["error"].as_str().unwrap().contains("SHA-256"));
     // Build the second independent project with the same executor version
     // as the SDK. No changes to either of the SDK lockfiles.
     fs::write(
@@ -228,16 +245,30 @@ fn external_project_offline() {
         let folder = format!("独立 {mode}");
         let mut args = vec![command, &folder, "--name", "board-demo", "--template", mode];
         if command == "init" {
-            args.extend(["--offline", "--no-flash-tools"]);
+            args.extend(["--offline", "--no-flash-tools", "--json"]);
         }
         let created = invoke(base, &args, true);
         let project = base.join(&folder);
         let lock = fs::read(project.join("Cargo.lock")).unwrap();
         if command == "new" {
-            let build = invoke(&project, &["build", "--project", "."], true);
+            let args = if mode == "sync" {
+                vec!["build", "--project", "."]
+            } else {
+                vec!["build", "-v"]
+            };
+            let build = invoke(&project, &args, true);
             assert!(build.contains("BUILD PASS  app=board-demo"));
+            if mode == "sync" {
+                assert!(build.trim().lines().count() <= 8 && !build.contains("[PASS]"));
+                assert!(build.contains("check_image 28/28 | verify_zip 23/23 | roundtrip 22/22"));
+            } else {
+                assert!(build.contains("[PASS]") && build.contains("RESULT: ALL PASS"));
+            }
         } else {
-            assert!(created.contains("DRY RUN PASS app=board-demo"));
+            let r: serde_json::Value = serde_json::from_str(&created).unwrap();
+            assert_eq!(r["project"]["template"], "bringup-eth");
+            assert_eq!(r["preflight"]["dry_run"], true);
+            assert_eq!(r["preflight"]["build"]["ok"], true);
         }
         let report = invoke(&project, &["flash", "--project", ".", "--dry-run"], true);
         assert!(report.contains("DRY RUN PASS app=board-demo"));
@@ -254,6 +285,44 @@ fn external_project_offline() {
             &project.join("dist/board-demo"),
             &format!("template {mode}"),
         );
+    }
+    let report = json(&project, &["build", "--json"], true);
+    assert_eq!(report["target"], "board-demo");
+    for key in ["zip_path", "app_bin_path"] {
+        assert!(Path::new(report[key].as_str().unwrap()).is_file());
+    }
+    assert_eq!(report["app_bin_sha256"].as_str().unwrap().len(), 64);
+    assert!(report["elapsed_ms"].is_number());
+    for (name, total) in [("check_image", 28), ("verify_zip", 23), ("roundtrip", 22)] {
+        assert_eq!(
+            report["checks"][name],
+            serde_json::json!({"passed":total,"total":total,"failed":[]})
+        );
+    }
+    let preflight = json(&project, &["flash", "--dry-run", "--json"], true);
+    assert_eq!(preflight["zip_path"], report["zip_path"]);
+    // Break only the disposable project. A nested build must return its own stage and log.
+    fs::write(
+        project.join("src/main.rs"),
+        "compile_error!(\"intentional failure\");",
+    )
+    .unwrap();
+    for command in [
+        &["build", "--json"][..],
+        &["flash", "--build", "--dry-run", "--json"],
+    ] {
+        let failure = json(&project, command, false);
+        assert_eq!(failure["stage"], "cargo");
+        let path = Path::new(failure["log_path"].as_str().unwrap());
+        assert_eq!(path, dist.join("build.log"));
+        assert!(
+            fs::read_to_string(path)
+                .unwrap()
+                .contains("intentional failure")
+        );
+        let tail = failure["stderr_tail"].as_str().unwrap();
+        assert!(tail.lines().count() <= 40 && !tail.contains('\x1b'));
+        assert!(!dist.join("SHA256SUMS.txt").exists());
     }
     let location = tmp.path().to_owned();
     tmp.close().unwrap();

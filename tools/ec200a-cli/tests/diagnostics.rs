@@ -34,6 +34,9 @@ fn retry_busy<T>(mut spawn: impl FnMut() -> io::Result<T>) -> io::Result<T> {
 }
 
 fn run_cli(cmd: &mut Command) -> Output {
+    if !cmd.get_envs().any(|(key, _)| key == "EC200A_OUTPUT") {
+        cmd.env_remove("EC200A_OUTPUT");
+    }
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -236,6 +239,13 @@ fn size_follows_interworking_calls_and_labels_missing_edges() {
         assert_eq!(r["frames"].as_array().unwrap().len(), 0);
         r["call_graph"]["entries"][0].clone()
     };
+    let all = cli(&["--call-graph", "--json", "--top", "0", "--stack-warn", "10"]);
+    let r: Value = serde_json::from_slice(&all.stdout).unwrap();
+    assert_eq!(r["max_frame_bytes"], 36);
+    assert_eq!(r["over_threshold"].as_array().unwrap().len(), 2);
+    assert_eq!(r["top_frames"], serde_json::json!([]));
+    assert_eq!(r["call_graph"]["max_chain_bytes"], 48);
+    assert_eq!(r["call_graph"]["max_chain_flags"][0], "+indirect");
     let chain = graph("arm");
     assert_eq!(chain["total_bytes"], 48);
     assert_eq!(chain["path"][1]["call_site"], 0x07330004);
@@ -367,6 +377,9 @@ fn standalone_state_and_current_project() {
         sdk.canonicalize().unwrap()
     );
     let out = run(&board, &["doctor", "--sdk-root", "..", "--json"]);
+    let error: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(error["ok"], false);
+    assert_eq!(error["stage"], "doctor");
     assert!(String::from_utf8_lossy(&out.stderr).contains("--sdk-root"));
 }
 
@@ -448,5 +461,68 @@ fn release_stack_budgets() {
             );
             assert!(worker["path"].as_array().unwrap().len() > 1);
         }
+    }
+}
+
+#[test]
+fn output_precedence_and_one_error_document() {
+    let dir = scratch();
+    fs::write(dir.path().join("test.elf"), image()).unwrap();
+    let run = |mode: &str, args: &[&str]| {
+        run_cli(
+            Command::new(env!("CARGO_BIN_EXE_ec200a-cli"))
+                .current_dir(dir.path())
+                .env("EC200A_OUTPUT", mode)
+                .env("CARGO_NET_OFFLINE", "true")
+                .env("EC200A_NM", dir.path().join("absent"))
+                .args(args),
+        )
+    };
+    let json = |out: Output, code: i32| {
+        assert_eq!(out.status.code(), Some(code), "{out:?}");
+        assert!(!out.stdout.contains(&0x1b));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    for (mode, flags) in [
+        ("json", vec![]),
+        ("verbose", vec!["--json"]),
+        ("invalid", vec!["--json"]),
+    ] {
+        let mut args = vec!["size", "--elf", "test.elf"];
+        args.extend(flags);
+        let r = json(run(mode, &args), 0);
+        assert_eq!(r["ok"], true);
+        assert_eq!(r["top_frames"], r["frames"]);
+        assert_eq!(r["max_frame_bytes"], 2060);
+    }
+    for mode in ["json", "invalid"] {
+        let out = run(mode, &["size", "--elf", "test.elf", "-v"]);
+        assert!(
+            out.status.success() && String::from_utf8_lossy(&out.stdout).contains("lower bounds")
+        );
+    }
+    let invalid = run("invalid", &["size", "--elf", "test.elf"]);
+    assert!(
+        !invalid.status.success()
+            && String::from_utf8_lossy(&invalid.stderr).contains("EC200A_OUTPUT")
+    );
+    for args in [
+        &["build", "--project", "missing", "--json"][..],
+        &["size", "--elf", "missing", "--json"],
+        &["flash", "--project", "missing", "--dry-run", "--json"],
+        &["init", ".", "--offline", "--json"],
+    ] {
+        let error = json(run("compact", args), 1);
+        assert_eq!(error["ok"], false);
+        assert_eq!(error["stage"], args[0]);
+        assert!(error["error"].is_string() && error["failed_checks"].is_array());
+        assert!(error["stderr_tail"].is_string() && error.get("log_path").is_some());
+    }
+    for args in [
+        &["build", "--example", "bad"][..],
+        &["build", "--json", "-v"],
+        &["--json", "flash", "--dry-run", "--bad"],
+    ] {
+        assert_eq!(json(run("json", args), 2)["stage"], "arguments");
     }
 }

@@ -183,7 +183,7 @@ def main():
     args = parser.parse_args()
     with tempfile.TemporaryDirectory(dir=ROOT.parent, prefix='ab-') as folder:
         tmp = Path(folder)
-        os.environ.update(CARGO_NET_OFFLINE='true', RUSTUP_NO_UPDATE_CHECK='1', RUSTUP_AUTO_INSTALL='0',
+        os.environ.update(EC200A_OUTPUT='compact', CARGO_NET_OFFLINE='true', RUSTUP_NO_UPDATE_CHECK='1', RUSTUP_AUTO_INSTALL='0',
                           TEMP=folder, TMP=folder, TMPDIR=folder, PYTHONIOENCODING='utf-8')
         host_tests(tmp)
         if args.host_only:

@@ -176,6 +176,8 @@ pub(super) struct Graph {
     note: &'static str,
     entries: Vec<Chain>,
     deepest: Vec<Chain>,
+    max_chain_bytes: Option<u64>,
+    max_chain_flags: Vec<&'static str>,
 }
 
 impl Graph {
@@ -265,9 +267,15 @@ impl Graph {
                     entries.push(chain(i));
                 }
             }
-            deepest.extend(ids.into_iter().take(top).map(chain));
+            deepest.extend(ids.into_iter().take(top.max(1)).map(chain));
         }
+        let longest = deepest.first().or_else(|| entries.first());
+        let max_chain_bytes = longest.map(|c| c.total_bytes);
+        let max_chain_flags = longest.map(|c| c.flags.clone()).unwrap_or_default();
+        deepest.truncate(top);
         Ok(Self {
+            max_chain_bytes,
+            max_chain_flags,
             note: NOTE,
             entries,
             deepest,

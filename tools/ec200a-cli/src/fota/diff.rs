@@ -34,9 +34,6 @@ pub struct Options {
     /// Trusted local official adiff executable (default: EC200A_FOTA_TOOL).
     #[arg(long, value_name = "PATH")]
     tool: Option<PathBuf>,
-    /// Print just the generated manifest as JSON.
-    #[arg(long)]
-    json: bool,
 }
 
 const CONFIG: &str = "Falcon_EVB_QSPI_Nor_LWG_Only_Nontrusted_PM802_LPDDR2.blf";
@@ -245,10 +242,10 @@ fn generate(options: Options, baseline: &Baseline<'_>) -> Result<()> {
         fs::remove_file(&pkg).context("manifest publication failed, package.bin remains")?;
         return Err(e.into());
     }
-    if !options.json {
+    if !crate::output::json() {
         println!("{}\n{}", pkg.display(), manifest.display());
     }
-    package.report(options.json)
+    package.report(crate::output::json())
 }
 
 pub(super) fn run(options: Options) -> Result<()> {

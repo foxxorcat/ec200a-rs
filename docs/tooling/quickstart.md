@@ -123,6 +123,16 @@ cargo --offline ec200a flash --project ../my-board --build --dry-run
 
 成功时应看到 `BUILD PASS  app=my-board` 和 `DRY RUN PASS app=my-board`。前者包含 ARM Release 编译、镜像检查、压缩、打包和回环，后者额外核对摘要、原厂内容、FBF、BLF 和暂存目录，随后在 USB 枚举前退出。
 
+默认构建输出只显示摘要，`-v` 或 `--verbose` 可实时查看子进程日志。AI 代理可在独立项目目录直接运行以下离线命令。
+
+```text
+ec200a-cli build --json
+ec200a-cli size --call-graph --top 1 --json
+ec200a-cli flash --dry-run --json
+```
+
+批量运行时，PowerShell 用 `$env:EC200A_OUTPUT = 'json'`，Unix shell 用 `export EC200A_OUTPUT=json`。显式 `--json` 或 `-v` 优先。设为 `compact` 可恢复默认。只解析 stdout 并检查退出码。失败时先看 `stage` 和 `failed_checks`，需要上下文再查看 `stderr_tail` 和 `log_path`。详见[输出协议](dev_debug_toolchain.md#cli-output)。`--json` 不会自动加 `--dry-run`。
+
 本地工具缺失时先跑 `doctor`。已有 ELF 可直接用 `size` 比较不同实现的内存代价。两个命令都支持 `--json`。详见[环境与内存诊断](dev_debug_toolchain.md#diagnostics)。
 
 ```text

@@ -9,7 +9,7 @@ use std::{
 };
 fn cli() -> Command {
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_ec200a-cli"));
-    cmd.current_dir(repo());
+    cmd.env_remove("EC200A_OUTPUT").current_dir(repo());
     cmd
 }
 fn run(cmd: &mut Command) -> String {
@@ -204,7 +204,7 @@ fn i2c_tcp() {
     assert!(target.starts_with("target remote 127.0.0.1:"));
     let mut cmd =
         Command::new(env::var_os("EC200A_GDB").unwrap_or_else(|| "arm-none-eabi-gdb".into()));
-    cmd.current_dir(repo()).args([
+    cmd.env_remove("EC200A_OUTPUT").current_dir(repo()).args([
         "-nx",
         "-nh",
         "-batch",
@@ -464,7 +464,10 @@ fn stacks_synthetic_json_and_validation() {
     // Reject a bad TCB address rather than reporting a plausible prefix.
     put(TCB + 0x88, &words(&[TCB as u32 + 1]));
     let bad = invoke().arg("--json").output().unwrap();
-    assert!(!bad.status.success() && bad.stdout.is_empty());
+    assert!(!bad.status.success());
+    let error: serde_json::Value = serde_json::from_slice(&bad.stdout).unwrap();
+    assert_eq!(error["ok"], false);
+    assert!(error["error"].as_str().unwrap().contains("unaligned"));
     assert!(String::from_utf8_lossy(&bad.stderr).contains("unaligned"));
 }
 

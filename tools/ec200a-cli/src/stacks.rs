@@ -38,9 +38,6 @@ pub struct Options {
     /// Warn at or above this peak percentage.
     #[arg(long, default_value_t = 80, value_parser = clap::value_parser!(u8).range(0..=100))]
     warn_pct: u8,
-    /// Print one JSON object. Unknown values are null.
-    #[arg(long)]
-    json: bool,
 }
 
 #[derive(Serialize)]
@@ -213,7 +210,7 @@ fn number(x: Option<u32>) -> String {
 
 pub fn run(options: Options) -> Result<()> {
     let report = report(&options)?;
-    if options.json {
+    if crate::output::json() {
         println!("{}", serde_json::to_string(&report)?);
         return Ok(());
     }

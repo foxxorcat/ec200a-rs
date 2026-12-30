@@ -38,6 +38,11 @@
    cargo --offline ec200a build --example periph_demo
    ```
 
+   代理批量执行时建议对子进程设置 `EC200A_OUTPUT=json`，或单次传 `build --example bringup --json`、
+   `size --example bringup --call-graph --top 1 --json`。分开捕获 stdout 和 stderr，先读退出码和单份 JSON。
+   构建失败先看 `stage`、`failed_checks`、`stderr_tail`，必要时才读本次 `log_path` 指向的本机日志。
+   `-v` 可临时恢复完整输出。预检必须显式加 `--dry-run`，输出选项不改变设备操作权限。
+
    要求每个应用的 `check.txt`（汇编/ABI/镜像检查：通用 + 该 app 专属断言）、`verify.txt`（ZIP 校验）、
    `verify_orig_roundtrip.txt`（BETA0002 底座回环）**全部 PASS**，否则不得提交/交付。
    改动 `crates/` 时要五个 app 都跑（`bringup` 不得被 embassy/alloc 拖累，`embassy_demo` 不得破坏

@@ -1,4 +1,10 @@
 //! Offline package and erase checks shared by all hosts.
+macro_rules! detail {
+    ($($arg:tt)*) => { if crate::output::flash_details() { println!($($arg)*); } };
+}
+macro_rules! event {
+    ($($arg:tt)*) => { if !crate::output::json() { println!($($arg)*); } };
+}
 pub(crate) mod plan;
 pub(crate) use plan::{REFERENCE, TOP};
 #[cfg(windows)]
@@ -18,7 +24,7 @@ fn probe_directory(blf: &Path) -> Result<()> {
         .open(&probe)?;
     drop(f);
     fs::remove_file(&probe)?;
-    println!(
+    detail!(
         "BLF directory probe OK ({} characters)",
         probe.to_string_lossy().encode_utf16().count()
     );
@@ -30,7 +36,7 @@ pub struct Options {
     source: crate::project::Source,
     /// Build and verify the image offline before checking the package.
     #[arg(long)]
-    build: bool,
+    pub(crate) build: bool,
     /// Validate and stage only. No USB enumeration, serial I/O or engine launch.
     #[arg(long)]
     pub(crate) dry_run: bool,
@@ -68,7 +74,39 @@ fn cleanup(stage: tempfile::TempDir) -> Result<()> {
     stage.close().context("clean up flash staging directory")
 }
 
-pub fn run(a: Options, sdk: &crate::Sdk) -> Result<()> {
+// Initialization can only request a build and offline validation.
+pub fn preflight(
+    path: PathBuf,
+    no_flash_tools: bool,
+    sdk: &crate::Sdk,
+) -> Result<serde_json::Value> {
+    run(
+        Options {
+            source: crate::project::Source {
+                example: None,
+                manifest_path: Some(path),
+                out_dir: None,
+            },
+            build: true,
+            dry_run: true,
+            no_flash_tools,
+            probe_console: false,
+            repl_port: None,
+            swd_console: None,
+            timeout: 180,
+            skip_boot: false,
+            ping: false,
+            monitor: false,
+        },
+        sdk,
+    )
+}
+
+pub fn run(a: Options, sdk: &crate::Sdk) -> Result<serde_json::Value> {
+    ensure!(
+        !crate::output::json() || !a.monitor || a.dry_run,
+        "--monitor requires interactive output, remove --json or set EC200A_OUTPUT=compact"
+    );
     #[cfg(unix)]
     {
         ensure!(
@@ -89,9 +127,7 @@ pub fn run(a: Options, sdk: &crate::Sdk) -> Result<()> {
         !a.ping || !project.builtin_bringup(),
         "bringup does not support PING"
     );
-    if a.build {
-        project.build(sdk)?;
-    }
+    let build = a.build.then(|| project.build(sdk)).transpose()?;
     project.check_output()?;
     let skip_engine = cfg!(unix) || a.no_flash_tools;
     #[cfg(windows)]
@@ -111,17 +147,36 @@ pub fn run(a: Options, sdk: &crate::Sdk) -> Result<()> {
         .context("checking package and erase plan")?;
     if skip_engine {
         probe_directory(&blf)?;
-        println!("SWDConsole validation skipped (offline package checks only)");
+        detail!("SWDConsole validation skipped (offline package checks only)");
     }
+    let report = serde_json::json!({
+        "ok": true,
+        "status": if a.dry_run { "dry_run_pass" } else { "completed" },
+        "dry_run": a.dry_run,
+        "build": build,
+        "target": project.name,
+        "output_dir": project.dist.to_string_lossy(),
+        "zip_path": project.dist.join(format!("{}_{}.zip",plan::PREFIX,project.name)).to_string_lossy(),
+        "app_bin_path": project.dist.join("app.bin").to_string_lossy(),
+        "engine_checked": !skip_engine,
+        "skip_boot": a.skip_boot,
+        "timeout_secs": timeout,
+        "ping": a.ping,
+        "monitor": a.monitor,
+        "repl_port": a.repl_port,
+        "warning": plan::WARNING,
+    });
     #[cfg(windows)]
     if let Some((engine, builtin)) = engine {
-        return windows::finish(root, stage, &blf, &engine, builtin, &a, &label);
+        windows::finish(root, stage, &blf, &engine, builtin, &a, &label)?;
+        return Ok(report);
     }
-    dry_run_pass(stage, &label)
+    dry_run_pass(stage, &label)?;
+    Ok(report)
 }
 
 fn dry_run_pass(stage: tempfile::TempDir, label: &str) -> Result<()> {
     cleanup(stage)?;
-    println!("DRY RUN PASS {label} (offline only)");
+    event!("DRY RUN PASS {label} (offline only)");
     Ok(())
 }
